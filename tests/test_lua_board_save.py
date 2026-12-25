@@ -40,6 +40,7 @@ SAVE_MUTANTS = (
     ("retired ids not compared", "if otherRetired[index] ~= id then", "if false then"),
     ("checksum not compared", "if stored ~= checksum(records, retired) then", "if false then"),
     ("missing checksum accepted", 'return "the save has no checksum"', "return nil"),
+    ("checksum problem always nil", "local mismatch = checksumProblem(xml, board)", "local mismatch = nil"),
     ("field left out of the sum", "sum = addToSum(sum, storedText(field[2], record[field[1]]))",
      'sum = field[1] == "carrier" and sum or addToSum(sum, storedText(field[2], record[field[1]]))'),
     ("length left out of the sum", 'piece = #text .. ":" .. text', "piece = text"),
@@ -67,6 +68,8 @@ SAVE_CASES = {
     "retired ids not compared": "matches refuses a missing, an extra or a changed retired id",
     "checksum not compared": "read refuses another checksum",
     "missing checksum accepted": "read refuses a save without a checksum",
+    "checksum problem always nil":
+        "a write that stopped early over an old document reads as the old board, the new one or not at all",
     "field left out of the sum": "read refuses a saved board with a changed or a dropped value",
     "length left out of the sum": "read refuses a character moved between neighbouring fields",
 }

@@ -411,4 +411,101 @@ case("matches refuses a value that is not a board on either side", function()
     expectRefused("board must", Save.matches(Board.new(), nil))
 end)
 
+--- Return the set calls Save.write makes for `board`, in order.
+local function setCalls(board)
+    local calls = {}
+    local function recorder(setter)
+        return function(path, value) calls[#calls + 1] = { setter = setter, path = path, value = value } end
+    end
+    local xml = { setString = recorder("setString"), setInt = recorder("setInt") }
+    expectEqual(assert(Save.write(board, xml)), true, "write result")
+    return calls
+end
+
+--- Make the first `last` of `calls` on `xml`, leaving out the one at `skipped`, and return `xml`.
+local function applyCalls(xml, calls, last, skipped)
+    for position = 1, last do -- bound: calls of one write
+        local call = calls[position]
+        if position ~= skipped then
+            xml[call.setter](call.path, call.value)
+        end
+    end
+    return xml
+end
+
+--- Return a board with the one job "job-1", claimed, and its custody epoch.
+local function claimedBoard()
+    local board = boardWith({ "job-1" })
+    return board, assert(Board.claim(board, "job-1", "player-1"))
+end
+
+--- Return the pairs of an old and a new board: more jobs and a retired id, then one other field, state or quantity.
+local function boardPairs()
+    local grown = boardWith({ "gone", "job-1", "job-2" })
+    local epoch = assert(Board.claim(grown, "gone", "player-1"))
+    assert(Board.start(grown, "gone", "player-1", epoch))
+    assert(Board.finish(grown, "gone", "player-1", epoch))
+    expectEqual(assert(Board.removeFinished(grown)), 1, "removed")
+    local started, startEpoch = claimedBoard()
+    assert(Board.start(started, "job-1", "player-1", startEpoch))
+    local records, retired = Board.toRecords(boardWith({ "job-1" }))
+    records[1].quantity = 9000
+    return {
+        { name = "more jobs", old = boardWith({ "job-1" }), new = grown },
+        { name = "state", old = claimedBoard(), new = started },
+        { name = "quantity", old = boardWith({ "job-1" }), new = assert(Board.fromRecords(records, retired)) },
+    }
+end
+
+--- Require `read` to refuse `xml`, or to give a board that matches one of `boards`.
+local function expectRefusedOrOneOf(xml, boards, where)
+    local board = Save.read(xml)
+    if board == nil then
+        return
+    end
+    for _, wanted in ipairs(boards) do -- bound: two boards
+        if Save.matches(wanted, board) then
+            return
+        end
+    end
+    error(where .. ": read gave a board that is not one of those saved", 0)
+end
+
+case("a write that stopped early in an empty document is refused", function()
+    for _, pair in ipairs(boardPairs()) do -- bound: three pairs
+        local calls = setCalls(pair.new)
+        for last = 0, #calls - 1 do -- bound: calls of one write
+            local board = Save.read(applyCalls(memory(), calls, last))
+            expectEqual(board, nil, pair.name .. " after " .. last .. " calls")
+        end
+    end
+end)
+
+case("a write that left one call out is refused or reads as the new board", function()
+    for _, pair in ipairs(boardPairs()) do -- bound: three pairs
+        local calls = setCalls(pair.new)
+        for skipped = 1, #calls do -- bound: calls of one write
+            local xml = applyCalls(memory(), calls, #calls, skipped)
+            expectRefusedOrOneOf(xml, { pair.new }, pair.name .. " without call " .. skipped)
+        end
+    end
+end)
+
+case("a write that stopped early over an old document reads as the old board, the new one or not at all", function()
+    for _, pair in ipairs(boardPairs()) do -- bound: three pairs
+        local forward = setCalls(pair.new)
+        local backward = {}
+        for position = #forward, 1, -1 do -- bound: calls of one write
+            backward[#backward + 1] = forward[position]
+        end
+        for order, calls in pairs({ forward = forward, backward = backward }) do -- bound: two orders
+            for last = 0, #calls do -- bound: calls of one write
+                local xml = applyCalls(saved(pair.old), calls, last)
+                local where = pair.name .. " " .. order .. " after " .. last .. " calls"
+                expectRefusedOrOneOf(xml, { pair.old, pair.new }, where)
+            end
+        end
+    end
+end)
+
 Spec.run()

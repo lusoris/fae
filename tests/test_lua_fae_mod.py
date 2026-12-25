@@ -45,6 +45,8 @@ MOD_MUTANTS = (
      'and not written and reason ~= "the XML document could not be saved" or nil'),
     ("mark kept without a file", "state.wrote[path] and not written or nil",
      "not written and (state.wrote[path] or state.marked[path]) or nil"),
+    ("raising write unmarked", "local function writeChecked(state, path)\n",
+     "local function writeChecked(state, path)\n    local function pcall(fn) return true, fn() end\n"),
     ("written file not checked", "written, reason = checkWritten(state.view.board, path)", "written = true"),
     ("absent written file not named", "if not fileExists(path) then\n        return nil,",
      "if false then\n        return nil,"),
@@ -129,6 +131,7 @@ MOD_CASES = {
     "mark ignored": "a retry after a bad board file leaves the second file untouched and then saves",
     "mark never cleared": "a retry after a bad board file leaves the second file untouched and then saves",
     "failed write unmarked": "a failed write that leaves a well formed wrong file never reaches the second file",
+    "raising write unmarked": "a raise after a wrong board file was written never lets it reach the second file",
     "mark kept without a file": "a board file put back after a marked path lost its file is kept in the second file",
     "written file not checked":
         "a file that does not read back as the board is not saved, and a later good save replaces it",

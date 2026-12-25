@@ -261,15 +261,21 @@ local function unreadFile(state, path, previous)
     return fileExists(path) and path or fileExists(previous) and previous or nil
 end
 
---- Write the live board to `path` and check the file. After each write the path is marked when a file is there and
--- it has not passed the check, whatever the write returned; a write that passes or leaves no file ends the mark.
--- Returns true, or nil and the reason.
+--- Write the live board to `path` and check the file, both under one pcall: a raise is a failed write and its text
+-- the reason. After each write the path is marked when a file is there and it has not passed the check, whether the
+-- write returned or raised; a write that passes or leaves no file ends the mark. Returns true, or nil and the reason.
 local function writeChecked(state, path)
-    local written, reason = writeBoard(state.view.board, path)
-    state.wrote[path] = fileExists(path)
-    if written then
-        written, reason = checkWritten(state.view.board, path)
+    local written, reason
+    local ran, problem = pcall(function()
+        written, reason = writeBoard(state.view.board, path)
+        if written then
+            written, reason = checkWritten(state.view.board, path)
+        end
+    end)
+    if not ran then
+        written, reason = nil, tostring(problem)
     end
+    state.wrote[path] = fileExists(path)
     state.marked[path] = state.wrote[path] and not written or nil
     return written, reason
 end

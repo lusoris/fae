@@ -610,13 +610,15 @@ local NOT_SAVED = "<fae_notice_not_saved>"
 local SAVE_OFF = "<fae_notice_save_off>"
 local NOT_LOADED = "<fae_notice_not_loaded>"
 
---- Each way a save leaves the board out: a change before the load, and the mission info the save gets.
+--- Each way a save leaves the board out: a change before the load, and the mission info the save gets,
+--- and the files on disk. The raising copy is the one raise here that leaves the save before the board file write.
 local UNSAVED = {
     { "no directory", nil, {} },
     { "no mission info", nil, false },
     { "refused write", function(world) world.failSave = true end },
     { "unopened document", function() createXMLFile = function() return 0 end end },
     { "raising call", function() createXMLFile = function() error("broken") end end },
+    { "raising copy", function() createXMLFile = function() error("broken") end end, nil, savedFiles },
     { "unread file", function(world)
         g_currentMission.missionInfo.savegameDirectory = nil
         world.files[PATH] = {}
@@ -624,8 +626,8 @@ local UNSAVED = {
 }
 
 case("a save that leaves the board out says so while the board is closed", function()
-    for _, entry in ipairs(UNSAVED) do -- bound: six ways
-        local world = newWorld(nil, entry[2])
+    for _, entry in ipairs(UNSAVED) do -- bound: seven ways
+        local world = newWorld(entry[4] and entry[4](), entry[2])
         start(world)
         expectEqual(frame(world), "", entry[1] .. " before the save")
         local info = { savegameDirectory = DIRECTORY }
@@ -1244,6 +1246,68 @@ case("a failed write that leaves a well formed wrong file never reaches the seco
         expectEqual(jobs(world.files, PATH), 2, index .. " saved")
         expectEqual(jobs(world.files, PREVIOUS), 1, index .. " second file after the good retry")
         expectEqual(frame(world):find(NOT_SAVED, 1, true), nil, index .. " notice cleared")
+        noLeak(world)
+    end
+end)
+
+--- Game calls made after the board file was written that can raise: the release and the read-back.
+local LATE_RAISES = { "delete", "loadXMLFile" }
+
+--- Make every write of the board file run `leave` on the files and then make the next `name` call raise, once.
+-- Returns the function that puts the good calls back.
+local function raiseAfterWrite(world, name, leave)
+    local goodSave, goodCall = saveXMLFile, _G[name]
+    saveXMLFile = function(id)
+        local path = world.open[id].path
+        local result = goodSave(id)
+        if path == PATH then
+            leave(world.files)
+            _G[name] = function(...)
+                _G[name] = goodCall
+                if name == "delete" then
+                    goodCall(...)
+                end
+                error(name .. " broke", 0)
+            end
+        end
+        return result
+    end
+    return function() saveXMLFile, _G[name] = goodSave, goodCall end
+end
+
+case("a raise after a wrong board file was written never lets it reach the second file", function()
+    for _, name in ipairs(LATE_RAISES) do -- bound: two calls
+        local world = twoJobs()
+        local restore = raiseAfterWrite(world, name, function(files) files[PATH] = emptyBoardFile() end)
+        for attempt = 1, 2 do -- bound: two attempts
+            save(world)
+            expectEqual(jobs(world.files, PATH), 0, name .. "/" .. attempt .. " wrong board file")
+            expectEqual(jobs(world.files, PREVIOUS), 1, name .. "/" .. attempt .. " second file")
+            expectEqual(frame(world):find(NOT_SAVED, 1, true) ~= nil, true, name .. "/" .. attempt .. " notice")
+        end
+        local line = "FAE: the board was not saved to " .. PATH .. ": " .. name .. " broke"
+        expectEqual(printed(world, line), 2, name .. " lines")
+        restore()
+        save(world)
+        expectEqual(jobs(world.files, PATH), 2, name .. " saved")
+        expectEqual(jobs(world.files, PREVIOUS), 1, name .. " second file after the good retry")
+        expectEqual(frame(world):find(NOT_SAVED, 1, true), nil, name .. " notice cleared")
+        noLeak(world)
+    end
+end)
+
+case("a first write that left a file and raised does not block the next save as unread", function()
+    for _, name in ipairs(LATE_RAISES) do -- bound: two calls
+        local world = unreadWorld()
+        addJob(world)
+        local restore = raiseAfterWrite(world, name, function() end)
+        save(world)
+        expectEqual(world.files[PATH] ~= nil, true, name .. " left a file")
+        restore()
+        save(world)
+        expectEqual(printed(world, "was not read"), 0, name .. " refused as unread")
+        expectEqual(frame(world):find(NOT_SAVED, 1, true), nil, name .. " notice cleared")
+        expectEqual(jobs(world.files, PATH), 1, name .. " stored")
         noLeak(world)
     end
 end)
