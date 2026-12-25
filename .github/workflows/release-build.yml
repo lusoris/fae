@@ -9,8 +9,38 @@ name: Release build
 permissions: {}
 
 jobs:
+  # A separate job: id-token is job-wide, so the signing job installs no package
+  # for this check. Both jobs pack the same commit.
+  check-mod:
+    name: Check the mod description
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the source
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check modDesc.xml in a packed mod zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/fae-release-pack"
+          python3 -I -m venv "$venv"
+          "$venv/bin/python" -I -m pip install \
+            --require-hashes --no-deps --only-binary=:all: \
+            -r .config/release/requirements.txt
+          out="$RUNNER_TEMP/mod-check"
+          "$venv/bin/python" -I tools/release_pack/pack.py --out "$out"
+          "$venv/bin/python" -I tools/release_pack/mod_desc.py \
+            "$out/FS25_FAE.zip"
+
   build:
     name: Build release artefacts
+    needs: check-mod
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
