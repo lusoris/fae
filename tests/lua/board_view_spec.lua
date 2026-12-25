@@ -182,6 +182,27 @@ case("a new job id is one above the highest of jobs and retired ids", function()
     assert(Board.get(board, "job-11"), "the removed id is not reused")
 end)
 
+--- Put an open job `id` on `board`.
+local function put(board, id)
+    assert(Board.add(board, { id = id, cargo = "a", quantity = 1, source = "b", destination = "c" }))
+end
+
+case("an id above the largest number does not count for the next job id", function()
+    local board = assert(Board.fromRecords({}, { "job-3", "job-99999999999999999999" }))
+    put(board, "job-9007199254740992")
+    put(board, "job-7")
+    expectEqual(fill(assert(View.new(board)), "a", "1"), "added", "added")
+    assert(Board.get(board, "job-8"), "one above the highest numbered id")
+end)
+
+case("the largest number is the last job id", function()
+    local board = assert(Board.fromRecords({}, { "job-9007199254740990" }))
+    local view = assert(View.new(board))
+    expectEqual(fill(view, "a", "1"), "added", "the last number")
+    assert(Board.get(board, "job-9007199254740991"), "the largest number")
+    expectRefused("fae_reason_ids_used_up", fill(view, "b", "1"))
+end)
+
 case("a refusal of the board ends the form", function()
     local view = viewWith(Board.MAX_JOBS - 1)
     assert(View.startAdd(view))

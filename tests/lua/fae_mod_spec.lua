@@ -1517,4 +1517,71 @@ case("a second file whose read raises is written over and the save goes on", fun
     noLeak(world)
 end)
 
+--- Run `leave` after the next write of the board file, make it return `outcome` and make the `probe`th later
+-- fileExists call for that file raise, once. Returns the function that puts the good calls back.
+local function raiseProbe(world, outcome, probe, leave)
+    local goodSave, goodProbe, seen = saveXMLFile, fileExists, 0
+    saveXMLFile = function(id)
+        local path = world.open[id].path
+        local result = goodSave(id)
+        if path ~= PATH then
+            return result
+        end
+        leave(world.files)
+        fileExists = function(asked)
+            if asked == PATH then
+                seen = seen + 1
+                if seen == probe then
+                    error("probe broke", 0)
+                end
+            end
+            return goodProbe(asked)
+        end
+        return outcome
+    end
+    return function() saveXMLFile, fileExists = goodSave, goodProbe end
+end
+
+case("a probe that raises after a failed write keeps a wrong board file out of the second file", function()
+    local world = twoJobs()
+    local restore = raiseProbe(world, false, 1, function(files) files[PATH] = emptyBoardFile() end)
+    save(world)
+    expectEqual(printed(world, "FAE: the board was not saved to " .. PATH), 1, "failure line")
+    expectEqual(frame(world):find(NOT_SAVED, 1, true) ~= nil, true, "notice")
+    restore()
+    save(world)
+    expectEqual(jobs(world.files, PATH), 2, "saved")
+    expectEqual(jobs(world.files, PREVIOUS), 1, "second file")
+    noLeak(world)
+end)
+
+case("a probe that raises after a passed write ends the mark of the board file", function()
+    local world = twoJobs()
+    local broken = breakWrites(world, PATH, 1, 1, false, function(files) files[PATH] = emptyBoardFile() end)
+    save(world)
+    broken.restore()
+    -- The read-back asks for the file first; the second ask is the probe.
+    local restore = raiseProbe(world, true, 2, function() end)
+    save(world)
+    restore()
+    expectEqual(frame(world):find(NOT_SAVED, 1, true), nil, "passed write")
+    addAnother(world)
+    save(world)
+    expectEqual(jobs(world.files, PREVIOUS), 2, "copied again")
+    noLeak(world)
+end)
+
+--- Line feed and carriage return in a saved retired id that repeats, so the refusal names it.
+case("control characters of saved text never start a new log line", function()
+    local files = savedFiles()
+    files[PATH]["faeJobBoard#retiredCount"] = 2
+    files[PATH]["faeJobBoard.retired.id(0)#value"] = "x\r\ny"
+    files[PATH]["faeJobBoard.retired.id(1)#value"] = "x\r\ny"
+    local world = newWorld(files)
+    start(world)
+    expectEqual(printed(world, "\n"), 0, "line feed")
+    expectEqual(printed(world, "\r"), 0, "carriage return")
+    expectEqual(printed(world, PATH .. " was not read: retired id x\\013\\010y repeats"), 1, "escaped reason")
+end)
+
 Spec.run()

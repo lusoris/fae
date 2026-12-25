@@ -41,11 +41,17 @@ local NOT_SAVED, SAVE_OFF, NOT_LOADED = "fae_notice_not_saved", "fae_notice_save
 --- The l10n key of the notice line for a board loaded from the second file.
 local FROM_PREVIOUS = "fae_notice_previous"
 
+--- Print one log line, the only print of this file after the load guard. A reason can carry saved text, so every
+-- control character becomes a backslash and its byte number: no text starts a line of its own.
+local function log(line)
+    print((string.gsub(line, "%c", function(byte) return string.format("\\%03d", string.byte(byte)) end)))
+end
+
 --- Print the line for a missing engine name, once per name.
 local function missing(name, what)
     if not Mod.reported[name] then
         Mod.reported[name] = true
-        print("FAE: " .. name .. " is missing in this game version, " .. what .. " is off")
+        log("FAE: " .. name .. " is missing in this game version, " .. what .. " is off")
     end
 end
 
@@ -63,7 +69,7 @@ local function guarded(what, fn, ...)
     local ok, problem = pcall(fn, ...)
     if not ok and not (what == DRAWING and Mod.reported[what]) then
         Mod.reported[what] = true
-        print("FAE: " .. what .. " failed: " .. tostring(problem))
+        log("FAE: " .. what .. " failed: " .. tostring(problem))
     end
     return ok
 end
@@ -164,7 +170,7 @@ end
 local function loadDirectory()
     local info = g_currentMission ~= nil and g_currentMission.missionInfo or nil
     if info ~= nil and info.savegameDirectory == nil then
-        print("FAE: this savegame has no folder yet, starting an empty board")
+        log("FAE: this savegame has no folder yet, starting an empty board")
         return nil
     end
     local directory = info ~= nil and info.savegameDirectory or nil
@@ -182,7 +188,7 @@ local function ready(board, canSave, unread)
     if not canSave or not Mod.saveHooked then
         Mod.state.notice = SAVE_OFF
     end
-    print("FAE: job board ready, " .. #assert(JobBoard.list(board)) .. " jobs")
+    log("FAE: job board ready, " .. #assert(JobBoard.list(board)) .. " jobs")
 end
 
 --- Load the board of the save before, for a board file at `path` that is missing or damaged. Returns whether the
@@ -195,7 +201,7 @@ local function loadPrevious(path, previous, reason)
     if board == nil then
         return false, why
     end
-    print("FAE: " .. path .. " was not read: " .. tostring(reason)
+    log("FAE: " .. path .. " was not read: " .. tostring(reason)
         .. "; the board of the save before was loaded from " .. previous)
     ready(board, true, false)
     Mod.state.notice = Mod.state.notice or FROM_PREVIOUS
@@ -235,7 +241,7 @@ local function load()
             return
         end
         if why ~= nil and found then
-            print("FAE: " .. previous .. " was not read: " .. tostring(why))
+            log("FAE: " .. previous .. " was not read: " .. tostring(why))
         elseif why ~= nil then
             -- With no board file, the second file is the saved board: it is refused below.
             path, reason, found = previous, why, true
@@ -247,7 +253,7 @@ local function load()
     end
     if board == nil then
         Mod.state.notice = NOT_LOADED
-        print("FAE: " .. path .. " was not read: " .. tostring(reason)
+        log("FAE: " .. path .. " was not read: " .. tostring(reason)
             .. "; the job board and saving are off; "
             .. "copy the file before the game saves, then leave without saving to keep it")
         return
@@ -301,7 +307,7 @@ local function putBack(copied, path, previous)
     end
     local restored, why = writeAndCheck(copied.older, previous)
     if not restored then
-        print("FAE: the older board was not put back into " .. previous .. ": " .. tostring(why))
+        log("FAE: the older board was not put back into " .. previous .. ": " .. tostring(why))
     end
     return true, not restored
 end
@@ -331,11 +337,16 @@ end
 
 --- Write the live board to `path` and check the file. After each write the path is marked when a file is there and it
 -- has not passed the check, whether the write returned or raised; a write that passes or leaves no file ends the
--- mark. Returns true, or nil and the reason.
+-- mark. When the question whether a file is there raises, a failed write stays marked and what is known about this
+-- session's file stays as it was. Returns true, or nil and the reason.
 local function writeChecked(state, path)
     local written, reason = writeAndCheck(state.view.board, path)
-    state.wrote[path] = fileExists(path)
-    state.marked[path] = state.wrote[path] and not written or nil
+    state.marked[path] = not written or nil
+    local ran, there = pcall(fileExists, path)
+    if ran then
+        state.wrote[path] = there
+        state.marked[path] = there and state.marked[path] or nil
+    end
     return written, reason
 end
 
@@ -368,7 +379,7 @@ local function save(missionInfo)
     local previous = directory .. "/" .. PREVIOUS_NAME
     local held = unreadFile(state, path, previous)
     if held then
-        print("FAE: the board was not saved: " .. held .. " holds a board that was not read")
+        log("FAE: the board was not saved: " .. held .. " holds a board that was not read")
         state.notice = NOT_SAVED
         return
     end
@@ -376,7 +387,7 @@ local function save(missionInfo)
     if not state.marked[path] then
         local kept, why, tried = keepPrevious(path, previous)
         if not kept then
-            print("FAE: the board was not saved: the earlier board was not kept in " .. previous .. ": "
+            log("FAE: the board was not saved: the earlier board was not kept in " .. previous .. ": "
                 .. tostring(why))
             state.notice = NOT_SAVED
             putBack(tried, path, previous)
@@ -386,7 +397,7 @@ local function save(missionInfo)
     end
     local written, reason = writeChecked(state, path)
     if not written then
-        print("FAE: the board was not saved to " .. path .. ": " .. tostring(reason))
+        log("FAE: the board was not saved to " .. path .. ": " .. tostring(reason))
         state.notice = NOT_SAVED
         if copied then
             recover(state, copied, path, previous)
@@ -457,7 +468,7 @@ local function refused(name)
     local seen = "key " .. name
     if not Mod.reported[seen] then
         Mod.reported[seen] = true
-        print("FAE: the key for " .. name .. " was not registered; another action may use its key")
+        log("FAE: the key for " .. name .. " was not registered; another action may use its key")
     end
 end
 

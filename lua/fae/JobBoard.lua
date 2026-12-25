@@ -86,12 +86,15 @@ end
 
 --- Return the number of a numbered id, else nil. The limit is compared as text, so no digit is rounded away.
 local function numberOf(id)
-    local digits = string.match(id, "^job%-([1-9]%d*)$")
+    local digits = type(id) == "string" and string.match(id, "^job%-([1-9]%d*)$") or nil
     if digits == nil or #digits > #MAX_DIGITS or (#digits == #MAX_DIGITS and digits > MAX_DIGITS) then
         return nil
     end
     return tonumber(digits)
 end
+
+--- The number of a numbered id, else nil for any other value: the one rule for what counts as a job number.
+JobBoard.numberOf = numberOf
 
 --- Return the numbered id with the highest number among `ids` and that number, or nil and 0.
 local function highestNumbered(ids)

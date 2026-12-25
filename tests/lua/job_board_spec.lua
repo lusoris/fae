@@ -561,12 +561,22 @@ case("the refusal of removeFinished counts the retired ids after compaction", fu
     expectEqual(select(2, Board.toRecords(full))[Board.MAX_RETIRED], "job-3", "retired ids unchanged")
 end)
 
+case("numberOf reads a numbered id up to the largest number and nothing else", function()
+    expectEqual(Board.numberOf("job-12"), 12, "numbered")
+    expectEqual(Board.numberOf("job-9007199254740991"), Board.MAX_NUMBER, "largest")
+    for _, id in ipairs({ "job-9007199254740992", "job-012", "custom", 12 }) do -- bound: four ids
+        expectEqual(Board.numberOf(id), nil, tostring(id))
+    end
+    expectEqual(Board.numberOf(nil), nil, "no id")
+end)
+
 case("every board function refuses metatables on each table argument", function()
     local board, epochs = mixedBoard()
     local epoch = epochs["claimed-1"]
     local observation = { loaded = 1, delivered = 0, carrier = "trailer-7" }
     local rows = {
         new = { tables = {} },
+        numberOf = { tables = {} },
         add = { tables = { 1, 2 }, board, spec("job-2") },
         get = { tables = { 1 }, board, "open-1" },
         list = { tables = { 1 }, board, Jobs.OPEN },
@@ -612,6 +622,7 @@ case("JobBoard integer limits match float inputs", function()
     saved.loaded, saved.delivered, saved.carrier, saved.custodyEpoch = 1, 1, "trailer-7", epoch
     Spec.expectIntegerLimits(Board, {
         new = { args = {}, numbers = {} },
+        numberOf = { args = { "job-1" }, numbers = {} },
         add = { args = { board, spec("job-2") }, numbers = { { 2, "quantity" } }, result = "table",
             invoke = onFreshBoard },
         get = { args = { board, "open-1" }, numbers = {} },

@@ -228,6 +228,7 @@ local function quantityOf(text)
 end
 
 --- Return "job-<n>" with n one above the highest number among the board's jobs and retired ids, or nil and reason.
+-- JobBoard.numberOf says which ids carry a number; one above MAX_NUMBER is of another form and does not count.
 local function nextId(board)
     local records, retired = JobBoard.toRecords(board)
     if records == nil then
@@ -242,7 +243,7 @@ local function nextId(board)
     end
     local highest = 0
     for _, id in ipairs(used) do -- bound: MAX_JOBS + MAX_RETIRED ids
-        local number = tonumber(string.match(id, "^job%-(%d+)$"))
+        local number = JobBoard.numberOf(id)
         if number ~= nil and number > highest then
             highest = number
         end
