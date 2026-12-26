@@ -220,6 +220,11 @@ AUTHORITY_MUTANTS = (
         "    if command.sequence <= state.sequence then\n",
         "    if command.sequence <= state.sequence then\n        state.operation = command.operation\n",
     ),
+    (
+        "large epoch or sequence formatted in scientific notation",
+        '    return string.format("%.0f", value)\n',
+        "    return tostring(value)\n",
+    ),
 )
 
 # Defects only a runtime with an integer subtype shows, so only Lua 5.4 can fail on them.
@@ -299,8 +304,10 @@ AUTHORITY_CASES = {
         "a refused grant or accept changes nothing: the holder and its last command go on",
     "refused sequence replaces the accepted operation":
         "a refused grant or accept changes nothing: the holder and its last command go on",
+    "large epoch or sequence formatted in scientific notation":
+        "refusal reasons print large epochs and sequences as whole numbers",
     "accepted deadline kept as an integer": "actuate takes the accepted deadline as an integer or a float",
-    "loaded epoch kept as a float": "a saved epoch given as a float reads as a whole number in a reason",
+    "loaded epoch kept as a float": "a saved epoch given as a float is stored and printed as a whole number",
 }
 
 

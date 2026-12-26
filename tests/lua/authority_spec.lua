@@ -284,6 +284,23 @@ case("fromRecords restores no holder and raises each epoch, so a command from be
     expectEqual(assert(Authority.grant(loaded, CHAIN, "fae", mono(50), mono(2))).epoch, 3, "next grant")
 end)
 
+case("loading an older saved list gives a later epoch out again until save-session checks land", function()
+    -- Today's known limit of epoch-only saves: the save-session check in issue 146 closes it across loads.
+    local registry, beforeSave = held("fae")
+    local olderSave = assert(Authority.toRecords(registry))
+    expectEqual(Authority.revoke(registry, CHAIN), 2, "revoked after the save")
+    local afterSave = assert(Authority.grant(registry, CHAIN, "fae", mono(100), mono(1)))
+    expectEqual(afterSave.epoch, 3, "epoch 3 issued after the save")
+    local loaded = assert(Authority.fromRecords(olderSave))
+    expectRefused("stale epoch 1: chain tractor-7 is at epoch 2", accept(loaded, beforeSave, 1, mono(2)))
+    local reissued = assert(Authority.grant(loaded, CHAIN, "fae", mono(100), mono(2)))
+    expectEqual(reissued.epoch, 3, "epoch 3 issued again from the older save")
+    expectEqual(accept(loaded, afterSave, 1, mono(2)), true, "post-save command passes without save-session check")
+    local secondLoad = assert(Authority.fromRecords(olderSave))
+    expectEqual(assert(Authority.grant(secondLoad, CHAIN, "fae", mono(100), mono(2))).epoch, 3, "second load matches")
+    expectEqual(assert(Authority.grant(loaded, "tractor-8", "fae", mono(100), mono(2))).epoch, 1, "missing chain")
+end)
+
 case("fromRecords refuses malformed, duplicate and out-of-range records and keeps MAX_EPOCH stable", function()
     expectRefused("records must be a list", Authority.fromRecords("tractor-7"))
     expectRefused("record 1: chain must be a non-empty string", Authority.fromRecords({ { chain = "", epoch = 1 } }))
@@ -397,11 +414,36 @@ case("actuate takes the accepted deadline as an integer or a float", function()
     expectEqual(Authority.actuate(registry, due(2 ^ 53), mono(1)), true, "the same deadline as a float")
 end)
 
-case("a saved epoch given as a float reads as a whole number in a reason", function()
+case("a saved epoch given as a float is stored and printed as a whole number", function()
     local registry = assert(Authority.fromRecords({ { chain = CHAIN, epoch = 2 ^ 2 } }))
+    expectEqual(tostring(assert(Authority.toRecords(registry))[1].epoch), "5", "exported epoch")
     local token = { chain = CHAIN, holder = "fae", epoch = 1 }
     local _, reason = accept(registry, token, 1)
     expectEqual(reason, "stale epoch 1: chain tractor-7 is at epoch 5", "reason")
+end)
+
+case("refusal reasons print large epochs and sequences as whole numbers", function()
+    local registry = assert(Authority.fromRecords({ { chain = CHAIN, epoch = Authority.MAX_EPOCH - 3 } }))
+    local token = assert(Authority.grant(registry, CHAIN, "fae", mono(50), mono(0)))
+    expectEqual(token.epoch, Authority.MAX_EPOCH - 1, "chain at MAX_EPOCH - 1")
+    local stale = command({ chain = CHAIN, holder = "fae", epoch = Authority.MAX_EPOCH - 2 }, 1)
+    local epochReason = "stale epoch 9007199254740989: chain tractor-7 is at epoch 9007199254740990"
+    local ok, reason = Authority.accept(registry, stale, mono(1))
+    expectEqual(ok, nil, "accept refuses stale epoch")
+    expectEqual(reason, epochReason, "accept epoch digits")
+    ok, reason = Authority.actuate(registry, stale, mono(1))
+    expectEqual(ok, nil, "actuate refuses stale epoch")
+    expectEqual(reason, epochReason, "actuate epoch digits")
+    expectEqual(accept(registry, token, Authority.MAX_SEQUENCE - 1, mono(1), "drive"), true, "high sequence")
+    ok, reason = accept(registry, token, Authority.MAX_SEQUENCE - 2, mono(1), "drive")
+    expectEqual(ok, nil, "stale sequence refused")
+    expectEqual(reason, "stale sequence 9007199254740989: chain tractor-7 accepted sequence 9007199254740990",
+        "stale sequence digits")
+    ok, reason = accept(registry, token, Authority.MAX_SEQUENCE - 1, mono(1), "discharge")
+    expectEqual(ok, nil, "conflicting payload refused")
+    expectEqual(reason,
+        "conflicting payload: sequence 9007199254740990 of chain tractor-7 was accepted for operation drive",
+        "conflicting sequence digits")
 end)
 
 case("two chains are held independently", function()
