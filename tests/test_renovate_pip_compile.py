@@ -5,12 +5,24 @@ r"""Allow-list checks for Renovate's pip-compile manager configuration and pip l
 Mirrors the Renovate 45.16.1 pip-compile extractor (`common.ts`, `extract.ts`) and
 the repository's lock conventions:
 - `renovate.json` has no top-level `pip_requirements` key (only absence passes, so the
-  manager stays on for other requirements files such as `.config/reuse/requirements.txt`)
-  and exactly one `packageRules` entry (at most `MAX_PACKAGE_RULES` entries) whose
-  `matchManagers` names `pip_requirements`; that entry holds only `description` (a
-  non-empty string), `matchManagers` `["pip_requirements"]`, `enabled` strictly `False`
+  manager stays on for other requirements files such as `.config/reuse/requirements.txt`),
+  a missing or non-list `packageRules` counts as empty, and a `packageRules` list has at
+  most `MAX_PACKAGE_RULES` entries. Exactly one `packageRules`
+  entry names `pip_requirements` in `matchManagers`; that entry holds only `description`
+  (a non-empty string), `matchManagers` `["pip_requirements"]`, `enabled` strictly `False`
   and `matchFileNames` listing exactly the three expected lock paths below as literal
-  strings without duplicates. `renovate.json` also sets
+  strings without duplicates. For every parsed numeric two-sided range `name>=A,<B` /
+  `name<B,>=A` in a readable tracked `.in` source of a matched expected lock without lock
+  format faults (each source checked once across matched locks when `packageRules` does
+  not exceed `MAX_PACKAGE_RULES`), `renovate.json` also holds exactly one `packageRules`
+  entry with strictly the five keys `description` (a non-empty string), `matchManagers`
+  `["pip-compile"]`, `matchFileNames` `[<that .in path>]`, `matchPackageNames`
+  `[<PEP 503 normalized name>]`, and `allowedVersions` `"<B"` whose numeric dotted bound
+  `B` (at most `MAX_VERSION_PARTS` segments) equals the `.in` range's upper bound under
+  trailing-zero-padded numeric comparison; entries with `enabled` `false` or any extra or
+  missing key do not count as the cap rule, missing/duplicate/empty-description/mismatched
+  rules each produce one fault naming `renovate.json`, the `.in` path, and the range line,
+  and exact `name==version` pins need no cap rule. `renovate.json` also sets
   `pip-compile.managerFilePatterns` (at most `MAX_PATTERNS` entries) to
   `/<regex>/` strings matching `.config/semgrep/requirements.txt`,
   `requirements-test.txt`, and `tools/ge_mcp/requirements.txt` and no other tracked path
@@ -77,6 +89,7 @@ import tempfile
 import threading
 import unittest
 from collections.abc import Callable, Mapping, Sequence
+from typing import TypeGuard
 from unittest import mock
 
 try:
@@ -106,6 +119,9 @@ READ_ERRORS: tuple[type[Exception], ...] = (
 )
 PIP_REQUIREMENTS_RULE_KEYS: frozenset[str] = frozenset(
     {"description", "matchManagers", "matchFileNames", "enabled"}
+)
+PIP_COMPILE_CAP_RULE_KEYS: frozenset[str] = frozenset(
+    {"description", "matchManagers", "matchFileNames", "matchPackageNames", "allowedVersions"}
 )
 UV_FLAGS: frozenset[str] = frozenset({"--generate-hashes", "--universal"})
 UV_VALUE_OPTIONS: frozenset[str] = frozenset(
@@ -756,16 +772,94 @@ def _check_one_requirement(
     return faults
 
 
+def _is_cap_rule_candidate(
+    rule: object, source: str, normalized_name: str
+) -> TypeGuard[dict[str, object]]:
+    """Return True when rule is a five-key pip-compile cap selector for source and package.
+
+    Requires a dict with keys strictly equal to PIP_COMPILE_CAP_RULE_KEYS, matchManagers
+    ["pip-compile"], matchFileNames [source], and matchPackageNames [normalized_name].
+    Entries with enabled false or any extra or missing key return False; description and
+    allowedVersions values are validated by check_range_cap_rule after uniqueness.
+    """
+    return (
+        isinstance(rule, dict)
+        and set(rule) == PIP_COMPILE_CAP_RULE_KEYS
+        and rule["matchManagers"] == ["pip-compile"]
+        and rule["matchFileNames"] == [source]
+        and rule["matchPackageNames"] == [normalized_name]
+    )
+
+
+def check_range_cap_rule(
+    config: Mapping[str, object], source: str, req: VersionRange
+) -> list[str]:
+    """Check that config holds one exact pip-compile allowedVersions cap rule for req in source.
+
+    A missing or non-list packageRules counts as empty; more than MAX_PACKAGE_RULES entries
+    returns one fault without scanning entries. Scans up to MAX_PACKAGE_RULES entries via
+    _is_cap_rule_candidate (so rules with enabled false or extra/missing keys do not count).
+    Returns one fault naming renovate.json, source, and req.raw_line when zero or multiple
+    candidates match, when description is not a non-empty string, or when allowedVersions is
+    not '<B' with parse_numeric_version(B) equal to req.upper; otherwise returns [].
+    """
+    raw_rules = config.get("packageRules")
+    rules = raw_rules if isinstance(raw_rules, list) else []
+    if len(rules) > MAX_PACKAGE_RULES:
+        return [f"renovate.json: more than {MAX_PACKAGE_RULES} packageRules entries"]
+    normalized = normalize_name(req.raw_name)
+    candidates = [
+        rule
+        for rule in rules[:MAX_PACKAGE_RULES]  # bound: MAX_PACKAGE_RULES packageRules entries
+        if _is_cap_rule_candidate(rule, source, normalized)
+    ]
+    if not candidates:
+        return [
+            f"renovate.json: missing pip-compile allowedVersions cap rule for "
+            f"{req.raw_line} in {source}"
+        ]
+    if len(candidates) > 1:
+        return [
+            f"renovate.json: duplicate pip-compile allowedVersions cap rule for "
+            f"{req.raw_line} in {source}"
+        ]
+    rule = candidates[0]
+    description = rule["description"]
+    if not isinstance(description, str) or not description:
+        return [
+            f"renovate.json: pip-compile cap rule for {req.raw_line} in {source} "
+            "requires a non-empty description"
+        ]
+    allowed = rule["allowedVersions"]
+    cap_upper = (
+        parse_numeric_version(allowed[1:])
+        if isinstance(allowed, str) and allowed.startswith("<")
+        else None
+    )
+    if cap_upper != req.upper:
+        return [
+            f"renovate.json: pip-compile cap rule allowedVersions {allowed!r} "
+            f"does not match {req.raw_line} in {source}"
+        ]
+    return []
+
+
 def _check_source_requirements_in_lock(
     lock_path: str,
     sources: list[str],
     lock_versions: Mapping[str, set[str]],
     read_text: Callable[[str], str],
+    cap_config: Mapping[str, object] | None = None,
+    checked_cap_sources: set[str] | None = None,
 ) -> list[str]:
-    """Read up to MAX_HEADER_ARGS .in sources via read_text and match entries to lock_versions.
+    """Read up to MAX_HEADER_ARGS .in sources via read_text and check lock and cap rules.
 
     Records `<source>: <error>` on read_text READ_ERRORS, includes parse_in_requirements
-    faults, and checks up to MAX_LOCK_LINES parsed pins or ranges per readable source.
+    faults, and checks up to MAX_LOCK_LINES parsed pins or ranges per readable source
+    against lock_versions. When cap_config is not None and source is not already in
+    checked_cap_sources (recording source in checked_cap_sources when given), also checks
+    each parsed VersionRange against cap_config via check_range_cap_rule; ExactPin entries
+    need no cap rule.
     """
     faults: list[str] = []
     for source in sources[:MAX_HEADER_ARGS]:  # bound: MAX_HEADER_ARGS validated .in sources
@@ -776,8 +870,17 @@ def _check_source_requirements_in_lock(
             continue
         requirements, req_faults = parse_in_requirements(source, source_text)
         faults.extend(req_faults)
+        active_cap_config = (
+            cap_config
+            if checked_cap_sources is None or source not in checked_cap_sources
+            else None
+        )
+        if active_cap_config is not None and checked_cap_sources is not None:
+            checked_cap_sources.add(source)
         for req in requirements[:MAX_LOCK_LINES]:  # bound: MAX_LOCK_LINES requirements per .in file
             faults.extend(_check_one_requirement(lock_path, source, req, lock_versions))
+            if active_cap_config is not None and isinstance(req, VersionRange):
+                faults.extend(check_range_cap_rule(active_cap_config, source, req))
     return faults
 
 
@@ -821,13 +924,17 @@ def check_lock(
     lock_path: str,
     tracked: Mapping[str, str],
     read_text: Callable[[str], str] = read_live,
+    cap_config: Mapping[str, object] | None = None,
+    checked_cap_sources: set[str] | None = None,
 ) -> list[str]:
     """Validate one lock's index mode, header, options, lock lines, hash sets and .in sources.
 
     Returns one fault early when lock_path lacks regular-file mode in tracked, when
-    read_text raises one of READ_ERRORS for lock_path, or when parse_lock_header fails;
-    skips duplicate-version hash-set and .in source matching when lock lines have format
-    faults.
+    read_text raises one of READ_ERRORS for lock_path, or when parse_lock_header fails.
+    Skips duplicate-version hash-set checks, .in source matching, and (when cap_config is
+    not None) renovate.json pip-compile cap-rule checks when lock lines have format faults;
+    otherwise forwards cap_config and checked_cap_sources to
+    _check_source_requirements_in_lock.
     """
     if not is_tracked_regular_file(lock_path, tracked):
         return [f"{lock_path}: lock is not an existing tracked regular file"]
@@ -844,7 +951,14 @@ def check_lock(
     if not format_faults:
         faults.extend(hash_faults)
         faults.extend(
-            _check_source_requirements_in_lock(lock_path, valid_sources, lock_versions, read_text)
+            _check_source_requirements_in_lock(
+                lock_path,
+                valid_sources,
+                lock_versions,
+                read_text,
+                cap_config,
+                checked_cap_sources,
+            )
         )
     return faults
 
@@ -853,11 +967,14 @@ def validate_repository(
     tracked: Mapping[str, str] | None = None,
     read_text: Callable[[str], str] = read_live,
 ) -> list[str]:
-    """Validate renovate.json and matched expected pip-compile locks using tracked and read_text.
+    """Validate renovate.json, matched expected pip-compile locks, and .in range cap rules.
 
     Calls tracked_files(ROOT) when tracked is None (propagating git or parse errors), faults
     when tracked exceeds MAX_TRACKED_FILES or read_text('renovate.json')/JSON parsing raises
-    READ_ERRORS, and checks each matched expected lock.
+    READ_ERRORS, and checks each matched expected lock. Unless packageRules is a list
+    exceeding MAX_PACKAGE_RULES entries (already faulted by check_renovate_config), also
+    checks each validated .in source once across matched locks so every VersionRange has a
+    matching pip-compile allowedVersions cap rule in renovate.json.
     """
     modes = tracked_files(ROOT) if tracked is None else tracked
     if len(modes) > MAX_TRACKED_FILES:
@@ -867,8 +984,16 @@ def validate_repository(
     except READ_ERRORS as error:
         return [f"renovate.json: {error}"]
     matched_expected, faults = check_renovate_config(config, tuple(modes))
+    rules = config.get("packageRules") if isinstance(config, dict) else None
+    cap_config = (
+        config
+        if isinstance(config, dict)
+        and not (isinstance(rules, list) and len(rules) > MAX_PACKAGE_RULES)
+        else None
+    )
+    checked_cap_sources: set[str] = set()
     for lock_path in sorted(matched_expected)[: len(EXPECTED_LOCKS)]:  # bound: three expected locks
-        faults.extend(check_lock(lock_path, modes, read_text))
+        faults.extend(check_lock(lock_path, modes, read_text, cap_config, checked_cap_sources))
     return faults
 
 
@@ -884,10 +1009,26 @@ def fixture_pip_rule(**changes: object) -> dict[str, object]:
     return rule
 
 
+def fixture_cap_rule(**changes: object) -> dict[str, object]:
+    """Return a fresh valid pip-compile allowedVersions cap rule for ge-mcp, with changes applied."""
+    rule: dict[str, object] = {
+        "description": (
+            "ge-mcp mcp cap: the pinned ge-mcp release imports mcp.server.fastmcp, "
+            "which mcp 2 removed; lift together with the cap in tools/ge_mcp/requirements.in"
+        ),
+        "matchManagers": ["pip-compile"],
+        "matchFileNames": ["tools/ge_mcp/requirements.in"],
+        "matchPackageNames": ["mcp"],
+        "allowedVersions": "<2",
+    }
+    rule.update(changes)
+    return rule
+
+
 def fixture_tree() -> tuple[dict[str, str], dict[str, str], dict[str, object]]:
-    """Return in-memory (files, tracked_modes, renovate_config) for a valid synthetic repository."""
+    """Return in-memory (files, tracked_modes, renovate_config) with pip and ge-mcp cap rules."""
     config: dict[str, object] = {
-        "packageRules": [fixture_pip_rule()],
+        "packageRules": [fixture_pip_rule(), fixture_cap_rule()],
         "pip-compile": {
             "managerFilePatterns": [
                 r"/^\.config/semgrep/requirements\.txt$/",
@@ -996,6 +1137,28 @@ class Positive(unittest.TestCase):
                 files["tools/ge_mcp/requirements.in"] = f"{line}\n"
                 files[GE_MCP_LOCK] = (
                     f"{GE_MCP_HEADER}mcp==1.45.2 \\\n    --hash=sha256:{SAMPLE_HASH}\n"
+                )
+                self.assertEqual(validate_repository(tracked, fixture_reader(files)), [])
+
+    def test_cap_rule_matches_range_and_zero_padded_bound(self) -> None:
+        """Equal numeric upper bounds (including '<2.0' vs '<2' and PEP 503 package normalization) pass."""
+        cases = (
+            ("mcp>=1.30.0,<2", "mcp", "<2", "mcp==1.30.0"),
+            ("mcp>=1.30.0,<2", "mcp", "<2.0", "mcp==1.30.0"),
+            ("mcp>=1.30.0,<2.0.0", "mcp", "<2", "mcp==1.30.0"),
+            ("Fast_MCP.Tool[cli]>=1.0,<2", "fast-mcp-tool", "<2.0", "fast-mcp-tool==1.5.0"),
+        )
+        for in_line, pkg_name, cap_value, lock_pin in cases:  # bound: four matching cap-rule cases
+            with self.subTest(in_line=in_line, cap_value=cap_value):
+                files, tracked, config = fixture_tree()
+                config["packageRules"] = [
+                    fixture_pip_rule(),
+                    fixture_cap_rule(matchPackageNames=[pkg_name], allowedVersions=cap_value),
+                ]
+                files["renovate.json"] = json.dumps(config, indent=2) + "\n"
+                files["tools/ge_mcp/requirements.in"] = f"{in_line}\n"
+                files[GE_MCP_LOCK] = (
+                    f"{GE_MCP_HEADER}{lock_pin} \\\n    --hash=sha256:{SAMPLE_HASH}\n"
                 )
                 self.assertEqual(validate_repository(tracked, fixture_reader(files)), [])
 
@@ -1109,17 +1272,28 @@ class Negative(unittest.TestCase):
                 assert_single_fault(self, faults, "renovate.json", "top-level pip_requirements must be absent")
 
     def test_pip_requirements_rule_missing_faults(self) -> None:
-        """No packageRules, or rules without a pip_requirements entry, produce one fault."""
+        """Missing/non-list/empty packageRules fault on both rules; omitting pip_requirements faults once."""
+        without_pip = plant_config_edit({"packageRules": [fixture_cap_rule()]})
+        assert_single_fault(
+            self, without_pip, "renovate.json", "no packageRules entry disables pip_requirements"
+        )
         cases = (
             ("dropped", None),
             ("empty", {"packageRules": []}),
             ("not a list", {"packageRules": {"matchManagers": ["pip_requirements"]}}),
         )
-        for label, mutator in cases:  # bound: three missing-rule cases
+        for label, mutator in cases:  # bound: three missing-packageRules cases
             with self.subTest(case=label):
                 faults = plant_config_edit(mutator or {}, drop_key="packageRules" if mutator is None else None)
+                self.assertEqual(len(faults), 2, faults)
                 assert_single_fault(
-                    self, faults, "renovate.json", "no packageRules entry disables pip_requirements"
+                    self, [faults[0]], "renovate.json", "no packageRules entry disables pip_requirements"
+                )
+                assert_single_fault(
+                    self,
+                    [faults[1]],
+                    "renovate.json",
+                    "missing pip-compile allowedVersions cap rule for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in",
                 )
 
     def test_pip_requirements_rule_wrong_files_faults(self) -> None:
@@ -1134,7 +1308,9 @@ class Negative(unittest.TestCase):
         )
         for names in cases:  # bound: six wrong matchFileNames cases
             with self.subTest(names=names):
-                faults = plant_config_edit({"packageRules": [fixture_pip_rule(matchFileNames=names)]})
+                faults = plant_config_edit(
+                    {"packageRules": [fixture_pip_rule(matchFileNames=names), fixture_cap_rule()]}
+                )
                 assert_single_fault(self, faults, "renovate.json", "must list exactly")
 
 
@@ -1257,6 +1433,110 @@ class Negative(unittest.TestCase):
         faults = plant_lock_edit(GE_MCP_LOCK, "mcp==1.30.0", "mcp==2.4.1")
         assert_single_fault(self, faults, GE_MCP_LOCK, "mcp>=1.30.0,<2")
         self.assertIn("2.4.1", faults[0])
+
+    def test_in_cap_raised_above_renovate_cap_rule_faults(self) -> None:
+        """Raising .in to mcp>=1.30.0,<3 with lock mcp==2.4.1 while renovate.json stays '<2' faults."""
+        files, tracked, _config = fixture_tree()
+        files["tools/ge_mcp/requirements.in"] = "mcp>=1.30.0,<3\n"
+        files[GE_MCP_LOCK] = (
+            f"{GE_MCP_HEADER}mcp==2.4.1 \\\n    --hash=sha256:{SAMPLE_HASH}\n"
+        )
+        faults = validate_repository(tracked, fixture_reader(files))
+        self.assertEqual(
+            faults,
+            [
+                "renovate.json: pip-compile cap rule allowedVersions '<2' does not match "
+                "mcp>=1.30.0,<3 in tools/ge_mcp/requirements.in"
+            ],
+        )
+
+    def test_cap_rule_missing_or_empty_description_faults(self) -> None:
+        """Missing cap rule, dropped required key, or empty/non-string description each fault once."""
+        without_desc = fixture_cap_rule()
+        without_desc.pop("description")
+        without_allowed = fixture_cap_rule()
+        without_allowed.pop("allowedVersions")
+        missing_cases = (
+            ("absent", [fixture_pip_rule()]),
+            ("missing description key", [fixture_pip_rule(), without_desc]),
+            ("missing allowedVersions key", [fixture_pip_rule(), without_allowed]),
+        )
+        for label, rules in missing_cases:  # bound: three missing-or-incomplete cap-rule cases
+            with self.subTest(case=label):
+                faults = plant_config_edit({"packageRules": rules})
+                assert_single_fault(self, faults, "renovate.json", "mcp>=1.30.0,<2")
+                self.assertIn("tools/ge_mcp/requirements.in", faults[0])
+        for bad_desc in ("", None, 7):  # bound: three invalid description values
+            with self.subTest(description=bad_desc):
+                faults = plant_config_edit(
+                    {"packageRules": [fixture_pip_rule(), fixture_cap_rule(description=bad_desc)]}
+                )
+                assert_single_fault(self, faults, "renovate.json", "mcp>=1.30.0,<2")
+                self.assertIn("tools/ge_mcp/requirements.in", faults[0])
+
+    def test_cap_rule_bound_mismatch_or_invalid_faults(self) -> None:
+        """Rule '<3' or non-numeric/missing '<' allowedVersions each produce one fault."""
+        bad_bounds: tuple[object, ...] = (
+            "<3",
+            "2",
+            "<=2",
+            "/^1/",
+            ">=1,<2",
+            "<2,>=1",
+            "<",
+            "",
+            "<2rc1",
+            "<" + "2" + ".0" * MAX_VERSION_PARTS,
+            2,
+        )
+        for bad_bound in bad_bounds:  # bound: eleven mismatched or non-numeric allowedVersions values
+            with self.subTest(allowedVersions=bad_bound):
+                faults = plant_config_edit(
+                    {"packageRules": [fixture_pip_rule(), fixture_cap_rule(allowedVersions=bad_bound)]}
+                )
+                assert_single_fault(self, faults, "renovate.json", "mcp>=1.30.0,<2")
+                self.assertIn("tools/ge_mcp/requirements.in", faults[0])
+
+    def test_two_cap_rules_fault(self) -> None:
+        """Two five-key pip-compile cap rules for the same source and package produce one fault."""
+        for second_bound in ("<2", "<3", "<=2"):  # bound: three duplicate cap-rule bounds
+            with self.subTest(second_bound=second_bound):
+                faults = plant_config_edit(
+                    {
+                        "packageRules": [
+                            fixture_pip_rule(),
+                            fixture_cap_rule(),
+                            fixture_cap_rule(allowedVersions=second_bound),
+                        ]
+                    }
+                )
+                assert_single_fault(self, faults, "renovate.json", "mcp>=1.30.0,<2")
+                self.assertIn("tools/ge_mcp/requirements.in", faults[0])
+                self.assertIn("duplicate", faults[0])
+
+    def test_cap_rule_wrong_selectors_or_extra_keys_fault(self) -> None:
+        """Wrong file, wrong manager, wrong package, enabled false, or extra key does not count as cap rule."""
+        cases = (
+            ("lock path instead of .in", fixture_cap_rule(matchFileNames=[GE_MCP_LOCK])),
+            ("two files", fixture_cap_rule(matchFileNames=["tools/ge_mcp/requirements.in", "requirements-test.in"])),
+            ("glob file", fixture_cap_rule(matchFileNames=["**/requirements.in"])),
+            ("string file", fixture_cap_rule(matchFileNames="tools/ge_mcp/requirements.in")),
+            ("wrong manager", fixture_cap_rule(matchManagers=["pep621"])),
+            ("two managers", fixture_cap_rule(matchManagers=["pip-compile", "pep621"])),
+            ("string manager", fixture_cap_rule(matchManagers="pip-compile")),
+            ("unnormalized package", fixture_cap_rule(matchPackageNames=["MCP"])),
+            ("two packages", fixture_cap_rule(matchPackageNames=["mcp", "anyio"])),
+            ("wrong package", fixture_cap_rule(matchPackageNames=["anyio"])),
+            ("enabled false", fixture_cap_rule(enabled=False)),
+            ("enabled true", fixture_cap_rule(enabled=True)),
+            ("matchUpdateTypes extra key", fixture_cap_rule(matchUpdateTypes=["major"])),
+            ("automerge extra key", fixture_cap_rule(automerge=False)),
+        )
+        for label, rule in cases:  # bound: fourteen wrong-selector or extra-key rules
+            with self.subTest(case=label):
+                faults = plant_config_edit({"packageRules": [fixture_pip_rule(), rule]})
+                assert_single_fault(self, faults, "renovate.json", "mcp>=1.30.0,<2")
+                self.assertIn("tools/ge_mcp/requirements.in", faults[0])
 
     def test_range_with_one_entry_below_lower_bound_faults(self) -> None:
         """Two lock entries for a range package fault on the one entry below the lower bound."""
@@ -1453,26 +1733,91 @@ class Boundary(unittest.TestCase):
         )
         for rule in cases:  # bound: five rule-shape cases
             with self.subTest(rule=rule):
-                faults = plant_config_edit({"packageRules": [rule]})
+                faults = plant_config_edit({"packageRules": [rule, fixture_cap_rule()]})
                 assert_single_fault(self, faults, "renovate.json", "must hold only description")
 
     def test_two_pip_requirements_rules_fault(self) -> None:
         """Two entries naming pip_requirements produce one fault, even when both are valid."""
-        faults = plant_config_edit({"packageRules": [fixture_pip_rule(), fixture_pip_rule()]})
+        faults = plant_config_edit(
+            {"packageRules": [fixture_pip_rule(), fixture_pip_rule(), fixture_cap_rule()]}
+        )
         assert_single_fault(self, faults, "renovate.json", "more than one packageRules entry")
 
     def test_package_rules_cap_faults(self) -> None:
-        """More than MAX_PACKAGE_RULES entries produce one fault; exactly the cap passes."""
-        filler = [{"matchPackageNames": ["x"], "enabled": False}] * (MAX_PACKAGE_RULES - 1)
-        at_cap = plant_config_edit({"packageRules": [*filler, fixture_pip_rule()]})
+        """More than MAX_PACKAGE_RULES entries produce one fault; exactly MAX_PACKAGE_RULES passes or checks."""
+        filler = [{"matchPackageNames": ["x"], "enabled": False}] * (MAX_PACKAGE_RULES - 2)
+        at_cap = plant_config_edit({"packageRules": [*filler, fixture_pip_rule(), fixture_cap_rule()]})
         self.assertEqual(at_cap, [])
-        over = plant_config_edit({"packageRules": [*filler, fixture_pip_rule(), {"enabled": False}]})
+        missing_at_cap = plant_config_edit(
+            {"packageRules": [*filler, {"matchPackageNames": ["y"], "enabled": False}, fixture_pip_rule()]}
+        )
+        assert_single_fault(self, missing_at_cap, "renovate.json", "mcp>=1.30.0,<2")
+        self.assertIn("tools/ge_mcp/requirements.in", missing_at_cap[0])
+        over_rules: list[object] = [*filler, fixture_pip_rule(), fixture_cap_rule(), {"enabled": False}]
+        over = plant_config_edit({"packageRules": over_rules})
         assert_single_fault(self, over, "renovate.json", f"more than {MAX_PACKAGE_RULES} packageRules entries")
+        direct_req = VersionRange(
+            raw_line="mcp>=1.30.0,<2",
+            raw_name="mcp",
+            lower=parse_numeric_version("1.30.0") or (),
+            upper=parse_numeric_version("2") or (),
+        )
+        direct_over = check_range_cap_rule(
+            {"packageRules": over_rules}, "tools/ge_mcp/requirements.in", direct_req
+        )
+        assert_single_fault(
+            self, direct_over, "renovate.json", f"more than {MAX_PACKAGE_RULES} packageRules entries"
+        )
 
     def test_other_package_rules_pass(self) -> None:
-        """Unrelated packageRules entries beside the pip_requirements entry pass."""
-        rules = [{"matchManagers": ["github-actions"], "enabled": False}, "not a dict", fixture_pip_rule()]
+        """Unrelated packageRules entries (including enabled false or extra keys) beside required rules pass."""
+        rules = [
+            {"matchManagers": ["github-actions"], "enabled": False},
+            "not a dict",
+            fixture_cap_rule(enabled=False),
+            fixture_cap_rule(automerge=False),
+            fixture_pip_rule(),
+            fixture_cap_rule(),
+        ]
         self.assertEqual(plant_config_edit({"packageRules": rules}), [])
+
+    def test_exact_pins_only_and_multi_range_cap_rule_boundaries(self) -> None:
+        """Sources with only exact pins need no cap rule; multiple ranges each need one; duplicate sources check once."""
+        files, tracked, config = fixture_tree()
+        config["packageRules"] = [fixture_pip_rule()]
+        files["renovate.json"] = json.dumps(config, indent=2) + "\n"
+        files["tools/ge_mcp/requirements.in"] = "mcp==1.30.0\n"
+        self.assertEqual(validate_repository(tracked, fixture_reader(files)), [])
+
+        files_two, tracked_two, cfg_two = fixture_tree()
+        files_two["tools/ge_mcp/requirements.in"] = "mcp>=1.30.0,<2\nanyio>=4.0,<5\n"
+        files_two[GE_MCP_LOCK] = (
+            f"{GE_MCP_HEADER}"
+            f"mcp==1.30.0 \\\n    --hash=sha256:{SAMPLE_HASH}\n"
+            f"anyio==4.16.0 \\\n    --hash=sha256:{ALT_HASH}\n"
+        )
+        missing_second = validate_repository(tracked_two, fixture_reader(files_two))
+        assert_single_fault(self, missing_second, "renovate.json", "anyio>=4.0,<5")
+        self.assertIn("tools/ge_mcp/requirements.in", missing_second[0])
+
+        cfg_two["packageRules"] = [
+            fixture_pip_rule(),
+            fixture_cap_rule(),
+            fixture_cap_rule(matchPackageNames=["anyio"], allowedVersions="<5"),
+        ]
+        files_two["renovate.json"] = json.dumps(cfg_two, indent=2) + "\n"
+        self.assertEqual(validate_repository(tracked_two, fixture_reader(files_two)), [])
+
+        dup_files, dup_tracked, dup_cfg = fixture_tree()
+        dup_cfg["packageRules"] = [fixture_pip_rule()]
+        dup_files["renovate.json"] = json.dumps(dup_cfg, indent=2) + "\n"
+        dup_files[GE_MCP_LOCK] = dup_files[GE_MCP_LOCK].replace(
+            "tools/ge_mcp/requirements.in\n",
+            "tools/ge_mcp/requirements.in tools/ge_mcp/requirements.in\n",
+            1,
+        )
+        dup_faults = validate_repository(dup_tracked, fixture_reader(dup_files))
+        assert_single_fault(self, dup_faults, "renovate.json", "mcp>=1.30.0,<2")
 
     def test_continued_hash_before_blank_or_comment_passes(self) -> None:
         """A hash line ending ' \\' followed by a blank or top-level '#' line passes (pip ends the join)."""
