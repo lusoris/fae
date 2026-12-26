@@ -125,4 +125,7 @@ jobs:
         working-directory: fae
         env:
           FAE_LUA_REQUIRED: '1'
+        # tests/test_docstring_coverage.py runs .config/lefthook/engine.sh,
+        # which installs the engine pinned under .github/workflows with
+        # go install on a cold cache, so this step needs Go on PATH and network.
         run: make test
