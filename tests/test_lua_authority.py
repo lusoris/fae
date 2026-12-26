@@ -87,9 +87,33 @@ AUTHORITY_MUTANTS = (
         "    if state.epoch > Authority.MAX_EPOCH then",
     ),
     (
+        "grant at MAX_EPOCH allowed",
+        '        return nil, "epochs of chain " .. chain .. " are used up; a grant would reuse an old epoch"',
+        "        return Authority.MAX_EPOCH",
+    ),
+    (
+        "revoke at the bound keeps the holder",
+        "    local epoch = state.epoch < Authority.MAX_EPOCH and state.epoch + 1 or Authority.MAX_EPOCH\n",
+        (
+            "    if state.epoch >= Authority.MAX_EPOCH then return Authority.MAX_EPOCH end\n"
+            "    local epoch = state.epoch + 1\n"
+        ),
+    ),
+    (
+        "revoke at the bound returns nil",
+        "    local epoch = state.epoch < Authority.MAX_EPOCH and state.epoch + 1 or Authority.MAX_EPOCH\n",
+        (
+            "    if state.epoch >= Authority.MAX_EPOCH then\n"
+            "        registry.chains[chain] = { epoch = Authority.MAX_EPOCH }\n"
+            '        return nil, "epochs used up"\n'
+            "    end\n"
+            "    local epoch = state.epoch + 1\n"
+        ),
+    ),
+    (
         "load keeps the saved epoch",
-        "registry.chains[record.chain] = { epoch = math.floor(record.epoch) + 1 }",
-        "registry.chains[record.chain] = { epoch = record.epoch }",
+        "        registry.chains[record.chain] = { epoch = epoch }\n",
+        "        registry.chains[record.chain] = { epoch = saved }\n",
     ),
     (
         "chain saved twice accepted",
@@ -103,8 +127,18 @@ AUTHORITY_MUTANTS = (
     ),
     (
         "load at the epoch bound",
-        "    if record.epoch >= Authority.MAX_EPOCH then",
-        "    if record.epoch > Authority.MAX_EPOCH then",
+        "    if not isCount(record.epoch, Authority.MAX_EPOCH) then",
+        "    if not isCount(record.epoch, math.huge) then",
+    ),
+    (
+        "fromRecords refuses MAX_EPOCH",
+        "    if not isCount(record.epoch, Authority.MAX_EPOCH) then",
+        "    if not isCount(record.epoch, Authority.MAX_EPOCH - 1) then",
+    ),
+    (
+        "fromRecords loads MAX_EPOCH as MAX_EPOCH + 1",
+        "        local epoch = saved < Authority.MAX_EPOCH and saved + 1 or Authority.MAX_EPOCH\n",
+        "        local epoch = saved + 1\n",
     ),
     (
         "zero accepted as epoch or sequence",
@@ -197,8 +231,8 @@ AUTHORITY_LUA54_MUTANTS = (
     ),
     (
         "loaded epoch kept as a float",
-        "{ epoch = math.floor(record.epoch) + 1 }",
-        "{ epoch = record.epoch + 1 }",
+        "        local saved = math.floor(record.epoch)\n",
+        "        local saved = record.epoch\n",
     ),
 )
 
@@ -223,12 +257,25 @@ AUTHORITY_CASES = {
     "any accepted command acts": "actuate passes for the last accepted command only",
     "deadline before now accepted":
         "grant refuses a deadline not after now, off the monotonic clock or from another segment",
-    "epochs wrap at the bound": "grant and revoke refuse once the epochs are used up and work just below",
+    "epochs wrap at the bound":
+        "grant refuses at MAX_EPOCH while revoke still clears the holder at MAX_EPOCH",
+    "grant at MAX_EPOCH allowed":
+        "grant refuses at MAX_EPOCH while revoke still clears the holder at MAX_EPOCH",
+    "revoke at the bound keeps the holder":
+        "grant refuses at MAX_EPOCH while revoke still clears the holder at MAX_EPOCH",
+    "revoke at the bound returns nil":
+        "grant refuses at MAX_EPOCH while revoke still clears the holder at MAX_EPOCH",
     "load keeps the saved epoch":
         "fromRecords restores no holder and raises each epoch, so a command from before the save is stale",
-    "chain saved twice accepted": "fromRecords refuses malformed, duplicate and used-up records",
+    "chain saved twice accepted":
+        "fromRecords refuses malformed, duplicate and out-of-range records and keeps MAX_EPOCH stable",
     "holder saved": "toRecords saves only epochs, sorted by chain",
-    "load at the epoch bound": "fromRecords refuses malformed, duplicate and used-up records",
+    "load at the epoch bound":
+        "fromRecords refuses malformed, duplicate and out-of-range records and keeps MAX_EPOCH stable",
+    "fromRecords refuses MAX_EPOCH":
+        "every list made by toRecords is accepted by fromRecords, MAX_EPOCH chains included",
+    "fromRecords loads MAX_EPOCH as MAX_EPOCH + 1":
+        "fromRecords refuses malformed, duplicate and out-of-range records and keeps MAX_EPOCH stable",
     "zero accepted as epoch or sequence": "accept and actuate refuse a malformed command, now or registry",
     "game clock deadline accepted":
         "grant refuses a deadline not after now, off the monotonic clock or from another segment",

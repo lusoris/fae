@@ -88,13 +88,27 @@ case("a lease from before a monotonic restart is not restored: the chain is free
     expectEqual(assert(Authority.grant(registry, CHAIN, "courseplay", mono(50, 2), mono(1, 2))).epoch, 2, "epoch")
 end)
 
-case("grant and revoke refuse once the epochs are used up and work just below", function()
+case("grant refuses at MAX_EPOCH while revoke still clears the holder at MAX_EPOCH", function()
     local below = assert(Authority.fromRecords({ { chain = CHAIN, epoch = Authority.MAX_EPOCH - 2 } }))
-    expectEqual(assert(Authority.grant(below, CHAIN, "fae", mono(50), mono(0))).epoch, Authority.MAX_EPOCH, "last")
-    expectRefused("are used up; a revoke would reuse an old epoch", Authority.revoke(below, CHAIN))
+    local token = assert(Authority.grant(below, CHAIN, "fae", mono(50), mono(0)))
+    expectEqual(token.epoch, Authority.MAX_EPOCH, "last grant")
+    expectEqual(accept(below, token, 1, mono(1)), true, "accepted before revoke")
+    expectEqual(Authority.actuate(below, command(token, 1), mono(1)), true, "acts before revoke")
+    expectEqual(Authority.revoke(below, CHAIN), Authority.MAX_EPOCH, "revoke with holder at MAX_EPOCH")
+    expectEqual(Authority.holder(below, CHAIN, mono(2)), false, "holder cleared")
+    expectRefused("chain tractor-7 has no holder whose lease still runs", accept(below, token, 2, mono(2)))
+    expectRefused("chain tractor-7 has no holder whose lease still runs",
+        Authority.actuate(below, command(token, 1), mono(2)))
+    expectRefused("epochs of chain tractor-7 are used up; a grant would reuse an old epoch",
+        Authority.grant(below, CHAIN, "fae", mono(80), mono(2)))
+    expectEqual(Authority.revoke(below, CHAIN), Authority.MAX_EPOCH, "revoke without holder at MAX_EPOCH")
     local full = assert(Authority.fromRecords({ { chain = CHAIN, epoch = Authority.MAX_EPOCH - 1 } }))
-    expectRefused("are used up; a grant would reuse an old epoch",
+    expectRefused("epochs of chain tractor-7 are used up; a grant would reuse an old epoch",
         Authority.grant(full, CHAIN, "fae", mono(50), mono(0)))
+    expectEqual(Authority.revoke(full, CHAIN), Authority.MAX_EPOCH, "revoke loaded MAX_EPOCH without holder")
+    expectEqual(Authority.holder(full, CHAIN, mono(1)), false, "still free")
+    expectRefused("epochs of chain tractor-7 are used up; a grant would reuse an old epoch",
+        Authority.grant(full, CHAIN, "courseplay", mono(50), mono(1)))
 end)
 
 case("revoke ends the holder's authority at once and the old token cannot write (VS06)", function()
@@ -270,18 +284,65 @@ case("fromRecords restores no holder and raises each epoch, so a command from be
     expectEqual(assert(Authority.grant(loaded, CHAIN, "fae", mono(50), mono(2))).epoch, 3, "next grant")
 end)
 
-case("fromRecords refuses malformed, duplicate and used-up records", function()
+case("fromRecords refuses malformed, duplicate and out-of-range records and keeps MAX_EPOCH stable", function()
     expectRefused("records must be a list", Authority.fromRecords("tractor-7"))
     expectRefused("record 1: chain must be a non-empty string", Authority.fromRecords({ { chain = "", epoch = 1 } }))
     expectRefused("record 2: chain tractor-7 is saved twice",
         Authority.fromRecords({ { chain = CHAIN, epoch = 1 }, { chain = CHAIN, epoch = 3 } }))
-    for _, bad in ipairs({ 0, 1.5, "2" }) do -- bound: three values
+    local badEpochs = { Authority.MAX_EPOCH + 1, 0, -1, 1.5, 0 / 0, math.huge, "2" }
+    for index = 1, 7 do -- bound: seven invalid epochs
         expectRefused("record 1: epoch must be a whole number from 1",
-            Authority.fromRecords({ { chain = CHAIN, epoch = bad } }))
+            Authority.fromRecords({ { chain = CHAIN, epoch = badEpochs[index] } }))
     end
-    expectRefused("record 1: epochs of chain tractor-7 are used up",
-        Authority.fromRecords({ { chain = CHAIN, epoch = Authority.MAX_EPOCH } }))
+    local used = assert(Authority.fromRecords({ { chain = CHAIN, epoch = Authority.MAX_EPOCH } }))
+    expectEqual(Authority.holder(used, CHAIN, mono(1)), false, "used-up chain has no holder")
+    expectRefused("epochs of chain tractor-7 are used up; a grant would reuse an old epoch",
+        Authority.grant(used, CHAIN, "fae", mono(50), mono(1)))
+    expectRefused("chain tractor-7 has no holder whose lease still runs",
+        accept(used, { chain = CHAIN, holder = "fae", epoch = Authority.MAX_EPOCH }, 1, mono(1)))
+    local firstSave = assert(Authority.toRecords(used))
+    expectEqual(firstSave[1].epoch, Authority.MAX_EPOCH, "first save at MAX_EPOCH")
+    local secondSave = assert(Authority.toRecords(assert(Authority.fromRecords(firstSave))))
+    expectEqual(secondSave[1].epoch, Authority.MAX_EPOCH, "second save at MAX_EPOCH")
+    local secondLoad = assert(Authority.fromRecords(secondSave))
+    expectEqual(Authority.holder(secondLoad, CHAIN, mono(2)), false, "second load has no holder")
+    expectRefused("epochs of chain tractor-7 are used up; a grant would reuse an old epoch",
+        Authority.grant(secondLoad, CHAIN, "fae", mono(50), mono(2)))
     expectEqual(#assert(Authority.toRecords(assert(Authority.fromRecords({})))), 0, "no records")
+end)
+
+case("every list made by toRecords is accepted by fromRecords, MAX_EPOCH chains included", function()
+    local registry = assert(Authority.fromRecords({
+        { chain = "chain-max-free", epoch = Authority.MAX_EPOCH - 1 },
+        { chain = "chain-max-held", epoch = Authority.MAX_EPOCH - 2 },
+    }))
+    local heldMax = assert(Authority.grant(registry, "chain-max-held", "fae", mono(50), mono(0)))
+    expectEqual(heldMax.epoch, Authority.MAX_EPOCH, "held chain at MAX_EPOCH")
+    local fresh = assert(Authority.grant(registry, "chain-fresh", "fae", mono(50), mono(0)))
+    expectEqual(fresh.epoch, 1, "fresh chain")
+    assert(Authority.grant(registry, "chain-revoked", "fae", mono(50), mono(0)))
+    expectEqual(Authority.revoke(registry, "chain-revoked"), 2, "revoked chain")
+    local saved = assert(Authority.toRecords(registry))
+    expectEqual(#saved, 4, "four chains exported")
+    local loaded = assert(Authority.fromRecords(saved))
+    local names = { "chain-fresh", "chain-max-free", "chain-max-held", "chain-revoked" }
+    for _, name in ipairs(names) do -- bound: four chains
+        expectEqual(Authority.holder(loaded, name, mono(1)), false, "no holder on " .. name)
+    end
+    local reloaded = assert(Authority.toRecords(loaded))
+    expectEqual(reloaded[1].chain .. " " .. reloaded[1].epoch, "chain-fresh 2", "fresh raised")
+    expectEqual(reloaded[2].chain, "chain-max-free", "free MAX_EPOCH chain")
+    expectEqual(reloaded[2].epoch, Authority.MAX_EPOCH, "free MAX_EPOCH kept")
+    expectEqual(reloaded[3].chain, "chain-max-held", "held MAX_EPOCH chain")
+    expectEqual(reloaded[3].epoch, Authority.MAX_EPOCH, "held MAX_EPOCH kept")
+    expectEqual(reloaded[4].chain .. " " .. reloaded[4].epoch, "chain-revoked 3", "revoked raised")
+    expectRefused("chain chain-max-held has no holder whose lease still runs", accept(loaded, heldMax, 1, mono(1)))
+    expectRefused("epochs of chain chain-max-held are used up; a grant would reuse an old epoch",
+        Authority.grant(loaded, "chain-max-held", "fae", mono(50), mono(1)))
+    expectRefused("epochs of chain chain-max-free are used up; a grant would reuse an old epoch",
+        Authority.grant(loaded, "chain-max-free", "fae", mono(50), mono(1)))
+    expectEqual(assert(Authority.grant(loaded, "chain-fresh", "fae", mono(50), mono(1))).epoch, 3, "fresh grants")
+    expectEqual(assert(Authority.grant(loaded, "chain-revoked", "fae", mono(50), mono(1))).epoch, 4, "revoked grants")
 end)
 
 case("fromRecords refuses a damaged list instead of dropping its chains", function()
