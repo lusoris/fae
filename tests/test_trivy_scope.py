@@ -132,6 +132,22 @@ class TrivyScopeTests(unittest.TestCase):
         sizes = {covered: 20, small: 9, missing: 10, binary: 64}
         self.assertEqual(scan.coverage_faults(set(sizes), sizes, {covered}, (binary,)), [missing])
 
+    def test_binary_exemptions_match_the_tracked_binary_files(self) -> None:
+        """Every tracked file with a NUL that needs a secret scan is exempt by name, and every exemption is tracked."""
+        listed = subprocess.run(
+            ["git", "ls-files", "-z"], cwd=ROOT, env=FIXTURE_ENV, capture_output=True, check=True, timeout=60,
+        ).stdout
+        tracked = {os.fsdecode(name) for name in listed.split(b"\0") if name}
+        binary = set()
+        for path in tracked:  # bound: the tracked files of the checkout
+            file = ROOT / path
+            if file.is_file() and not file.is_symlink():
+                data = file.read_bytes()
+                if len(data) >= scan.MIN_SECRET_BYTES and b"\0" in data:
+                    binary.add(path)
+        self.assertEqual(sorted(binary - set(scan.BINARY_PATHS)), [], "binary files without an exemption")
+        self.assertEqual(sorted(set(scan.BINARY_PATHS) - tracked), [], "exemptions of untracked files")
+
     def test_stale_binary_exemptions(self):
         sizes = {"scanned.bin": 20}
         self.assertEqual(
@@ -787,9 +803,9 @@ class TrivyLiveTests(unittest.TestCase):
         return completed.stdout
 
     def stage(self, files: dict[str, bytes]):
-        """Commit the requested files and a binary at the reviewed exemption path."""
-        files = {"handoff/registries/research.sqlite3": BINARY, **files}
-        # The fixture specifies len(files) paths, including the reviewed binary.
+        """Commit the requested files and a binary at each reviewed exemption path."""
+        files = {**dict.fromkeys(scan.BINARY_PATHS, BINARY), **files}
+        # The fixture specifies len(files) paths, including the reviewed binaries.
         for path, content in files.items():
             destination = self.root / path
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -833,6 +849,7 @@ class TrivyLiveTests(unittest.TestCase):
         self.assertEqual(lines, [
             "::error::.gitattributes: unsupported Git attribute filter: 'lfs'",
             "::error::handoff/registries/research.sqlite3: unsupported Git attribute filter: 'lfs'",
+            "::error::mod/icon_fae.dds: unsupported Git attribute filter: 'lfs'",
             "::error::source.py: unsupported Git attribute filter: 'lfs'",
         ])
         run_trivy.assert_not_called()
@@ -860,7 +877,7 @@ class TrivyLiveTests(unittest.TestCase):
         self.assertEqual(self.fixture_git("show", ":source.py"), source)
         status, lines = self.module_run()
         self.assertEqual(status, 0, lines)
-        self.assertEqual(lines, ["Trivy scope: 3 tracked paths, 2 coverage targets, 1 exempt paths"])
+        self.assertEqual(lines, ["Trivy scope: 4 tracked paths, 2 coverage targets, 2 exempt paths"])
 
     def test_checkout_paths_skipped_by_trivy_are_refused(self):
         files = {
@@ -888,7 +905,7 @@ class TrivyLiveTests(unittest.TestCase):
         self.stage({"sub/dev/a.py": b"1234567890", "nine.txt": b"123456789"})
         status, lines = self.module_run()
         self.assertEqual(status, 0, lines)
-        self.assertEqual(lines, ["Trivy scope: 3 tracked paths, 1 coverage targets, 2 exempt paths"])
+        self.assertEqual(lines, ["Trivy scope: 4 tracked paths, 1 coverage targets, 3 exempt paths"])
 
     def test_truncated_working_file_still_requires_coverage(self) -> None:
         """A 10-byte index blob requires coverage even after its working file shrinks to 9 bytes."""
@@ -916,7 +933,7 @@ class TrivyLiveTests(unittest.TestCase):
         (self.root / "nine.txt").write_bytes(b"1234567890")
         status, lines = self.module_run()
         self.assertEqual(status, 0, lines)
-        self.assertEqual(lines, ["Trivy scope: 2 tracked paths, 1 coverage targets, 1 exempt paths"])
+        self.assertEqual(lines, ["Trivy scope: 3 tracked paths, 1 coverage targets, 2 exempt paths"])
 
     def test_tracked_sizes_use_larger_file_and_index_sizes(self) -> None:
         """The reader handles a colon and space in a path and keeps the larger size in either direction."""

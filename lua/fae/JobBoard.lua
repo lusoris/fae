@@ -13,6 +13,11 @@
 -- board holds to that itself. `removeFinished` retires the ids it removes, `add`
 -- refuses a retired id, and the retired ids are saved and restored with the
 -- jobs, so a claim token of a removed job can never act on a later job.
+-- A numbered id is "job-<n>", n a decimal from 1 to MAX_NUMBER without a leading
+-- zero. A retired numbered id also retires every lower numbered id that is not on
+-- the board, so the board keeps only the highest one and numbered ids cost one
+-- entry however many jobs are removed. A lower numbered job still on the board
+-- stays valid. Ids of other forms are kept one by one.
 --
 -- Each job follows lua/fae/JobLifecycle.lua. `claim`, `start`, `finish`,
 -- `cancel`, `handBack` and `handOff` look the job up by id and pass the call on,
@@ -48,6 +53,9 @@ local JobBoard = {}
 JobBoard.MAX_JOBS = 256
 --- Most retired ids one board keeps; `removeFinished` and `fromRecords` refuse more.
 JobBoard.MAX_RETIRED = 4096
+--- Largest number of a numbered id (2^53 - 1); a higher "job-<n>" is an id of another form.
+JobBoard.MAX_NUMBER = 9007199254740991
+local MAX_DIGITS = string.format("%.0f", JobBoard.MAX_NUMBER)
 
 --- Private key that marks a table as a board made by this module.
 local BOARD = {}
@@ -76,6 +84,52 @@ local function boardProblem(board)
     return nil
 end
 
+--- Return the number of a numbered id, else nil. The limit is compared as text, so no digit is rounded away.
+local function numberOf(id)
+    local digits = type(id) == "string" and string.match(id, "^job%-([1-9]%d*)$") or nil
+    if digits == nil or #digits > #MAX_DIGITS or (#digits == #MAX_DIGITS and digits > MAX_DIGITS) then
+        return nil
+    end
+    return tonumber(digits)
+end
+
+--- The number of a numbered id, else nil for any other value: the one rule for what counts as a job number.
+JobBoard.numberOf = numberOf
+
+--- Return the numbered id with the highest number among `ids` and that number, or nil and 0.
+local function highestNumbered(ids)
+    local top, highest = nil, 0
+    for _, id in ipairs(ids) do -- bound: MAX_RETIRED + MAX_JOBS ids
+        local number = numberOf(id)
+        if number ~= nil and number > highest then
+            top, highest = id, number
+        end
+    end
+    return top, highest
+end
+
+--- Report whether `id` is retired: a numbered id up to the highest retired number, any other id by itself.
+local function wasRemoved(board, id)
+    local number = numberOf(id)
+    if number == nil then
+        return board.retired[id] == true
+    end
+    local _, highest = highestNumbered(board.retiredIds)
+    return number <= highest
+end
+
+--- Return `ids` without the numbered ids below the highest one, the order otherwise kept.
+local function compacted(ids)
+    local top = highestNumbered(ids)
+    local result = {}
+    for _, id in ipairs(ids) do -- bound: MAX_RETIRED + MAX_JOBS ids
+        if id == top or numberOf(id) == nil then
+            result[#result + 1] = id
+        end
+    end
+    return result
+end
+
 --- Return a new, empty board.
 function JobBoard.new()
     return emptyBoard()
@@ -83,7 +137,8 @@ end
 
 --- Add an open job made by JobLifecycle.new from `spec` (id, source, destination, cargo, quantity).
 -- JobLifecycle takes the supplied quantity as a float.
--- Refuses invalid fields, an id already on the board, a retired id, and a board that holds MAX_JOBS jobs.
+-- Refuses invalid fields, an id already on the board, a retired id (also a numbered id at or below the highest
+-- retired number), and a board that holds MAX_JOBS jobs.
 -- Returns the job, or nil and the reason.
 function JobBoard.add(board, spec)
     local problem = boardProblem(board)
@@ -97,8 +152,9 @@ function JobBoard.add(board, spec)
     if board.byId[job.id] ~= nil then
         return nil, "job " .. job.id .. " is already on the board"
     end
-    if board.retired[job.id] then
-        return nil, "job " .. job.id .. " was removed from this board, and a removed id is never added again"
+    if wasRemoved(board, job.id) then
+        return nil, "job " .. job.id .. " was removed from this board or is numbered below a removed job, " ..
+            "and such an id is never added again"
     end
     if #board.order >= JobBoard.MAX_JOBS then
         return nil, "the board is full: it holds " .. JobBoard.MAX_JOBS .. " jobs"
@@ -227,36 +283,39 @@ function JobBoard.releaseClaimant(board, claimant)
     return #held
 end
 
---- Remove every finished job, retire its id, and keep the order of the others.
--- Refuses, and changes nothing, when the retired ids would pass MAX_RETIRED.
+--- Remove every finished job, retire its id, and keep the order of the others. Of the retired numbered ids only
+-- the highest is kept. Refuses, and changes nothing, when the retired ids kept would then pass MAX_RETIRED.
 -- Returns the number removed, or nil and the reason.
 function JobBoard.removeFinished(board)
     local problem = boardProblem(board)
     if problem ~= nil then
         return nil, problem
     end
-    local finished = 0
+    local retired = {}
+    for index, id in ipairs(board.retiredIds) do -- bound: MAX_RETIRED ids
+        retired[index] = id
+    end
+    local kept, byId = {}, {}
     for _, job in ipairs(board.order) do -- bound: MAX_JOBS jobs
         if job.state == JobLifecycle.FINISHED then
-            finished = finished + 1
-        end
-    end
-    if #board.retiredIds + finished > JobBoard.MAX_RETIRED then
-        return nil, "removing " .. finished .. " finished jobs would retire more than " .. JobBoard.MAX_RETIRED ..
-            " ids"
-    end
-    local kept = {}
-    for _, job in ipairs(board.order) do -- bound: MAX_JOBS jobs
-        if job.state == JobLifecycle.FINISHED then
-            board.byId[job.id] = nil
-            board.retired[job.id] = true
-            board.retiredIds[#board.retiredIds + 1] = job.id
+            retired[#retired + 1] = job.id
         else
             kept[#kept + 1] = job
+            byId[job.id] = job
         end
     end
     local removed = #board.order - #kept
-    board.order = kept
+    local ids = compacted(retired)
+    if #ids > JobBoard.MAX_RETIRED then
+        return nil, "removing " .. removed .. " finished jobs would retire more than " .. JobBoard.MAX_RETIRED ..
+            " ids"
+    end
+    local gone = {}
+    for _, id in ipairs(ids) do -- bound: MAX_RETIRED ids
+        gone[id] = true
+    end
+    board.order, board.byId = kept, byId
+    board.retired, board.retiredIds = gone, ids
     return removed
 end
 
