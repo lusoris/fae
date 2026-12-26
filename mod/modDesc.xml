@@ -28,6 +28,7 @@ Eingabe nächster Schritt, Rücktaste zurückgeben, N Auftrag anlegen, Entf erle
 
     <extraSourceFiles>
         <sourceFile filename="lua/fae/Clocks.lua"/>
+        <sourceFile filename="lua/fae/Authority.lua"/>
         <sourceFile filename="lua/fae/Units.lua"/>
         <sourceFile filename="lua/fae/JobLifecycle.lua"/>
         <sourceFile filename="lua/fae/JobBoard.lua"/>
