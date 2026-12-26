@@ -5,16 +5,17 @@ r"""Allow-list checks for Renovate's pip-compile manager configuration and pip l
 Mirrors the Renovate 45.16.1 pip-compile extractor (`common.ts`, `extract.ts`) and
 the repository's lock conventions:
 - `renovate.json` has no top-level `pip_requirements` key (only absence passes, so the
-  manager stays on for other requirements files such as `tools/ge_mcp/requirements.txt`)
+  manager stays on for other requirements files such as `.config/reuse/requirements.txt`)
   and exactly one `packageRules` entry (at most `MAX_PACKAGE_RULES` entries) whose
   `matchManagers` names `pip_requirements`; that entry holds only `description` (a
   non-empty string), `matchManagers` `["pip_requirements"]`, `enabled` strictly `False`
-  and `matchFileNames` listing exactly the two expected lock paths below as literal
+  and `matchFileNames` listing exactly the three expected lock paths below as literal
   strings without duplicates. `renovate.json` also sets
   `pip-compile.managerFilePatterns` (at most `MAX_PATTERNS` entries) to
-  `/<regex>/` strings matching `.config/semgrep/requirements.txt` and
-  `requirements-test.txt` and no other tracked path (at most `MAX_TRACKED_FILES`
-  paths). A tracked path containing CR or LF is a fault (fail closed) and is left out
+  `/<regex>/` strings matching `.config/semgrep/requirements.txt`,
+  `requirements-test.txt`, and `tools/ge_mcp/requirements.txt` and no other tracked path
+  (at most `MAX_TRACKED_FILES` paths). A tracked path containing CR or LF is a fault
+  (fail closed) and is left out
   of pattern matching, because Python `$` also matches before a final newline while
   JavaScript `RegExp` without `m` does not.
 - Each matched expected lock has regular-file Git index mode (`100644` or `100755`),
@@ -28,17 +29,24 @@ the repository's lock conventions:
   `100755`) tracked path when `--override=` is given, carries no `-` stdin token, and
   names at least one readable regular-mode tracked `.in` file as a positional argument
   (header words split on ASCII whitespace).
-- Every `.in` file (at most `MAX_LOCK_LINES` lines) contains at least one exact
-  `name==version` pin and no unpinned directives; every lock (at most `MAX_LOCK_LINES`
-  lines) contains only comment, blank, four-space comment or `--hash=sha256:...`, and
-  unindented `name==version` lines, and every unindented pin is followed by at least
-  one `--hash=sha256:` line joined to it by trailing ` \` continuations, with no hash
-  line that continues nothing and no unindented line other than a blank or `#` line
-  right after a line ending in ` \`, which pip would join to the previous requirement
-  (what `pip install --require-hashes` needs); and when lock
-  lines have no format faults, every
-  `.in` pin (under PEP 503 name normalization) matches every version recorded for that
-  package in its lock.
+- Every `.in` file (at most `MAX_LOCK_LINES` lines) contains only blank lines, `#`
+  comment lines, exact `name==version` pins (optional `[extras]`), or two-sided numeric
+  dotted ranges `name>=A,<B` / `name<B,>=A` (optional `[extras]`, `A` and `B` each at
+  most `MAX_VERSION_PARTS` dot-separated ASCII digit segments), with at least one pin or
+  range and no other directives. Every lock (at most `MAX_LOCK_LINES` lines) contains
+  only comment, blank, four-space comment or `--hash=sha256:...`, and unindented
+  `name==version` lines (optional `[extras]` and `; marker`), and every unindented pin
+  is followed by at least one `--hash=sha256:` line joined to it by trailing ` \`
+  continuations, with no hash line that continues nothing and no unindented line other
+  than a blank or `#` line right after a line ending in ` \`, which pip would join to
+  the previous requirement (what `pip install --require-hashes` needs). When lock lines
+  have no format faults, multiple lock entries of the same PEP 503 normalized package
+  and exact version string carry the same set of `--hash=sha256:` digests (else one fault
+  naming package and version), every `.in` exact pin (under PEP 503 name normalization)
+  is present in the lock and matches every version recorded for that package, and every
+  `.in` numeric range is present in the lock with purely numeric dotted lock versions
+  (at most `MAX_VERSION_PARTS` segments) satisfying `A <= v < B` when numeric release
+  parts are compared padded with trailing zeros.
 - Validation reads `renovate.json`, each matched lock, any `--override=` file, and each
   `.in` source through one `read_text(rel_path)` seam, defaulting to `read_live`, which
   runs the parent-directory symlink checks and `test_renovate_preset._read_bounded_bytes`
@@ -84,9 +92,10 @@ except ModuleNotFoundError:  # pragma: no cover
 # Path.absolute avoids the unbounded filesystem symlink walk of resolve (HISS-02);
 # for an already-absolute __file__ it returns self without touching the filesystem.
 ROOT = pathlib.Path(__file__).absolute().parent.parent
-EXPECTED_LOCKS: tuple[str, str] = (
+EXPECTED_LOCKS: tuple[str, ...] = (
     ".config/semgrep/requirements.txt",
     "requirements-test.txt",
+    "tools/ge_mcp/requirements.txt",
 )
 REGULAR_FILE_MODES: frozenset[str] = frozenset({"100644", "100755"})
 READ_ERRORS: tuple[type[Exception], ...] = (
@@ -104,11 +113,20 @@ UV_VALUE_OPTIONS: frozenset[str] = frozenset(
 )
 RENOVATE_REGEX_RE = re.compile(r"/(?P<body>.+)/")
 HEADER_RE = re.compile(r"\A(?:#.*?\r?\n)+# {4}(?P<command>\S*)(?P<arguments> .*?)?\r?\n")
-PKG_SPEC = (
+NAME_SPEC = (
     r"(?P<name>[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)"
-    r"(?:\[[A-Za-z0-9._,-]+\])?==(?P<version>[A-Za-z0-9][A-Za-z0-9._+!-]*)"
+    r"(?:\[[A-Za-z0-9._,-]+\])?"
 )
+PKG_SPEC = rf"{NAME_SPEC}==(?P<version>[A-Za-z0-9][A-Za-z0-9._+!-]*)"
+NUMERIC_VERSION_SPEC = r"[0-9]+(?:\.[0-9]+)*"
 PIN_RE = re.compile(PKG_SPEC)
+RANGE_RE = re.compile(
+    rf"{NAME_SPEC}(?:"
+    rf">=(?P<lower_first>{NUMERIC_VERSION_SPEC}),<(?P<upper_second>{NUMERIC_VERSION_SPEC})"
+    rf"|<(?P<upper_first>{NUMERIC_VERSION_SPEC}),>=(?P<lower_second>{NUMERIC_VERSION_SPEC})"
+    r")"
+)
+NUMERIC_VERSION_RE = re.compile(NUMERIC_VERSION_SPEC)
 LOCK_PIN_RE = re.compile(rf"{PKG_SPEC}(?:\s*;[^\\#]*)?(?:\s*\\)?")
 INDENTED_LOCK_RE = re.compile(r" {4}(?:#.*|--hash=sha256:[0-9a-f]{64}(?: \\)?)")
 NORM_SEP_RE = re.compile(r"[-_.]+")
@@ -122,9 +140,11 @@ MAX_PACKAGE_RULES = 256
 MAX_HEADER_ARGS = 64
 MAX_LOCK_LINES = 5_000
 MAX_PATH_PARTS = 32
+MAX_VERSION_PARTS = 32
 
 SEMGREP_LOCK = ".config/semgrep/requirements.txt"
 TEST_LOCK = "requirements-test.txt"
+GE_MCP_LOCK = "tools/ge_mcp/requirements.txt"
 FIXTURE_TRACKED: tuple[str, ...] = (
     ".config/reuse/requirements.txt",
     ".config/semgrep/overrides.txt",
@@ -135,8 +155,12 @@ FIXTURE_TRACKED: tuple[str, ...] = (
     "renovate.json",
     "requirements-test.in",
     TEST_LOCK,
+    "tools/ge_mcp/requirements.in",
+    GE_MCP_LOCK,
 )
 SAMPLE_HASH = "0" * 64
+ALT_HASH = "1" * 64
+THIRD_HASH = "2" * 64
 SEMGREP_HEADER = (
     "# This file was autogenerated by uv via the following command:\n"
     "#    uv pip compile --generate-hashes --universal --python-version=3.11 "
@@ -149,6 +173,46 @@ TEST_HEADER = (
     "#    uv pip compile --generate-hashes --universal --python-version=3.10 "
     "--exclude-newer=P3D --output-file=requirements-test.txt requirements-test.in\n"
 )
+GE_MCP_HEADER = (
+    "# This file was autogenerated by uv via the following command:\n"
+    "#    uv pip compile --generate-hashes --universal --python-version=3.10 "
+    "--exclude-newer=P3D --output-file=tools/ge_mcp/requirements.txt tools/ge_mcp/requirements.in\n"
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class ExactPin:
+    """One exact name==version requirement parsed from an .in source line."""
+
+    raw_name: str
+    version: str
+
+
+@dataclasses.dataclass(frozen=True)
+class VersionRange:
+    """One numeric two-sided range requirement (lower <= v < upper) parsed from an .in line."""
+
+    raw_line: str
+    raw_name: str
+    lower: tuple[int, ...]
+    upper: tuple[int, ...]
+
+
+SourceRequirement = ExactPin | VersionRange
+
+
+@dataclasses.dataclass
+class _LockScan:
+    """Running parser state across lines of one compiled pip lock."""
+
+    versions: dict[str, set[str]] = dataclasses.field(default_factory=dict)
+    seen_hashes: dict[tuple[str, str], frozenset[str]] = dataclasses.field(default_factory=dict)
+    mismatched: set[tuple[str, str]] = dataclasses.field(default_factory=set)
+    format_faults: list[str] = dataclasses.field(default_factory=list)
+    hash_faults: list[str] = dataclasses.field(default_factory=list)
+    current_entry: tuple[int, str, str] | None = None
+    current_hashes: set[str] = dataclasses.field(default_factory=set)
+    continued: bool = False
 
 
 @dataclasses.dataclass
@@ -336,7 +400,7 @@ def check_pip_requirements_rule(config: dict[str, object]) -> list[str]:
     ):
         faults.append(
             "renovate.json: the pip_requirements packageRules entry must list exactly "
-            f"{' and '.join(EXPECTED_LOCKS)}"
+            f"{', '.join(EXPECTED_LOCKS[:-1])} and {EXPECTED_LOCKS[-1]}"
         )
     return faults
 
@@ -364,7 +428,7 @@ def check_renovate_config(config: object, tracked: Sequence[str]) -> tuple[set[s
         return set(), faults
     matched = match_manager_locks(compiled, tracked)
     expected = set(EXPECTED_LOCKS)
-    for lock in EXPECTED_LOCKS:  # bound: two expected lock paths
+    for lock in EXPECTED_LOCKS:  # bound: three expected lock paths
         if lock not in matched:
             faults.append(f"renovate.json: pip-compile.managerFilePatterns misses {lock}")
     for extra in sorted(matched - expected)[:MAX_TRACKED_FILES]:  # bound: MAX_TRACKED_FILES extra paths
@@ -441,75 +505,172 @@ def parse_lock_header(lock_path: str, text: str) -> HeaderParse | str:
     return parsed
 
 
-def parse_in_pins(source_path: str, text: str) -> tuple[list[tuple[str, str]], list[str]]:
-    """Return ((raw_name, version) pins, faults) from an .in source file."""
+def parse_numeric_version(version: str) -> tuple[int, ...] | None:
+    """Parse a purely numeric dotted version padded with trailing zeros to MAX_VERSION_PARTS.
+
+    Accepts 1 to MAX_VERSION_PARTS dot-separated non-empty ASCII digit segments and returns
+    their integer values padded with trailing zeros to length MAX_VERSION_PARTS so tuple
+    order compares numeric release parts (for example, '2' == '2.0' and '1.30' == '1.30.0').
+    Returns None when version contains any other character, an empty segment, or more than
+    MAX_VERSION_PARTS segments.
+    """
+    if NUMERIC_VERSION_RE.fullmatch(version) is None:
+        return None
+    raw_parts = version.split(".", MAX_VERSION_PARTS)
+    if len(raw_parts) > MAX_VERSION_PARTS:
+        return None
+    parts = tuple(
+        int(part)
+        for part in raw_parts[:MAX_VERSION_PARTS]  # bound: MAX_VERSION_PARTS numeric release parts
+    )
+    return parts + (0,) * (MAX_VERSION_PARTS - len(parts))
+
+
+def _parse_in_line(stripped: str) -> SourceRequirement | None:
+    """Parse one stripped non-comment .in line as an ExactPin or VersionRange, or None.
+
+    Accepts `name==version` (with optional `[extras]`) as ExactPin, or `name>=A,<B` /
+    `name<B,>=A` (with optional `[extras]` and purely numeric dotted A and B of at most
+    MAX_VERSION_PARTS segments each) as VersionRange. Returns None for every other form.
+    """
+    pin = PIN_RE.fullmatch(stripped)
+    if pin is not None:
+        return ExactPin(raw_name=pin.group("name"), version=pin.group("version"))
+    bounded = RANGE_RE.fullmatch(stripped)
+    if bounded is None:
+        return None
+    lower_raw = bounded.group("lower_first") or bounded.group("lower_second") or ""
+    upper_raw = bounded.group("upper_second") or bounded.group("upper_first") or ""
+    lower = parse_numeric_version(lower_raw)
+    upper = parse_numeric_version(upper_raw)
+    if lower is None or upper is None:
+        return None
+    return VersionRange(
+        raw_line=stripped,
+        raw_name=bounded.group("name"),
+        lower=lower,
+        upper=upper,
+    )
+
+
+def parse_in_requirements(
+    source_path: str, text: str
+) -> tuple[list[SourceRequirement], list[str]]:
+    """Return (validated SourceRequirement entries, faults) from an .in source file.
+
+    Ignores blank lines and lines whose stripped text starts with `#`. Faults when text
+    exceeds MAX_LOCK_LINES lines, when any non-comment line is neither an exact
+    `name==version` pin nor a numeric `name>=A,<B` / `name<B,>=A` range, or when no valid
+    requirement and no line fault were found.
+    """
     lines = text.splitlines()
     if len(lines) > MAX_LOCK_LINES:
         return [], [f"{source_path}: exceeds {MAX_LOCK_LINES} lines"]
-    pins: list[tuple[str, str]] = []
+    requirements: list[SourceRequirement] = []
     faults: list[str] = []
     for number, raw in enumerate(lines[:MAX_LOCK_LINES], start=1):  # bound: MAX_LOCK_LINES source lines
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        match = PIN_RE.fullmatch(stripped)
-        if match is None:
-            faults.append(f"{source_path}:{number}: expected exact name==version pin, got {stripped!r}")
+        parsed = _parse_in_line(stripped)
+        if parsed is None:
+            faults.append(
+                f"{source_path}:{number}: expected exact name==version pin or numeric "
+                f"name>=A,<B range, got {stripped!r}"
+            )
         else:
-            pins.append((match.group("name"), match.group("version")))
-    if not pins and not faults:
-        faults.append(f"{source_path}: contains no top-level pins")
-    return pins, faults
+            requirements.append(parsed)
+    if not requirements and not faults:
+        faults.append(f"{source_path}: contains no top-level requirements")
+    return requirements, faults
 
 
-def parse_lock_pins(lock_path: str, text: str) -> tuple[dict[str, set[str]], list[str]]:
-    """Return (normalized_name -> versions, faults) from entries of a compiled lock.
+def _finish_lock_entry(lock_path: str, scan: _LockScan) -> None:
+    """Validate a completed lock pin's hashes and check duplicate-version hash-set equality.
+
+    Does nothing when no pin is open. Appends a format fault naming the pin's line and raw
+    package name when the pin accumulated no `--hash` lines; otherwise compares its hash set
+    against the first hashed entry seen for `(normalize_name(raw_name), version)` and appends
+    at most one hash fault per `(normalized_name, version)` pair when a later entry's hash
+    set differs.
+    """
+    if scan.current_entry is None:
+        return
+    line_no, raw_name, version = scan.current_entry
+    scan.current_entry = None
+    hashes = frozenset(scan.current_hashes)
+    scan.current_hashes.clear()
+    if not hashes:
+        scan.format_faults.append(f"{lock_path}:{line_no}: pin {raw_name} has no --hash line")
+        return
+    key = (normalize_name(raw_name), version)
+    previous = scan.seen_hashes.get(key)
+    if previous is None:
+        scan.seen_hashes[key] = hashes
+    elif previous != hashes and key not in scan.mismatched:
+        scan.mismatched.add(key)
+        scan.hash_faults.append(
+            f"{lock_path}:{line_no}: {key[0]}=={version} entries have different --hash sets"
+        )
+
+
+def _consume_indented_lock_line(lock_path: str, number: int, raw: str, scan: _LockScan) -> None:
+    """Validate one space-indented lock comment or `--hash=sha256:` continuation line.
+
+    Appends a format fault when raw is not a four-space `#` comment or valid
+    `--hash=sha256:<64 hex>` line, or when a hash line does not continue an open ` \\`-ended
+    pin or hash line. Records normalized `--hash=sha256:<64 hex>` tokens on `scan` for
+    connected hash lines and keeps `scan.continued` True only when a connected hash line
+    itself ends with ` \\`.
+    """
+    matched = INDENTED_LOCK_RE.fullmatch(raw) is not None
+    is_hash = matched and raw.startswith("    --hash=")
+    if not matched:
+        scan.format_faults.append(f"{lock_path}:{number}: unsupported indented lock line")
+    elif is_hash and not scan.continued:
+        scan.format_faults.append(f"{lock_path}:{number}: --hash line continues no pin")
+    elif is_hash:
+        scan.current_hashes.add(raw.strip().removesuffix(" \\"))
+    scan.continued = is_hash and scan.continued and raw.endswith(" \\")
+
+
+def parse_lock_pins(lock_path: str, text: str) -> tuple[dict[str, set[str]], list[str], list[str]]:
+    """Return (normalized_name -> versions, format_faults, hash_faults) from a compiled lock.
 
     pip joins a line to the next only when it ends in a backslash, so a four-space
     `--hash=sha256:` line belongs to a pin only when the pin line and every hash line
     between them end in a space and a backslash. Each unindented pin needs at least one such
-    hash line; a pin without one is a fault, because `pip install --require-hashes` rejects
-    it, and a hash line that continues no line is a fault of its own. An unindented line
-    other than a blank or `#` line, right after a line ending in a space and a backslash,
-    is a fault too: pip joins it to the previous requirement, so a pin there is never
-    installed; a blank or `#` line ends the join and stays valid.
+    hash line; a pin without one is a format fault, because `pip install --require-hashes`
+    rejects it, and a hash line that continues no line is a format fault of its own. An
+    unindented line other than a blank or `#` line, right after a line ending in a space and
+    a backslash, is a format fault too: pip joins it to the previous requirement, so a pin
+    there is never installed; a blank or `#` line ends the join and stays valid. Multiple
+    hashed entries of the same normalized package and version with different `--hash` sets
+    produce one hash fault naming that package and version.
     """
     lines = text.splitlines()
     if len(lines) > MAX_LOCK_LINES:
-        return {}, [f"{lock_path}: exceeds {MAX_LOCK_LINES} lines"]
-    versions: dict[str, set[str]] = {}
-    faults: list[str] = []
-    unhashed: tuple[int, str] | None = None
-    continued = False
+        return {}, [f"{lock_path}: exceeds {MAX_LOCK_LINES} lines"], []
+    scan = _LockScan()
     for number, raw in enumerate(lines[:MAX_LOCK_LINES], start=1):  # bound: MAX_LOCK_LINES lock lines
         if raw.startswith(" "):
-            is_hash = INDENTED_LOCK_RE.fullmatch(raw) is not None and raw.startswith("    --hash=")
-            if INDENTED_LOCK_RE.fullmatch(raw) is None:
-                faults.append(f"{lock_path}:{number}: unsupported indented lock line")
-            elif is_hash and not continued:
-                faults.append(f"{lock_path}:{number}: --hash line continues no pin")
-            elif is_hash:
-                unhashed = None
-            continued = is_hash and continued and raw.endswith(" \\")
+            _consume_indented_lock_line(lock_path, number, raw, scan)
             continue
-        if unhashed is not None:
-            faults.append(f"{lock_path}:{unhashed[0]}: pin {unhashed[1]} has no --hash line")
-            unhashed = None
-        if continued and raw and not raw.startswith("#"):
-            faults.append(f"{lock_path}:{number}: line continues the previous requirement")
-        continued = False
+        _finish_lock_entry(lock_path, scan)
+        if scan.continued and raw and not raw.startswith("#"):
+            scan.format_faults.append(f"{lock_path}:{number}: line continues the previous requirement")
+        scan.continued = False
         if not raw or raw.startswith("#"):
             continue
         match = LOCK_PIN_RE.fullmatch(raw)
         if match is None:
-            faults.append(f"{lock_path}:{number}: unsupported top-level lock line {raw!r}")
+            scan.format_faults.append(f"{lock_path}:{number}: unsupported top-level lock line {raw!r}")
             continue
-        versions.setdefault(normalize_name(match.group("name")), set()).add(match.group("version"))
-        unhashed = (number, match.group("name"))
-        continued = raw.endswith(" \\")
-    if unhashed is not None:
-        faults.append(f"{lock_path}:{unhashed[0]}: pin {unhashed[1]} has no --hash line")
-    return versions, faults
+        scan.versions.setdefault(normalize_name(match.group("name")), set()).add(match.group("version"))
+        scan.current_entry = (number, match.group("name"), match.group("version"))
+        scan.continued = raw.endswith(" \\")
+    _finish_lock_entry(lock_path, scan)
+    return scan.versions, scan.format_faults, scan.hash_faults
 
 
 def _check_header_values(
@@ -552,16 +713,59 @@ def _check_header_values(
     return valid_sources, faults
 
 
-def _check_source_pins_in_lock(
+def _check_one_requirement(
+    lock_path: str,
+    source: str,
+    req: SourceRequirement,
+    lock_versions: Mapping[str, set[str]],
+) -> list[str]:
+    """Check one .in ExactPin or VersionRange against lock_versions for its normalized name.
+
+    Faults when the package is absent from lock_versions. For ExactPin, faults when the set
+    of recorded lock versions differs from `{req.version}` (listing up to MAX_HEADER_ARGS
+    sorted lock versions). For VersionRange, checks up to MAX_LOCK_LINES sorted lock
+    versions and faults naming lock_path, req.raw_line, source, and the lock version
+    whenever a lock version is not purely numeric dotted (up to MAX_VERSION_PARTS segments)
+    or falls outside `req.lower <= v < req.upper`.
+    """
+    found = lock_versions.get(normalize_name(req.raw_name))
+    if isinstance(req, ExactPin):
+        if found is None:
+            return [f"{lock_path}: pin {req.raw_name}=={req.version} from {source} missing from lock"]
+        if found != {req.version}:
+            joined = ", ".join(sorted(found)[:MAX_HEADER_ARGS])
+            return [
+                f"{lock_path}: pin {req.raw_name}=={req.version} from {source} mismatches lock ({joined})"
+            ]
+        return []
+    if found is None:
+        return [f"{lock_path}: range {req.raw_line} from {source} missing from lock"]
+    faults: list[str] = []
+    for lock_version in sorted(found)[:MAX_LOCK_LINES]:  # bound: MAX_LOCK_LINES versions per package
+        parsed = parse_numeric_version(lock_version)
+        if parsed is None:
+            faults.append(
+                f"{lock_path}: range {req.raw_line} from {source} requires numeric lock version, "
+                f"got {lock_version}"
+            )
+        elif not (req.lower <= parsed < req.upper):
+            faults.append(
+                f"{lock_path}: range {req.raw_line} from {source} unsatisfied by lock version "
+                f"{lock_version}"
+            )
+    return faults
+
+
+def _check_source_requirements_in_lock(
     lock_path: str,
     sources: list[str],
-    lock_versions: dict[str, set[str]],
+    lock_versions: Mapping[str, set[str]],
     read_text: Callable[[str], str],
 ) -> list[str]:
-    """Read up to MAX_HEADER_ARGS .in sources via read_text and match their pins to lock_versions.
+    """Read up to MAX_HEADER_ARGS .in sources via read_text and match entries to lock_versions.
 
-    Records `<source>: <error>` on read_text READ_ERRORS, includes parse_in_pins faults, and
-    checks up to MAX_LOCK_LINES pins per readable source.
+    Records `<source>: <error>` on read_text READ_ERRORS, includes parse_in_requirements
+    faults, and checks up to MAX_LOCK_LINES parsed pins or ranges per readable source.
     """
     faults: list[str] = []
     for source in sources[:MAX_HEADER_ARGS]:  # bound: MAX_HEADER_ARGS validated .in sources
@@ -570,17 +774,10 @@ def _check_source_pins_in_lock(
         except READ_ERRORS as error:
             faults.append(f"{source}: {error}")
             continue
-        pins, pin_faults = parse_in_pins(source, source_text)
-        faults.extend(pin_faults)
-        for raw_name, version in pins[:MAX_LOCK_LINES]:  # bound: MAX_LOCK_LINES pins per .in file
-            found = lock_versions.get(normalize_name(raw_name))
-            if found is None:
-                faults.append(f"{lock_path}: pin {raw_name}=={version} from {source} missing from lock")
-            elif found != {version}:
-                joined = ", ".join(sorted(found)[:MAX_HEADER_ARGS])
-                faults.append(
-                    f"{lock_path}: pin {raw_name}=={version} from {source} mismatches lock ({joined})"
-                )
+        requirements, req_faults = parse_in_requirements(source, source_text)
+        faults.extend(req_faults)
+        for req in requirements[:MAX_LOCK_LINES]:  # bound: MAX_LOCK_LINES requirements per .in file
+            faults.extend(_check_one_requirement(lock_path, source, req, lock_versions))
     return faults
 
 
@@ -625,11 +822,12 @@ def check_lock(
     tracked: Mapping[str, str],
     read_text: Callable[[str], str] = read_live,
 ) -> list[str]:
-    """Validate one lock's index mode, header, options, lock lines and .in pins via read_text.
+    """Validate one lock's index mode, header, options, lock lines, hash sets and .in sources.
 
     Returns one fault early when lock_path lacks regular-file mode in tracked, when
     read_text raises one of READ_ERRORS for lock_path, or when parse_lock_header fails;
-    skips source-pin matching when lock lines fault.
+    skips duplicate-version hash-set and .in source matching when lock lines have format
+    faults.
     """
     if not is_tracked_regular_file(lock_path, tracked):
         return [f"{lock_path}: lock is not an existing tracked regular file"]
@@ -641,10 +839,13 @@ def check_lock(
     if isinstance(parsed, str):
         return [parsed]
     valid_sources, faults = _check_header_values(lock_path, parsed, tracked, read_text)
-    lock_versions, lock_faults = parse_lock_pins(lock_path, text)
-    faults.extend(lock_faults)
-    if not lock_faults:
-        faults.extend(_check_source_pins_in_lock(lock_path, valid_sources, lock_versions, read_text))
+    lock_versions, format_faults, hash_faults = parse_lock_pins(lock_path, text)
+    faults.extend(format_faults)
+    if not format_faults:
+        faults.extend(hash_faults)
+        faults.extend(
+            _check_source_requirements_in_lock(lock_path, valid_sources, lock_versions, read_text)
+        )
     return faults
 
 
@@ -666,7 +867,7 @@ def validate_repository(
     except READ_ERRORS as error:
         return [f"renovate.json: {error}"]
     matched_expected, faults = check_renovate_config(config, tuple(modes))
-    for lock_path in sorted(matched_expected)[: len(EXPECTED_LOCKS)]:  # bound: two expected locks
+    for lock_path in sorted(matched_expected)[: len(EXPECTED_LOCKS)]:  # bound: three expected locks
         faults.extend(check_lock(lock_path, modes, read_text))
     return faults
 
@@ -691,6 +892,7 @@ def fixture_tree() -> tuple[dict[str, str], dict[str, str], dict[str, object]]:
             "managerFilePatterns": [
                 r"/^\.config/semgrep/requirements\.txt$/",
                 r"/^requirements-test\.txt$/",
+                r"/^tools/ge_mcp/requirements\.txt$/",
             ]
         },
     }
@@ -710,10 +912,15 @@ def fixture_tree() -> tuple[dict[str, str], dict[str, str], dict[str, object]]:
             f"{TEST_HEADER}pyyaml==6.0.4 \\\n    --hash=sha256:{SAMPLE_HASH}\n"
             "    # via -r requirements-test.in\n"
         ),
+        "tools/ge_mcp/requirements.in": "mcp>=1.30.0,<2\n",
+        GE_MCP_LOCK: (
+            f"{GE_MCP_HEADER}mcp==1.30.0 \\\n    --hash=sha256:{SAMPLE_HASH}\n"
+            "    # via -r tools/ge_mcp/requirements.in\n"
+        ),
     }
     tracked = {
         path: "100644"
-        for path in FIXTURE_TRACKED[:MAX_TRACKED_FILES]  # bound: nine fixture tracked paths
+        for path in FIXTURE_TRACKED[:MAX_TRACKED_FILES]  # bound: eleven fixture tracked paths
     }
     return files, tracked, config
 
@@ -766,19 +973,55 @@ class Positive(unittest.TestCase):
     """Live repository and in-memory synthetic fixture pass the allow-list checks."""
 
     def test_live_repository_passes(self) -> None:
-        """renovate.json and both matched pip locks in the live worktree pass without network."""
+        """renovate.json and all three matched pip locks in the live worktree pass without network."""
         self.assertEqual(validate_repository(), [])
 
     def test_live_expected_locks_pass_directly(self) -> None:
-        """Both expected locks pass index-mode, header, option, .in source and pin checks directly."""
+        """All three expected locks pass index-mode, header, option, source and lock checks directly."""
         tracked = tracked_files(ROOT)
-        for lock_path in EXPECTED_LOCKS:  # bound: two expected lock paths
+        for lock_path in EXPECTED_LOCKS:  # bound: three expected lock paths
             with self.subTest(lock_path=lock_path):
                 self.assertEqual(check_lock(lock_path, tracked), [])
 
     def test_fixture_tree_and_tracked_list_pass(self) -> None:
         """In-memory synthetic fixture passes against its tracked mode map."""
         files, tracked, _config = fixture_tree()
+        self.assertEqual(validate_repository(tracked, fixture_reader(files)), [])
+
+    def test_range_satisfied_in_either_bound_order_passes(self) -> None:
+        """A two-sided numeric .in range (>=A,<B or <B,>=A, with extras or case) passes when satisfied."""
+        for line in ("mcp>=1.30.0,<2", "mcp<2,>=1.30.0", "MCP[cli]<2,>=1.30.0"):  # bound: three range lines
+            with self.subTest(line=line):
+                files, tracked, _config = fixture_tree()
+                files["tools/ge_mcp/requirements.in"] = f"{line}\n"
+                files[GE_MCP_LOCK] = (
+                    f"{GE_MCP_HEADER}mcp==1.45.2 \\\n    --hash=sha256:{SAMPLE_HASH}\n"
+                )
+                self.assertEqual(validate_repository(tracked, fixture_reader(files)), [])
+
+    def test_two_entries_same_version_same_hashes_pass(self) -> None:
+        """Two marker-split entries of one package and version pass when their hash sets match."""
+        files, tracked, _config = fixture_tree()
+        files[GE_MCP_LOCK] = (
+            f"{GE_MCP_HEADER}"
+            f"mcp==1.30.0 \\\n    --hash=sha256:{SAMPLE_HASH}\n"
+            f"pycparser==3.12 ; python_full_version < '3.11' \\\n"
+            f"    --hash=sha256:{SAMPLE_HASH} \\\n    --hash=sha256:{ALT_HASH}\n"
+            f"pycparser==3.12 ; python_full_version >= '3.11' \\\n"
+            f"    --hash=sha256:{ALT_HASH} \\\n    --hash=sha256:{SAMPLE_HASH}\n"
+        )
+        self.assertEqual(validate_repository(tracked, fixture_reader(files)), [])
+
+    def test_two_entries_different_versions_different_hashes_pass(self) -> None:
+        """Two marker-split entries with distinct versions pass with distinct hash sets when both fit range."""
+        files, tracked, _config = fixture_tree()
+        files[GE_MCP_LOCK] = (
+            f"{GE_MCP_HEADER}"
+            f"mcp==1.30.0 ; python_full_version < '3.11' \\\n    --hash=sha256:{SAMPLE_HASH}\n"
+            f"mcp==1.31.0 ; python_full_version >= '3.11' \\\n    --hash=sha256:{ALT_HASH}\n"
+            f"rpds-py==0.30.0 ; python_full_version < '3.11' \\\n    --hash=sha256:{SAMPLE_HASH}\n"
+            f"rpds-py==2026.9.1 ; python_full_version >= '3.11' \\\n    --hash=sha256:{THIRD_HASH}\n"
+        )
         self.assertEqual(validate_repository(tracked, fixture_reader(files)), [])
 
 
@@ -880,13 +1123,13 @@ class Negative(unittest.TestCase):
                 )
 
     def test_pip_requirements_rule_wrong_files_faults(self) -> None:
-        """A rule naming one lock, a third file, a glob or a duplicate produces one fault."""
+        """A rule naming one lock, an extra file, a glob, a regex or a duplicate produces one fault."""
         cases = (
             ["requirements-test.txt"],
-            [*EXPECTED_LOCKS, "tools/ge_mcp/requirements.txt"],
+            [*EXPECTED_LOCKS, ".config/reuse/requirements.txt"],
             ["**/requirements*.txt"],
-            ["/requirements(-test)?\\.txt$/", SEMGREP_LOCK],
-            [TEST_LOCK, TEST_LOCK],
+            ["/requirements(-test)?\\.txt$/", SEMGREP_LOCK, GE_MCP_LOCK],
+            [SEMGREP_LOCK, TEST_LOCK, TEST_LOCK],
             "requirements-test.txt",
         )
         for names in cases:  # bound: six wrong matchFileNames cases
@@ -898,7 +1141,14 @@ class Negative(unittest.TestCase):
     def test_pattern_missing_one_lock_faults(self) -> None:
         """A managerFilePatterns list missing requirements-test.txt produces one fault."""
         faults = plant_config_edit(
-            {"pip-compile": {"managerFilePatterns": [r"/^\.config/semgrep/requirements\.txt$/"]}}
+            {
+                "pip-compile": {
+                    "managerFilePatterns": [
+                        r"/^\.config/semgrep/requirements\.txt$/",
+                        r"/^tools/ge_mcp/requirements\.txt$/",
+                    ]
+                }
+            }
         )
         assert_single_fault(self, faults, "renovate.json", "misses requirements-test.txt")
 
@@ -1002,9 +1252,106 @@ class Negative(unittest.TestCase):
             finally:
                 release.set()
 
+    def test_mcp_version_above_upper_cap_faults(self) -> None:
+        """Planted mcp==2.4.1 under mcp>=1.30.0,<2 faults naming lock, source line and 2.4.1."""
+        faults = plant_lock_edit(GE_MCP_LOCK, "mcp==1.30.0", "mcp==2.4.1")
+        assert_single_fault(self, faults, GE_MCP_LOCK, "mcp>=1.30.0,<2")
+        self.assertIn("2.4.1", faults[0])
+
+    def test_range_with_one_entry_below_lower_bound_faults(self) -> None:
+        """Two lock entries for a range package fault on the one entry below the lower bound."""
+        files, tracked, _config = fixture_tree()
+        files[GE_MCP_LOCK] = (
+            f"{GE_MCP_HEADER}"
+            f"mcp==1.29.9 ; python_full_version < '3.11' \\\n    --hash=sha256:{SAMPLE_HASH}\n"
+            f"mcp==1.30.0 ; python_full_version >= '3.11' \\\n    --hash=sha256:{ALT_HASH}\n"
+        )
+        faults = validate_repository(tracked, fixture_reader(files))
+        assert_single_fault(self, faults, GE_MCP_LOCK, "mcp>=1.30.0,<2")
+        self.assertIn("1.29.9", faults[0])
+        self.assertNotIn("lock version 1.30.0", faults[0])
+
+    def test_range_missing_package_or_non_numeric_lock_version_faults(self) -> None:
+        """A range package absent from its lock or locked to a non-numeric version produces one fault."""
+        missing = plant_lock_edit(GE_MCP_LOCK, "mcp==1.30.0", "anyio==4.16.0")
+        assert_single_fault(self, missing, GE_MCP_LOCK, "range mcp>=1.30.0,<2 from tools/ge_mcp/requirements.in missing")
+        bad_versions = (
+            "1.30.0rc1",
+            "1.31.0a1",
+            "1.30.0.post1",
+            "1.30.0.dev0",
+            "1.30.0+local",
+            "1!1.30.0",
+        )
+        for bad_ver in bad_versions:  # bound: six non-numeric PEP 440 lock versions
+            with self.subTest(version=bad_ver):
+                faults = plant_lock_edit(GE_MCP_LOCK, "mcp==1.30.0", f"mcp=={bad_ver}")
+                assert_single_fault(self, faults, GE_MCP_LOCK, "mcp>=1.30.0,<2")
+                self.assertIn(bad_ver, faults[0])
+
+    def test_same_version_entries_with_different_hashes_fault(self) -> None:
+        """Two or three entries of one normalized package and version with different hash sets produce one fault."""
+        files, tracked, _config = fixture_tree()
+        files[GE_MCP_LOCK] = (
+            f"{GE_MCP_HEADER}"
+            f"mcp==1.30.0 \\\n    --hash=sha256:{SAMPLE_HASH}\n"
+            f"pydantic-settings==2.16.4 ; python_full_version < '3.11' \\\n    --hash=sha256:{SAMPLE_HASH}\n"
+            f"pydantic-settings==2.16.4 ; python_full_version >= '3.11' \\\n    --hash=sha256:{ALT_HASH}\n"
+        )
+        faults = validate_repository(tracked, fixture_reader(files))
+        assert_single_fault(self, faults, GE_MCP_LOCK, "pydantic-settings==2.16.4")
+        files[GE_MCP_LOCK] += (
+            f"Pydantic_Settings==2.16.4 ; sys_platform == 'win32' \\\n    --hash=sha256:{THIRD_HASH}\n"
+        )
+        three_entry_faults = validate_repository(tracked, fixture_reader(files))
+        assert_single_fault(self, three_entry_faults, GE_MCP_LOCK, "pydantic-settings==2.16.4")
+
+    def test_refused_in_range_and_directive_forms_fault(self) -> None:
+        """Every .in directive other than exact name==version or numeric >=A,<B / <B,>=A faults."""
+        refused = (
+            "mcp",
+            "mcp>=1.30.0",
+            "mcp<2",
+            "mcp>1.30.0,<2",
+            "mcp<2,>1.30.0",
+            "mcp>=1.30.0,<=2",
+            "mcp<=2,>=1.30.0",
+            "mcp~=1.30.0",
+            "mcp~=1.30.0,<2",
+            "mcp!=1.31.0",
+            "mcp>=1.30.0,<2,!=1.31.0",
+            "mcp==1.30.*",
+            "mcp>=1.30.*,<2",
+            "mcp>=1.30.0,<2.*",
+            "mcp>=1.30.0a1,<2",
+            "mcp>=1.30.0,<2rc1",
+            "mcp>=1.30.0.post1,<2",
+            "mcp>=1.30.0,<2.dev0",
+            "mcp>=v1.30.0,<2",
+            "mcp>=1!1.30.0,<2",
+            "mcp>=1.30.0+local,<2",
+            "mcp>=1..30,<2",
+            "mcp>=.1,<2",
+            "mcp>=1.,<2",
+            "mcp>=1.0,>=1.30.0,<2",
+            "mcp>=1.30.0,<2,<3",
+        )
+        for bad_line in refused:  # bound: twenty-six refused .in directive forms
+            with self.subTest(line=bad_line):
+                files, tracked, _config = fixture_tree()
+                files["tools/ge_mcp/requirements.in"] = f"{bad_line}\n"
+                faults = validate_repository(tracked, fixture_reader(files))
+                assert_single_fault(self, faults, "tools/ge_mcp/requirements.in", repr(bad_line))
+        files, tracked, _config = fixture_tree()
+        files["tools/ge_mcp/requirements.in"] = "# only a comment\n\n"
+        empty_faults = validate_repository(tracked, fixture_reader(files))
+        assert_single_fault(
+            self, empty_faults, "tools/ge_mcp/requirements.in", "contains no top-level requirements"
+        )
+
 
 class Boundary(unittest.TestCase):
-    """Leading comment lines, header indentation, index modes and scalar bounds follow the allow-list."""
+    """Leading comments, header indentation, index modes, range endpoints and scalar caps follow the allow-list."""
 
     def test_multiple_leading_comment_lines_pass(self) -> None:
         """Multiple '#' comment lines before the four-space command header pass."""
@@ -1137,6 +1484,42 @@ class Boundary(unittest.TestCase):
                     f"    --hash=sha256:{SAMPLE_HASH} \\\n{follower}    # via",
                 )
                 self.assertEqual(faults, [])
+
+    def test_range_version_and_zero_padding_boundaries(self) -> None:
+        """Inclusive lower/exclusive upper bounds, zero-padded equality, reversed order and MAX_VERSION_PARTS hold."""
+        passing = (
+            ("mcp>=1.30.0,<2", "1.30.0"),
+            ("mcp>=1.30.0,<2", "1.30"),
+            ("mcp>=1.30,<2", "1.30.0"),
+            ("mcp<2,>=1.30.0", "1.30"),
+            ("mcp>=1.0,<2", "1" + ".0" * (MAX_VERSION_PARTS - 1)),
+        )
+        for in_line, lock_ver in passing:  # bound: five passing boundary pairs
+            with self.subTest(in_line=in_line, lock_ver=lock_ver):
+                files, tracked, _config = fixture_tree()
+                files["tools/ge_mcp/requirements.in"] = f"{in_line}\n"
+                files[GE_MCP_LOCK] = f"{GE_MCP_HEADER}mcp=={lock_ver} \\\n    --hash=sha256:{SAMPLE_HASH}\n"
+                self.assertEqual(validate_repository(tracked, fixture_reader(files)), [])
+        faulting = (
+            ("mcp>=1.30.0,<2", "2"),
+            ("mcp>=1.30.0,<2", "2.0"),
+            ("mcp<2,>=1.30.0", "2.0.0"),
+            ("mcp>=1.30.0,<2", "1.29.999"),
+            ("mcp>=1.0,<2", "1" + ".0" * MAX_VERSION_PARTS),
+        )
+        for in_line, lock_ver in faulting:  # bound: five faulting boundary pairs
+            with self.subTest(in_line=in_line, lock_ver=lock_ver):
+                files, tracked, _config = fixture_tree()
+                files["tools/ge_mcp/requirements.in"] = f"{in_line}\n"
+                files[GE_MCP_LOCK] = f"{GE_MCP_HEADER}mcp=={lock_ver} \\\n    --hash=sha256:{SAMPLE_HASH}\n"
+                faults = validate_repository(tracked, fixture_reader(files))
+                assert_single_fault(self, faults, GE_MCP_LOCK, in_line)
+                self.assertIn(lock_ver, faults[0])
+        too_many_in = f"mcp>={'1' + '.0' * MAX_VERSION_PARTS},<2"
+        files, tracked, _config = fixture_tree()
+        files["tools/ge_mcp/requirements.in"] = f"{too_many_in}\n"
+        in_faults = validate_repository(tracked, fixture_reader(files))
+        assert_single_fault(self, in_faults, "tools/ge_mcp/requirements.in", repr(too_many_in))
 
 
 if __name__ == "__main__":

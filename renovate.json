@@ -32,7 +32,8 @@
       ],
       "matchFileNames": [
         ".config/semgrep/requirements.txt",
-        "requirements-test.txt"
+        "requirements-test.txt",
+        "tools/ge_mcp/requirements.txt"
       ],
       "enabled": false
     }
@@ -57,7 +58,8 @@
   "pip-compile": {
     "managerFilePatterns": [
       "/^\\.config/semgrep/requirements\\.txt$/",
-      "/^requirements-test\\.txt$/"
+      "/^requirements-test\\.txt$/",
+      "/^tools/ge_mcp/requirements\\.txt$/"
     ]
   }
 }
