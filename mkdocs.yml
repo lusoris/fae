@@ -4,8 +4,8 @@
 site_name: "FAE"
 site_url: https://lusoris.github.io/fae/
 site_description: >-
-  Field Autonomy Engine: a modular framework for work on the farm, in the forest,
-  in transport and in building, starting as a job board mod for Farming Simulator 25.
+  FAE is a free Farming Simulator 25 mod that gives you a job board for your
+  transport jobs.
 copyright: 'Licensed under <a href="https://github.com/lusoris/fae/blob/main/LICENSE">EUPL-1.2</a>; vendored fonts SIL OFL 1.1 (<a href="https://github.com/lusoris/fae/blob/main/REUSE.toml">REUSE.toml</a>, <a href="https://github.com/lusoris/fae/tree/main/LICENSES">LICENSES/</a>).'
 
 docs_dir: docs

@@ -6,7 +6,7 @@ little cost. Real operations are the later direction. FAE cannot do that today:
 it sends no command to a real machine, and values from the game are not
 measurements of real work.
 
-No release date is set for any version or work package on this page. Open work
+No release date is set for anything on this page. Open work
 is tracked on the [GitHub milestones page](https://github.com/lusoris/fae/milestones)
 and the [issue list](https://github.com/lusoris/fae/issues).
 
@@ -36,16 +36,15 @@ Planned scope on top of the job board:
 
 ## Later
 
-After 0.2.0, planned work follows work packages P08 to P17 in order (with no
-dates set):
+After 0.2.0, the plan continues in this order, with no dates set:
 
-1. **P08:** Several machines working on one job
-2. **P09:** Field coverage
-3. **P10:** Loading and unloading
-4. **P11:** Whole-farm plan
-5. **P12:** More domains
-6. **P13:** Realism presets
-7. **P14:** Prediction and an optional language assistant
-8. **P15:** Studio and observer
-9. **P16:** Public beta
-10. **P17:** Headless research
+1. Several machines working on one job
+2. Field coverage
+3. Loading and unloading
+4. Whole-farm plan
+5. More domains
+6. Realism presets
+7. Prediction and an optional language assistant
+8. Studio and observer
+9. Public beta
+10. Headless research

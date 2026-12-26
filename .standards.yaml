@@ -4,7 +4,7 @@ repository:
   owner: lusoris
   name: fae
   visibility: public
-  description: "Field Autonomy Engine: modular offline-first framework for work in the field (farm, forest, transport, building). First target: Farming Simulator 25"
+  description: "FAE is a free Farming Simulator 25 mod that gives you a job board for your transport jobs."
   homepage: "https://lusoris.github.io/fae/"
   topics: []
 profiles:

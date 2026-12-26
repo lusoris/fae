@@ -10,11 +10,13 @@ hide:
 
 <div class="vx-hero__intro" markdown>
 
-# Work in the field, planned in one place
+# A job board for your farm
 
-FAE, the Field Autonomy Engine, is a modular framework for work in the field: farm, forest, transport and building. It starts in Farming Simulator 25, because a game is a cheap model world that anyone can change. Use in real operations is the later direction, not something FAE can do today.
+FAE is a free Farming Simulator 25 mod that gives you a job board for your transport jobs.
 
-**What exists today** is a free, offline job board mod for single-player Farming Simulator 25 on PC. You write down transport jobs, drive them yourself and tick them off.
+If you like to keep track of what still needs hauling, write each job down, claim it and tick it off. The board is saved with your game. It doesn't drive for you, check your load or pay you.
+
+Later, FAE is meant to help plan real work on farms, in forests, in transport and on building sites. It can't do any of that today.
 
 [Install](install.md){ .md-button .md-button--primary }
 [How it works](guide.md){ .md-button }
@@ -23,7 +25,7 @@ FAE, the Field Autonomy Engine, is a modular framework for work in the field: fa
 
 <div class="vx-hero__command" markdown>
 
-Build the mod zip
+Build the mod yourself
 
 ```bash
 git clone --depth 1 https://github.com/lusoris/fae.git
@@ -37,7 +39,7 @@ python3 tools/release_pack/pack.py --out dist
 
 <div class="fae-status" markdown>
 
-**Status today:** nobody has loaded the packaged mod in Farming Simulator 25 yet ([issue 237](https://github.com/lusoris/fae/issues/237)). No release exists yet, so there is nothing to download; build `dist/FS25_FAE.zip` with the three commands above. Automated tests currently run outside the game against stubbed game calls. Make a copy of your savegame before you try the mod.
+**Nobody has tried the packaged mod in the game yet**, so copy your savegame first. There is no download yet; the three commands above build the mod as `dist/FS25_FAE.zip`. It is made for single-player on PC, game version 1.26. [Issue 237](https://github.com/lusoris/fae/issues/237) tracks the first try in the game.
 
 </div>
 
@@ -91,8 +93,8 @@ python3 tools/release_pack/pack.py --out dist
 
 ## Project links
 
-- [Roadmap](roadmap.md): what 0.1.0, 0.2.0 and later work packages cover. No dates are set.
-- [Release notes](releases/0.1.0.md): summary of the 0.1.0 slice.
+- [Roadmap](roadmap.md): what 0.1.0, 0.2.0 and later versions cover. No dates are set.
+- [Release notes](releases/0.1.0.md): what 0.1.0 contains.
 - [Issue list on GitHub](https://github.com/lusoris/fae/issues): open checks (including [issue 237](https://github.com/lusoris/fae/issues/237)) and bug reports.
 - [Source repository on GitHub](https://github.com/lusoris/fae): Lua mod code, packer and tests under EUPL-1.2.
 
