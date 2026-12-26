@@ -1,0 +1,112 @@
+{
+  "version": "0.24",
+  "scope": "Targeted public source screening, not full legal or standards review",
+  "sources": [
+    {
+      "id": "S853",
+      "title": "AEF Agricultural Interoperability Network (AgIN)",
+      "url": "https://www.aef-online.org/aef-ag-in/",
+      "evidence": "Membership, agreement, conformance, financial contribution; optional future adapter only."
+    },
+    {
+      "id": "S854",
+      "title": "OPC UA Companion Specifications overview",
+      "url": "https://opcfoundation.org/about/opc-technologies/opc-ua/ua-companion-specifications/",
+      "evidence": "Industry information models, profiles, transport and semantic scopes."
+    },
+    {
+      "id": "S855",
+      "title": "OPC UA online reference",
+      "url": "https://reference.opcfoundation.org/",
+      "evidence": "Machinery jobs, process, result transfer, energy management, robotics and cranes model catalogue; no equipment validation."
+    },
+    {
+      "id": "S856",
+      "title": "RFC 8785 JSON Canonicalization Scheme",
+      "url": "https://datatracker.ietf.org/doc/html/rfc8785",
+      "evidence": "Informational RFC; strict encoding requirements and interoperability caveats; no canonicalization implementation."
+    },
+    {
+      "id": "S857",
+      "title": "RFC 8949 CBOR",
+      "url": "https://datatracker.ietf.org/doc/html/rfc8949",
+      "evidence": "Deterministic encoding restrictions; candidate not mandatory wire format."
+    },
+    {
+      "id": "S858",
+      "title": "GIANTS PlayerSetFarmEvent v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=1&class=95&version=script",
+      "evidence": "Stream and connection role example; no proof of complete authorization."
+    },
+    {
+      "id": "S859",
+      "title": "GIANTS HusbandryFenceCustomizeStartEvent v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=1&class=65&version=script",
+      "evidence": "Connection-derived user lookup in event; actual provider path untested."
+    },
+    {
+      "id": "S860",
+      "title": "GIANTS ProductionPointProductionStateEvent",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=30&class=334&version=engine",
+      "evidence": "Production state stream and dispatch; authorized runtime verification needed."
+    },
+    {
+      "id": "S861",
+      "title": "OWASP File Upload Cheat Sheet",
+      "url": "https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html",
+      "evidence": "Parser and archive threat boundaries, size and isolation controls."
+    },
+    {
+      "id": "S862",
+      "title": "OWASP XML External Entity Prevention",
+      "url": "https://cheatsheetseries.owasp.org/cheatsheets/XML_External_Entity_Prevention_Cheat_Sheet.html",
+      "evidence": "Parser-specific external resolution controls, fail closed if unsupported."
+    },
+    {
+      "id": "S863",
+      "title": "NIST SP 800-82 Rev.4 initial public draft",
+      "url": "https://csrc.nist.gov/pubs/sp/800/82/r4/ipd",
+      "evidence": "2026-09-21 draft, comments due 2026-11-30; not final, r3 remains final."
+    },
+    {
+      "id": "S864",
+      "title": "NIST SP 800-207 Zero Trust Architecture",
+      "url": "https://csrc.nist.gov/pubs/sp/800/207/final",
+      "evidence": "Resource and identity focus, no implicit trust by location; no mandatory cloud."
+    },
+    {
+      "id": "S865",
+      "title": "OWASP Authorization Cheat Sheet",
+      "url": "https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html",
+      "evidence": "Deny by default and validate each request; local authorization required."
+    },
+    {
+      "id": "S866",
+      "title": "OWASP Authorization Patterns",
+      "url": "https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Patterns_Cheat_Sheet.html",
+      "evidence": "Policy decision vs enforcement point; protect actual resource."
+    },
+    {
+      "id": "S867",
+      "title": "OWASP LLM Prompt Injection Prevention",
+      "url": "https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html",
+      "evidence": "Independent action validation, least privilege and untrusted model output."
+    },
+    {
+      "id": "S868",
+      "title": "EUR-Lex Data Act summary",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=LEGISSUM%3A4723374",
+      "evidence": "General applicability from 2025-09-12; supplements S366, not independent law."
+    }
+  ],
+  "reused_sources": [
+    "S21",
+    "S31",
+    "S354",
+    "S361",
+    "S363",
+    "S365",
+    "S366",
+    "S611"
+  ]
+}

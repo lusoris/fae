@@ -1,0 +1,693 @@
+{
+  "scope": "Synthetic small-instance oracle; all values invented, not agricultural recommendations or FS25 results",
+  "assumptions": {
+    "fields": 4,
+    "seasons": 2,
+    "rotation": "no repeated crop on same field in adjacent seasons",
+    "feed_demand": 18,
+    "storage": 30,
+    "payload": 6,
+    "trip_budget": 10,
+    "trip_cost": 1,
+    "crop_cost": {
+      "A": 4,
+      "B": 5,
+      "C": 6
+    },
+    "cash_price": {
+      "normal": 5,
+      "dry": 5,
+      "wet": 4
+    },
+    "purchase_price": {
+      "normal": 4,
+      "dry": 8,
+      "wet": 6
+    },
+    "yield_table": {
+      "normal": {
+        "A": 7,
+        "B": 6,
+        "C": 8
+      },
+      "dry": {
+        "A": 3,
+        "B": 6,
+        "C": 4
+      },
+      "wet": {
+        "A": 6,
+        "B": 4,
+        "C": 7
+      }
+    },
+    "scenarios": [
+      [
+        [
+          "normal",
+          "normal"
+        ],
+        4
+      ],
+      [
+        [
+          "normal",
+          "dry"
+        ],
+        2
+      ],
+      [
+        [
+          "dry",
+          "dry"
+        ],
+        2
+      ],
+      [
+        [
+          "wet",
+          "normal"
+        ],
+        2
+      ]
+    ]
+  },
+  "enumerated": 1296,
+  "feasible": 1249,
+  "feasible_with_one_fewer_trip": 1056,
+  "crop_only": {
+    "plan": [
+      [
+        "A",
+        "A",
+        "A",
+        "A"
+      ],
+      [
+        "C",
+        "C",
+        "C",
+        "C"
+      ]
+    ],
+    "scenarios": [
+      {
+        "path": [
+          "normal",
+          "normal"
+        ],
+        "weight": 4,
+        "years": [
+          {
+            "weather": "normal",
+            "initial": 0,
+            "own_feed": 28,
+            "cash_sold": 0,
+            "purchases": 0,
+            "peak_stock": 28,
+            "consumed": 18,
+            "end": 10,
+            "trips": 8,
+            "margin": -24,
+            "feasible": true
+          },
+          {
+            "weather": "normal",
+            "initial": 10,
+            "own_feed": 0,
+            "cash_sold": 32,
+            "purchases": 8,
+            "peak_stock": 18,
+            "consumed": 18,
+            "end": 0,
+            "trips": 10,
+            "margin": 94,
+            "feasible": true
+          }
+        ],
+        "margin": 70,
+        "purchases": 8,
+        "trips": 18,
+        "feasible": true
+      },
+      {
+        "path": [
+          "normal",
+          "dry"
+        ],
+        "weight": 2,
+        "years": [
+          {
+            "weather": "normal",
+            "initial": 0,
+            "own_feed": 28,
+            "cash_sold": 0,
+            "purchases": 0,
+            "peak_stock": 28,
+            "consumed": 18,
+            "end": 10,
+            "trips": 8,
+            "margin": -24,
+            "feasible": true
+          },
+          {
+            "weather": "dry",
+            "initial": 10,
+            "own_feed": 0,
+            "cash_sold": 16,
+            "purchases": 8,
+            "peak_stock": 18,
+            "consumed": 18,
+            "end": 0,
+            "trips": 6,
+            "margin": -14,
+            "feasible": true
+          }
+        ],
+        "margin": -38,
+        "purchases": 8,
+        "trips": 14,
+        "feasible": true
+      },
+      {
+        "path": [
+          "dry",
+          "dry"
+        ],
+        "weight": 2,
+        "years": [
+          {
+            "weather": "dry",
+            "initial": 0,
+            "own_feed": 12,
+            "cash_sold": 0,
+            "purchases": 6,
+            "peak_stock": 18,
+            "consumed": 18,
+            "end": 0,
+            "trips": 5,
+            "margin": -69,
+            "feasible": true
+          },
+          {
+            "weather": "dry",
+            "initial": 0,
+            "own_feed": 0,
+            "cash_sold": 16,
+            "purchases": 18,
+            "peak_stock": 18,
+            "consumed": 18,
+            "end": 0,
+            "trips": 7,
+            "margin": -95,
+            "feasible": true
+          }
+        ],
+        "margin": -164,
+        "purchases": 24,
+        "trips": 12,
+        "feasible": true
+      },
+      {
+        "path": [
+          "wet",
+          "normal"
+        ],
+        "weight": 2,
+        "years": [
+          {
+            "weather": "wet",
+            "initial": 0,
+            "own_feed": 24,
+            "cash_sold": 0,
+            "purchases": 0,
+            "peak_stock": 24,
+            "consumed": 18,
+            "end": 6,
+            "trips": 4,
+            "margin": -20,
+            "feasible": true
+          },
+          {
+            "weather": "normal",
+            "initial": 6,
+            "own_feed": 0,
+            "cash_sold": 32,
+            "purchases": 12,
+            "peak_stock": 18,
+            "consumed": 18,
+            "end": 0,
+            "trips": 10,
+            "margin": 78,
+            "feasible": true
+          }
+        ],
+        "margin": 58,
+        "purchases": 12,
+        "trips": 14,
+        "feasible": true
+      }
+    ],
+    "feasible": true,
+    "expected_margin": -0.8,
+    "worst_margin": -164,
+    "expected_purchases": 12.0,
+    "expected_trips": 15.2
+  },
+  "expected_margin_optimum": {
+    "plan": [
+      [
+        "A",
+        "C",
+        "C",
+        "C"
+      ],
+      [
+        "C",
+        "B",
+        "B",
+        "B"
+      ]
+    ],
+    "scenarios": [
+      {
+        "path": [
+          "normal",
+          "normal"
+        ],
+        "weight": 4,
+        "years": [
+          {
+            "weather": "normal",
+            "initial": 0,
+            "own_feed": 7,
+            "cash_sold": 24,
+            "purchases": 11,
+            "peak_stock": 18,
+            "consumed": 18,
+            "end": 0,
+            "trips": 10,
+            "margin": 44,
+            "feasible": true
+          },
+          {
+            "weather": "normal",
+            "initial": 0,
+            "own_feed": 18,
+            "cash_sold": 8,
+            "purchases": 0,
+            "peak_stock": 18,
+            "consumed": 18,
+            "end": 0,
+            "trips": 5,
+            "margin": 14,
+            "feasible": true
+          }
+        ],
+        "margin": 58,
+        "purchases": 11,
+        "trips": 15,
+        "feasible": true
+      },
+      {
+        "path": [
+          "normal",
+          "dry"
+        ],
+        "weight": 2,
+        "years": [
+          {
+            "weather": "normal",
+            "initial": 0,
+            "own_feed": 7,
+            "cash_sold": 24,
+            "purchases": 11,
+            "peak_stock": 18,
+            "consumed": 18,
+            "end": 0,
+            "trips": 10,
+            "margin": 44,
+            "feasible": true
+          },
+          {
+            "weather": "dry",
+            "initial": 0,
+            "own_feed": 18,
+            "cash_sold": 4,
+            "purchases": 0,
+            "peak_stock": 18,
+            "consumed": 18,
+            "end": 0,
+            "trips": 4,
+            "margin": -5,
+            "feasible": true
+          }
+        ],
+        "margin": 39,
+        "purchases": 11,
+        "trips": 14,
+        "feasible": true
+      },
+      {
+        "path": [
+          "dry",
+          "dry"
+        ],
+        "weight": 2,
+        "years": [
+          {
+            "weather": "dry",
+            "initial": 0,
+            "own_feed": 3,
+            "cash_sold": 12,
+            "purchases": 15,
+            "peak_stock": 18,
+            "consumed": 18,
+            "end": 0,
+            "trips": 7,
+            "margin": -89,
+            "feasible": true
+          },
+          {
+            "weather": "dry",
+            "initial": 0,
+            "own_feed": 18,
+            "cash_sold": 4,
+            "purchases": 0,
+            "peak_stock": 18,
+            "consumed": 18,
+            "end": 0,
+            "trips": 4,
+            "margin": -5,
+            "feasible": true
+          }
+        ],
+        "margin": -94,
+        "purchases": 15,
+        "trips": 11,
+        "feasible": true
+      },
+      {
+        "path": [
+          "wet",
+          "normal"
+        ],
+        "weight": 2,
+        "years": [
+          {
+            "weather": "wet",
+            "initial": 0,
+            "own_feed": 6,
+            "cash_sold": 21,
+            "purchases": 12,
+            "peak_stock": 18,
+            "consumed": 18,
+            "end": 0,
+            "trips": 9,
+            "margin": -19,
+            "feasible": true
+          },
+          {
+            "weather": "normal",
+            "initial": 0,
+            "own_feed": 18,
+            "cash_sold": 8,
+            "purchases": 0,
+            "peak_stock": 18,
+            "consumed": 18,
+            "end": 0,
+            "trips": 5,
+            "margin": 14,
+            "feasible": true
+          }
+        ],
+        "margin": -5,
+        "purchases": 12,
+        "trips": 14,
+        "feasible": true
+      }
+    ],
+    "feasible": true,
+    "expected_margin": 11.2,
+    "worst_margin": -94,
+    "expected_purchases": 12.0,
+    "expected_trips": 13.8
+  },
+  "worst_margin_optimum": {
+    "plan": [
+      [
+        "A",
+        "A",
+        "A",
+        "B"
+      ],
+      [
+        "B",
+        "B",
+        "B",
+        "C"
+      ]
+    ],
+    "scenarios": [
+      {
+        "path": [
+          "normal",
+          "normal"
+        ],
+        "weight": 4,
+        "years": [
+          {
+            "weather": "normal",
+            "initial": 0,
+            "own_feed": 27,
+            "cash_sold": 0,
+            "purchases": 0,
+            "peak_stock": 27,
+            "consumed": 18,
+            "end": 9,
+            "trips": 7,
+            "margin": -24,
+            "feasible": true
+          },
+          {
+            "weather": "normal",
+            "initial": 9,
+            "own_feed": 18,
+            "cash_sold": 8,
+            "purchases": 0,
+            "peak_stock": 27,
+            "consumed": 18,
+            "end": 9,
+            "trips": 5,
+            "margin": 14,
+            "feasible": true
+          }
+        ],
+        "margin": -10,
+        "purchases": 0,
+        "trips": 12,
+        "feasible": true
+      },
+      {
+        "path": [
+          "normal",
+          "dry"
+        ],
+        "weight": 2,
+        "years": [
+          {
+            "weather": "normal",
+            "initial": 0,
+            "own_feed": 27,
+            "cash_sold": 0,
+            "purchases": 0,
+            "peak_stock": 27,
+            "consumed": 18,
+            "end": 9,
+            "trips": 7,
+            "margin": -24,
+            "feasible": true
+          },
+          {
+            "weather": "dry",
+            "initial": 9,
+            "own_feed": 18,
+            "cash_sold": 4,
+            "purchases": 0,
+            "peak_stock": 27,
+            "consumed": 18,
+            "end": 9,
+            "trips": 4,
+            "margin": -5,
+            "feasible": true
+          }
+        ],
+        "margin": -29,
+        "purchases": 0,
+        "trips": 11,
+        "feasible": true
+      },
+      {
+        "path": [
+          "dry",
+          "dry"
+        ],
+        "weight": 2,
+        "years": [
+          {
+            "weather": "dry",
+            "initial": 0,
+            "own_feed": 15,
+            "cash_sold": 0,
+            "purchases": 3,
+            "peak_stock": 18,
+            "consumed": 18,
+            "end": 0,
+            "trips": 5,
+            "margin": -46,
+            "feasible": true
+          },
+          {
+            "weather": "dry",
+            "initial": 0,
+            "own_feed": 18,
+            "cash_sold": 4,
+            "purchases": 0,
+            "peak_stock": 18,
+            "consumed": 18,
+            "end": 0,
+            "trips": 4,
+            "margin": -5,
+            "feasible": true
+          }
+        ],
+        "margin": -51,
+        "purchases": 3,
+        "trips": 9,
+        "feasible": true
+      },
+      {
+        "path": [
+          "wet",
+          "normal"
+        ],
+        "weight": 2,
+        "years": [
+          {
+            "weather": "wet",
+            "initial": 0,
+            "own_feed": 22,
+            "cash_sold": 0,
+            "purchases": 0,
+            "peak_stock": 22,
+            "consumed": 18,
+            "end": 4,
+            "trips": 4,
+            "margin": -21,
+            "feasible": true
+          },
+          {
+            "weather": "normal",
+            "initial": 4,
+            "own_feed": 18,
+            "cash_sold": 8,
+            "purchases": 0,
+            "peak_stock": 22,
+            "consumed": 18,
+            "end": 4,
+            "trips": 5,
+            "margin": 14,
+            "feasible": true
+          }
+        ],
+        "margin": -7,
+        "purchases": 0,
+        "trips": 9,
+        "feasible": true
+      }
+    ],
+    "feasible": true,
+    "expected_margin": -21.4,
+    "worst_margin": -51,
+    "expected_purchases": 0.6,
+    "expected_trips": 10.6
+  },
+  "pareto_mean_worst": [
+    [
+      11.2,
+      -94
+    ],
+    [
+      10.8,
+      -70
+    ],
+    [
+      9.0,
+      -64
+    ],
+    [
+      2.6,
+      -57
+    ],
+    [
+      -21.4,
+      -51
+    ]
+  ],
+  "checks": [
+    "rotation enumeration count",
+    "material balances",
+    "objective optimality over feasible candidates",
+    "capacity monotonicity",
+    "zero transport infeasible",
+    "causal first-year recourse"
+  ],
+  "mass_capacity": {
+    "drying": {
+      "initial_wet_mass_kg": 1000.0,
+      "initial_water_fraction": 0.25,
+      "target_water_fraction": 0.15,
+      "dry_matter_kg": 750.0,
+      "final_wet_mass_kg": 882.3529411764706,
+      "water_removed_kg": 117.6470588235294
+    },
+    "shared_capacity": {
+      "shared": [
+        [
+          30,
+          30
+        ],
+        [
+          30,
+          30
+        ]
+      ],
+      "sequential": [
+        [
+          60,
+          0
+        ],
+        [
+          0,
+          60
+        ]
+      ],
+      "incorrect_independent_assumption": [
+        [
+          60,
+          60
+        ],
+        [
+          0,
+          0
+        ]
+      ],
+      "scope": "Illustrative capacity constraint, not engine timing"
+    },
+    "checks": [
+      "exact dry matter and water balance",
+      "shared capacity bound",
+      "independent capacity negative control"
+    ]
+  }
+}

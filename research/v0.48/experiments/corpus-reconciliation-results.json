@@ -1,0 +1,1019 @@
+{
+  "version": "0.35",
+  "baseline": "0.34",
+  "static_screen": {
+    "experiment_index": {
+      "bad_index_hashes": [],
+      "entries": 31,
+      "missing_result_paths": [
+        "experiments/effect-ownership-results.json",
+        "experiments/python-reuse-screen-results.json",
+        "experiments/runtime-bridge-results.json",
+        "experiments/standards-scope-results.json"
+      ],
+      "result_files": 35
+    },
+    "frontier": {
+      "duplicate_ids": [],
+      "rows": 39,
+      "status": {
+        "partial": 5,
+        "substantial_screen": 34
+      }
+    },
+    "gameplay": {
+      "duplicate_ids": [],
+      "rows": 134,
+      "unknown_tracks": []
+    },
+    "gaps": {
+      "duplicate_ids": [],
+      "rows": 186
+    },
+    "json": {
+      "exact_source_refs": 3149,
+      "files": 67,
+      "missing_exact_source_refs": [],
+      "parse_errors": []
+    },
+    "local_inline_links": {
+      "count": 298,
+      "missing": []
+    },
+    "model_registers": [
+      {
+        "families_list_count": 15,
+        "file": "registers/aquaculture-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "scope",
+          "families",
+          "effect_conflicts"
+        ]
+      },
+      {
+        "families_list_count": 12,
+        "file": "registers/census-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "scope",
+          "families",
+          "installed_scope"
+        ]
+      },
+      {
+        "families_list_count": 14,
+        "file": "registers/commerce-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "status",
+          "families",
+          "effect_conflicts"
+        ]
+      },
+      {
+        "families_list_count": 12,
+        "file": "registers/community-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "scope",
+          "families"
+        ]
+      },
+      {
+        "families_list_count": 13,
+        "file": "registers/cooperative-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "scope",
+          "families",
+          "effect_conflicts"
+        ]
+      },
+      {
+        "families_list_count": 12,
+        "file": "registers/earthwork-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "scope",
+          "repository",
+          "families"
+        ]
+      },
+      {
+        "families_list_count": 12,
+        "file": "registers/effect-ownership-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "scope",
+          "families"
+        ]
+      },
+      {
+        "families_list_count": 10,
+        "file": "registers/facility-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "status",
+          "families"
+        ]
+      },
+      {
+        "families_list_count": 13,
+        "file": "registers/forestry-models.json",
+        "no_explicit_row_owner": [
+          "FM01",
+          "FM02",
+          "FM03",
+          "FM04",
+          "FM05",
+          "FM06",
+          "FM07",
+          "FM08",
+          "FM09",
+          "FM10",
+          "FM11",
+          "FM12",
+          "FM13"
+        ],
+        "top_level_keys": [
+          "version",
+          "families",
+          "effect_conflicts"
+        ]
+      },
+      {
+        "families_list_count": 15,
+        "file": "registers/industry-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "status",
+          "families",
+          "effect_conflicts"
+        ]
+      },
+      {
+        "families_list_count": 10,
+        "file": "registers/intelligence-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "schema_version",
+          "status",
+          "families"
+        ]
+      },
+      {
+        "families_list_count": 13,
+        "file": "registers/maintenance-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "status",
+          "families",
+          "effect_conflicts"
+        ]
+      },
+      {
+        "families_list_count": 14,
+        "file": "registers/manipulation-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "scope",
+          "families",
+          "effect_conflicts"
+        ]
+      },
+      {
+        "families_list_count": 0,
+        "file": "registers/motion-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "schema_version",
+          "status",
+          "authority",
+          "model_families",
+          "effect_conflict_families",
+          "reference_experiment"
+        ]
+      },
+      {
+        "families_list_count": 15,
+        "file": "registers/municipal-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "scope",
+          "families",
+          "effect_conflicts"
+        ]
+      },
+      {
+        "families_list_count": 10,
+        "file": "registers/navigation-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "schema_version",
+          "status",
+          "families"
+        ]
+      },
+      {
+        "families_list_count": 12,
+        "file": "registers/play-choice-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "scope",
+          "families"
+        ]
+      },
+      {
+        "families_list_count": 9,
+        "file": "registers/player-studio-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "schema_version",
+          "status",
+          "families"
+        ]
+      },
+      {
+        "families_list_count": 11,
+        "file": "registers/runtime-bridge-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "scope",
+          "families"
+        ]
+      },
+      {
+        "families_list_count": 12,
+        "file": "registers/simulation-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "scope",
+          "families",
+          "effect_conflicts"
+        ]
+      },
+      {
+        "families_list_count": 15,
+        "file": "registers/specialty-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "status",
+          "families",
+          "effect_conflicts"
+        ]
+      },
+      {
+        "families_list_count": 11,
+        "file": "registers/trust-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "scope",
+          "families",
+          "effect_conflicts"
+        ]
+      },
+      {
+        "families_list_count": 12,
+        "file": "registers/twin-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "scope",
+          "families"
+        ]
+      },
+      {
+        "families_list_count": 15,
+        "file": "registers/utility-models.json",
+        "no_explicit_row_owner": [],
+        "top_level_keys": [
+          "version",
+          "status",
+          "families",
+          "effect_conflicts"
+        ]
+      }
+    ],
+    "operations": {
+      "cross_family_edges": [
+        {
+          "family": "configuration",
+          "operation": "secure_release_cargo",
+          "parent": "low_loader",
+          "parent_family": "objects"
+        },
+        {
+          "family": "configuration",
+          "operation": "hydraulic_arm_config",
+          "parent": "crane_grapple",
+          "parent_family": "objects"
+        },
+        {
+          "family": "objects",
+          "operation": "store_retrieve_object",
+          "parent": "warehouse",
+          "parent_family": "production"
+        },
+        {
+          "family": "infrastructure",
+          "operation": "weather_observation",
+          "parent": "scout",
+          "parent_family": "fieldwork"
+        },
+        {
+          "family": "infrastructure",
+          "operation": "battery_service",
+          "parent": "charge",
+          "parent_family": "bulk_liquid"
+        },
+        {
+          "family": "handling",
+          "operation": "pallet_spawn_clearance",
+          "parent": "output_pickup",
+          "parent_family": "production"
+        },
+        {
+          "family": "construction",
+          "operation": "site_placeable_relocation",
+          "parent": "build_demolish",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "construction",
+          "operation": "map_export_authoring",
+          "parent": "site_survey",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "pressure_wash_handtool",
+          "parent": "wash",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "agriculture",
+          "operation": "hive_placement",
+          "parent": "build_demolish",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "agriculture",
+          "operation": "pollination_monitor",
+          "parent": "scout",
+          "parent_family": "fieldwork"
+        },
+        {
+          "family": "infrastructure",
+          "operation": "rain_snow_capture",
+          "parent": "energy_management",
+          "parent_family": "production"
+        },
+        {
+          "family": "production",
+          "operation": "manure_separate",
+          "parent": "manure_slurry",
+          "parent_family": "livestock_aquaculture"
+        },
+        {
+          "family": "infrastructure",
+          "operation": "charger_capacity_reservation",
+          "parent": "charge",
+          "parent_family": "bulk_liquid"
+        },
+        {
+          "family": "maintenance",
+          "operation": "inspect_asset",
+          "parent": "repair",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "preventive_service",
+          "parent": "repair",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "component_diagnosis",
+          "parent": "repair",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "component_overhaul",
+          "parent": "repair",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "mobile_technician_dispatch",
+          "parent": "repair",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "service_kit_delivery",
+          "parent": "repair",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "forestry_mobile_workshop",
+          "parent": "workshop",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "implement_lubrication",
+          "parent": "repair",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "spare_part_order",
+          "parent": "repair",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "spare_part_delivery",
+          "parent": "repair",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "reserve_service_bay",
+          "parent": "workshop",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "physical_vehicle_recovery",
+          "parent": "rescue_service",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "abstract_recovery_request",
+          "parent": "rescue_service",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "return_to_service_check",
+          "parent": "repair",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "asset_replacement_proposal",
+          "parent": "workshop",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "maintenance",
+          "operation": "solar_array_service_access",
+          "parent": "workshop",
+          "parent_family": "infrastructure"
+        },
+        {
+          "family": "forestry",
+          "operation": "extract_with_forwarder",
+          "parent": "log_pick_place",
+          "parent_family": "objects"
+        },
+        {
+          "family": "forestry",
+          "operation": "extract_with_skidder",
+          "parent": "log_pick_place",
+          "parent_family": "objects"
+        },
+        {
+          "family": "forestry",
+          "operation": "extract_with_yarder",
+          "parent": "log_pick_place",
+          "parent_family": "objects"
+        },
+        {
+          "family": "forestry",
+          "operation": "sort_timber_at_landing",
+          "parent": "log_pick_place",
+          "parent_family": "objects"
+        },
+        {
+          "family": "forestry",
+          "operation": "secure_log_load",
+          "parent": "log_pick_place",
+          "parent_family": "objects"
+        },
+        {
+          "family": "production",
+          "operation": "verify_mill_wood_conversion",
+          "parent": "reconcile_tree_split_lineage",
+          "parent_family": "forestry"
+        },
+        {
+          "family": "handling",
+          "operation": "dependent_joint_trajectory",
+          "parent": "bucket_dig_dump",
+          "parent_family": "objects"
+        },
+        {
+          "family": "handling",
+          "operation": "ik_branch_admission",
+          "parent": "bucket_dig_dump",
+          "parent_family": "objects"
+        },
+        {
+          "family": "handling",
+          "operation": "swept_payload_clearance",
+          "parent": "bucket_dig_dump",
+          "parent_family": "objects"
+        }
+      ],
+      "cycles": [],
+      "dangling_parents": [],
+      "duplicate_ids": [],
+      "evidence_counts": {
+        "C0_gap": 94,
+        "C1_candidate": 187,
+        "C1_gameplay_only": 113
+      },
+      "example_operation_ids_not_in_register": [
+        "mobility.drive",
+        "material.discharge"
+      ],
+      "families": {
+        "agriculture": 14,
+        "bulk_liquid": 22,
+        "commerce": 33,
+        "configuration": 38,
+        "construction": 2,
+        "fieldwork": 40,
+        "forestry": 28,
+        "handling": 5,
+        "infrastructure": 56,
+        "livestock_aquaculture": 21,
+        "logistics": 15,
+        "maintenance": 19,
+        "mobility": 17,
+        "objects": 20,
+        "player_creator": 38,
+        "production": 26
+      },
+      "missing_seed_ids": [],
+      "parent_edges": 205,
+      "roots": 189,
+      "rows": 394,
+      "seed_rows": 107,
+      "without_source": [
+        "collectibles"
+      ]
+    },
+    "scope": "Exact structural checks only; no semantic, online, normative or native runtime validation.",
+    "sources": {
+      "any_exact_url_groups": [
+        {
+          "ids": [
+            "S221",
+            "S314"
+          ],
+          "url": "https://docs.rs/geo/latest/geo/"
+        },
+        {
+          "ids": [
+            "S272",
+            "S858"
+          ],
+          "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=1&class=95&version=script"
+        },
+        {
+          "ids": [
+            "S136",
+            "S529"
+          ],
+          "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=91&class=888&version=script"
+        },
+        {
+          "ids": [
+            "S198",
+            "S698"
+          ],
+          "url": "https://github.com/USDAForestService/ForestVegetationSimulator"
+        },
+        {
+          "ids": [
+            "S317",
+            "S52"
+          ],
+          "url": "https://github.com/reinterpretcat/vrp"
+        },
+        {
+          "ids": [
+            "S260",
+            "S320"
+          ],
+          "url": "https://github.com/sonos/tract"
+        }
+      ],
+      "duplicate_ids": [],
+      "no_parsed_url": [],
+      "primary_exact_url_groups": [
+        {
+          "ids": [
+            "S221",
+            "S314"
+          ],
+          "url": "https://docs.rs/geo/latest/geo/"
+        },
+        {
+          "ids": [
+            "S136",
+            "S529"
+          ],
+          "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=91&class=888&version=script"
+        },
+        {
+          "ids": [
+            "S198",
+            "S698"
+          ],
+          "url": "https://github.com/USDAForestService/ForestVegetationSimulator"
+        },
+        {
+          "ids": [
+            "S52",
+            "S317"
+          ],
+          "url": "https://github.com/reinterpretcat/vrp"
+        },
+        {
+          "ids": [
+            "S260",
+            "S320"
+          ],
+          "url": "https://github.com/sonos/tract"
+        }
+      ],
+      "rows": 1007
+    }
+  },
+  "reference_replay": {
+    "scope": "Re-execution of inherited reference scripts in disposable copies; not FS25 runtime, upstream builds or independent scientific replication.",
+    "python": "3.13.5 (main, Jul 15 2026, 20:25:40) [GCC 14.2.0]",
+    "rows": [
+      {
+        "script": "experiments/aquaculture_oracle.py",
+        "result": "experiments/aquaculture-results.json",
+        "script_sha256": "8349a82e6836b7f1cb859a1b8fed82fec1b5608989a2d1aa408794ca29440056",
+        "archived_sha256": "741f42c670528508bd0746dd270150e46f98330a8717c9cf5b011b5a4e1f2c24",
+        "replayed_sha256": "741f42c670528508bd0746dd270150e46f98330a8717c9cf5b011b5a4e1f2c24",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/biomimetic_dispatch.py",
+        "result": "experiments/biomimetic-dispatch-results.json",
+        "script_sha256": "12e4b2f33398b0801c8aafaf60e2d48712ddbb1e617a53eca5ec927b113d2a3c",
+        "archived_sha256": "0dba5ae5338b3bae435b0afaa8a3427d5c0836a7b896adb6872779fb2794463f",
+        "replayed_sha256": "0dba5ae5338b3bae435b0afaa8a3427d5c0836a7b896adb6872779fb2794463f",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/biomimetic_transfer_oracle.py",
+        "result": "experiments/biomimetic-transfer-results.json",
+        "script_sha256": "b4cc214603186a0d642f9587d54b9a8d6063cafa2f26c80a5dde2b1dcdddf9d3",
+        "archived_sha256": "e44031c6c3a76057d1f869eedb049356e4d884151eeb8f3ee35afbbc631326b4",
+        "replayed_sha256": "e44031c6c3a76057d1f869eedb049356e4d884151eeb8f3ee35afbbc631326b4",
+        "returncode": 0,
+        "output_channel": "stdout",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/census_oracle.py",
+        "result": "experiments/census-results.json",
+        "script_sha256": "90a55786be7d2090bc25e4e9cb32f751bf3f2e0603e384cd9337099fae1897ac",
+        "archived_sha256": "671ae6de62a3d99bd9a4d522fa5f37d0f801227f8c117115998c0c15be555ecf",
+        "replayed_sha256": "671ae6de62a3d99bd9a4d522fa5f37d0f801227f8c117115998c0c15be555ecf",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/commerce_oracle.py",
+        "result": "experiments/commerce-results.json",
+        "script_sha256": "e379c28fcda2b662ded518ff117afc996401ed6e14a8c714ce410f8aca902084",
+        "archived_sha256": "9c725efd6e237764343a865edd155ceb90eaa45bc967d3a10bdacbfed5c5be2b",
+        "replayed_sha256": "9c725efd6e237764343a865edd155ceb90eaa45bc967d3a10bdacbfed5c5be2b",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/community_regression_oracle.py",
+        "result": "experiments/community-regression-results.json",
+        "script_sha256": "a2fcf32099c56722bb2889f1f15a385af07e28053414c904e57c62d9bcbb6b19",
+        "archived_sha256": "7a53303af342356500ee2e8ebb858eb34d4e1c894d4dad49a4ab04b77ca5ac10",
+        "replayed_sha256": "7a53303af342356500ee2e8ebb858eb34d4e1c894d4dad49a4ab04b77ca5ac10",
+        "returncode": 0,
+        "output_channel": "stdout",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/contracts_oracle.py",
+        "result": "experiments/contracts-results.json",
+        "script_sha256": "4841df530b9836aa80cdc38db001a2ccd888c3ec658b67088881ef62ea9ed23a",
+        "archived_sha256": "02b15da4589218c9d5acde678ddced12b6c94c43d39e5811f019c5b5e0f9f3fb",
+        "replayed_sha256": "02b15da4589218c9d5acde678ddced12b6c94c43d39e5811f019c5b5e0f9f3fb",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/dependency_lifecycle_oracle.py",
+        "result": "experiments/dependency-lifecycle-results.json",
+        "script_sha256": "cc70a2800b9e7348510b48a59c597abd8d595cd55d3ae50cc41cbd4b7aec2976",
+        "archived_sha256": "e103704685b5fafd07e0c61afacc55cc97e05e12e3301326c072fc6f7cae6c90",
+        "replayed_sha256": "e103704685b5fafd07e0c61afacc55cc97e05e12e3301326c072fc6f7cae6c90",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/dispatch_oracle.py",
+        "result": "experiments/dispatch-results.json",
+        "script_sha256": "2e1f91592c2ce223275b0ac56a6c39edb7d061ac539c5140e24f748b87cdf4e2",
+        "archived_sha256": "b9b74fd91ef53b9a10a09a5c35872652a8ddbbc2a659e50092b1c19337ce940b",
+        "replayed_sha256": "b9b74fd91ef53b9a10a09a5c35872652a8ddbbc2a659e50092b1c19337ce940b",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/earthwork_oracle.py",
+        "result": "experiments/earthwork-results.json",
+        "script_sha256": "f4b0e1de8a3241a41f578c74785843145ba1eb91c2bed101cb77671ce2daa5f0",
+        "archived_sha256": "a3aea88748c07615dcd27a372581511f32c495fea74879f7ccc063b492e3ad4f",
+        "replayed_sha256": "a3aea88748c07615dcd27a372581511f32c495fea74879f7ccc063b492e3ad4f",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/effect_ownership_oracle.py",
+        "result": "experiments/effect-ownership-results.json",
+        "script_sha256": "cb183d296fa7dfb13140337c503b2569ac6db06b2c3db3a774d2b3dcfb2637a6",
+        "archived_sha256": "9e416706cbdb4bf1037ccb17de3836ae607c4320152c835ef5742a97acdbb026",
+        "replayed_sha256": "9e416706cbdb4bf1037ccb17de3836ae607c4320152c835ef5742a97acdbb026",
+        "returncode": 0,
+        "output_channel": "stdout",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/facility_oracle.py",
+        "result": "experiments/facility-results.json",
+        "script_sha256": "6bcee449015d2e4fd2e96ec6eec0eee721daa91215827a44a64f34fadda25ac2",
+        "archived_sha256": "a792a134f7a880fe9cbd3314913aa69a7106dcaa82e65ecca231a8f8a0976f8c",
+        "replayed_sha256": "a792a134f7a880fe9cbd3314913aa69a7106dcaa82e65ecca231a8f8a0976f8c",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/farm_plan_oracle.py",
+        "result": "experiments/farm-plan-results.json",
+        "script_sha256": "9b8db4561cd487c7c24736eaf8e2157e34a4cfdda23560b74f14174492a4f10d",
+        "archived_sha256": "dab43be74e85dc7c394af7616a2d9c4d289492d2f5ae2e7dfa94c226ac2c6c0e",
+        "replayed_sha256": "dab43be74e85dc7c394af7616a2d9c4d289492d2f5ae2e7dfa94c226ac2c6c0e",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/forestry_oracle.py",
+        "result": "experiments/forestry-results.json",
+        "script_sha256": "d2e7d95182f743aa20770436a6acc135c5106399ae960dc91b332b9f886b4e18",
+        "archived_sha256": "4190c1e3b72ea5efbb6857554bbd6163f8a8b98a4d48311b76add6b785237eff",
+        "replayed_sha256": "4190c1e3b72ea5efbb6857554bbd6163f8a8b98a4d48311b76add6b785237eff",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/handover_oracle.py",
+        "result": "experiments/handover-results.json",
+        "script_sha256": "3d1836261320b0dd5af21961c4e0b99bbe65eb8229a270e9b208b35fec224934",
+        "archived_sha256": "31782ecbc30a5c9da04309cec12a66467fdae5b9a8c734eca327fd24cfb2a62e",
+        "replayed_sha256": "31782ecbc30a5c9da04309cec12a66467fdae5b9a8c734eca327fd24cfb2a62e",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/industry_oracle.py",
+        "result": "experiments/industry-results.json",
+        "script_sha256": "605cb980af074b25e58a2aa725dbc29c50e2cd133578692f5933500e3d4161da",
+        "archived_sha256": "9f52ac32a2d65ac2f52294e617e174c74e58504f515587df66e37933383e9a07",
+        "replayed_sha256": "9f52ac32a2d65ac2f52294e617e174c74e58504f515587df66e37933383e9a07",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/intelligence_oracle.py",
+        "result": "experiments/intelligence-results.json",
+        "script_sha256": "05a94955a17d1afc6551a7c70e5352b83e879b8effe5a8ff39731c2cd974443a",
+        "archived_sha256": "04bd23393255a1b39067a7ab0067b0255e5ffd96637638b2ba5983e517a89803",
+        "replayed_sha256": "04bd23393255a1b39067a7ab0067b0255e5ffd96637638b2ba5983e517a89803",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/maintenance_oracle.py",
+        "result": "experiments/maintenance-results.json",
+        "script_sha256": "9c0cc1df431bacef5b1f3fe1f90026a4bfb03ccdc9a45c579e7545137db0c12c",
+        "archived_sha256": "a8647e4b7059fbfe8181c9e995e8cf3d6945ce2a854e7ebc9ec7f4f8b13e3eb0",
+        "replayed_sha256": "a8647e4b7059fbfe8181c9e995e8cf3d6945ce2a854e7ebc9ec7f4f8b13e3eb0",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/manipulation_oracle.py",
+        "result": "experiments/manipulation-results.json",
+        "script_sha256": "57452ca2368866452dcedb2ccb11b3051c5e42490a27d904709a0408be973eaa",
+        "archived_sha256": "e1872a1fb205d69e5f346d58059f1acf60ce942880efae548b9f6ea20ca54896",
+        "replayed_sha256": "e1872a1fb205d69e5f346d58059f1acf60ce942880efae548b9f6ea20ca54896",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/motion_oracle.py",
+        "result": "experiments/motion-results.json",
+        "script_sha256": "3dda4935ca1e3c7bb5154133cb86bdf808ee036963db73c2cd81eda91749b4ba",
+        "archived_sha256": "3f1d48bcaaefdfb71f84f291dc699e161b0fdcb1b4c07ab073938095fc4e88f0",
+        "replayed_sha256": "3f1d48bcaaefdfb71f84f291dc699e161b0fdcb1b4c07ab073938095fc4e88f0",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/municipal_oracle.py",
+        "result": "experiments/municipal-results.json",
+        "script_sha256": "7fc0a3979375c1bc49cb413b0f05a37ac1cfb00cf641bdc21e3d0d2f16ea665c",
+        "archived_sha256": "70b00ee55b8b66a075fd81912d7ce658a15494685152074bf87b4696ff795d7e",
+        "replayed_sha256": "70b00ee55b8b66a075fd81912d7ce658a15494685152074bf87b4696ff795d7e",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/navigation_oracle.py",
+        "result": "experiments/navigation-results.json",
+        "script_sha256": "516d7a8d0a90b13d53e784c6f12d2e65d897851041da0481db8bab37bce4c283",
+        "archived_sha256": "dfb3808914fbe2ede1fa762b0ada1fe2511d1e8ae7adb969443772df98f7d4ac",
+        "replayed_sha256": "dfb3808914fbe2ede1fa762b0ada1fe2511d1e8ae7adb969443772df98f7d4ac",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/physical_pipeline.py",
+        "result": "experiments/physical-pipeline-results.json",
+        "script_sha256": "c34bccc0b3d07b491a9599518165457d604993acd81bdacf7ea05257a531f63f",
+        "archived_sha256": "3fc182cadedd60fe26a8a5c249c8f5c5a3fbde2868268bed37b1d3a59827c199",
+        "replayed_sha256": "3fc182cadedd60fe26a8a5c249c8f5c5a3fbde2868268bed37b1d3a59827c199",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/play_choice_oracle.py",
+        "result": "experiments/play-choice-results.json",
+        "script_sha256": "de4566c3ef0a25208d055f49f5a6ae4d783973710001a227ba6e43db69161f8f",
+        "archived_sha256": "b9b5e6f1f899bb2ac839cde5dc188490964972b3f6d6f1fbeed3acc78c819184",
+        "replayed_sha256": "b9b5e6f1f899bb2ac839cde5dc188490964972b3f6d6f1fbeed3acc78c819184",
+        "returncode": 0,
+        "output_channel": "stdout",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/policy_oracle.py",
+        "result": "experiments/policy-results.json",
+        "script_sha256": "7ba811fcadf33fd360a760ab7e434612ff9a288c4553330503136d4bf39f479c",
+        "archived_sha256": "04a856fa72da8f42c9ac0861f40b99cfa582e5b833fe7314f76b32ac227e141c",
+        "replayed_sha256": "04a856fa72da8f42c9ac0861f40b99cfa582e5b833fe7314f76b32ac227e141c",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/runtime_bridge_oracle.py",
+        "result": "experiments/runtime-bridge-results.json",
+        "script_sha256": "efad78d8010f0d5d7962502bac2e5aeb30738436aebe00f84aa51f1cca3f7e3e",
+        "archived_sha256": "e9d07052ce8e8716e75487497f87ae03b49e38f5cf0528e7ff888b1653487602",
+        "replayed_sha256": "e9d07052ce8e8716e75487497f87ae03b49e38f5cf0528e7ff888b1653487602",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/simulation_oracle.py",
+        "result": "experiments/simulation-results.json",
+        "script_sha256": "1a98ee38de32c2885c7ecdc3805bf48579340539a4a76d6dd4f3984982766e2a",
+        "archived_sha256": "956be0e4289f3092c4f6850238c85ae56bce44e75925e5735d0a355b8c6e91dd",
+        "replayed_sha256": "956be0e4289f3092c4f6850238c85ae56bce44e75925e5735d0a355b8c6e91dd",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/specialty_oracle.py",
+        "result": "experiments/specialty-results.json",
+        "script_sha256": "c3b14fe7bc1e635a8fd1c552ea1264cc6bf5b5115443363e4ab339aad61ebde3",
+        "archived_sha256": "0380f2dc16f0967bfe88918863273c2649c9a15e92f55b698b8aeebd6867cff4",
+        "replayed_sha256": "0380f2dc16f0967bfe88918863273c2649c9a15e92f55b698b8aeebd6867cff4",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/standards_scope_oracle.py",
+        "result": "experiments/standards-scope-results.json",
+        "script_sha256": "2127dab63b8822cf7ca1c9acd2afaeb6ca46ee9487a32e4af46659cce0b76d3f",
+        "archived_sha256": "a03e229054b760559d31f68beda006c01a4dc90435282dfde427b9dec45f52fd",
+        "replayed_sha256": "a03e229054b760559d31f68beda006c01a4dc90435282dfde427b9dec45f52fd",
+        "returncode": 0,
+        "output_channel": "stdout",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/studio_oracle.py",
+        "result": "experiments/studio-results.json",
+        "script_sha256": "d5d44573d28419e9ce2a10571dcbd5671cf725136c651d69475d669c3d1f6357",
+        "archived_sha256": "14c851ca81f56061ed9a4184d6a78d336a60cdc5848cfa7549e78dc2832b7ef3",
+        "replayed_sha256": "14c851ca81f56061ed9a4184d6a78d336a60cdc5848cfa7549e78dc2832b7ef3",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/trust_oracle.py",
+        "result": "experiments/trust-results.json",
+        "script_sha256": "5001105c23d515dad9a2e7ff9343f34a2ee7d50ca91c82ab45bea3a793928954",
+        "archived_sha256": "28f646e1bbd91b18b1e47855220ee10c2186c4edc06f293dd56d045d28b88c77",
+        "replayed_sha256": "28f646e1bbd91b18b1e47855220ee10c2186c4edc06f293dd56d045d28b88c77",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/twin_oracle.py",
+        "result": "experiments/twin-results.json",
+        "script_sha256": "3fa61831521099ddd3132e8c877d4d2fb955b1e6a886134190ee806b7cce1179",
+        "archived_sha256": "5c8403ae6294a7cc4b33b1b5194934700bc6c22e38336964f14bc0b590c08fc1",
+        "replayed_sha256": "5c8403ae6294a7cc4b33b1b5194934700bc6c22e38336964f14bc0b590c08fc1",
+        "returncode": 0,
+        "output_channel": "stdout",
+        "status": "byte_identical"
+      },
+      {
+        "script": "experiments/utilities_oracle.py",
+        "result": "experiments/utilities-results.json",
+        "script_sha256": "5aa506f1f99c7e5955323a2e1866419731c988c73781ed28b54edc26f37ef3e5",
+        "archived_sha256": "fd3206509a2897d937f55691f9d8fe5763ca65462fed269c1d7a007d7a0fba71",
+        "replayed_sha256": "fd3206509a2897d937f55691f9d8fe5763ca65462fed269c1d7a007d7a0fba71",
+        "returncode": 0,
+        "output_channel": "file",
+        "status": "byte_identical"
+      }
+    ]
+  },
+  "notes": [
+    "Static screen measured original registers plus new read-only tooling file before remediation.",
+    "All 33 archived numerical scripts run in disposable copies, source and archived result retained. No re-execution of prior two audit utilities or host timing probe."
+  ]
+}

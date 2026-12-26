@@ -1,0 +1,252 @@
+{
+  "version": "0.13",
+  "status": "candidate families, no runtime validation; owner hypotheses not final",
+  "families": [
+    {
+      "id": "root_zone_balance",
+      "candidate_owner": "domain",
+      "methods": "FAO-56, AquaCrop, WOFOST; daily soil-water balance and crop stress",
+      "sources": [
+        "S174",
+        "S502",
+        "S57",
+        "S176"
+      ],
+      "gate": "Compare with authorized calibrated datasets; no duplicate native crop effects"
+    },
+    {
+      "id": "irrigation_allocation",
+      "candidate_owner": "planning",
+      "methods": "LP/MILP, rolling horizon, stochastic/robust delivery schedule",
+      "sources": [
+        "S503",
+        "S504",
+        "S505",
+        "S507"
+      ],
+      "gate": "Capacity, quota, source availability and field demand; compare exact oracle"
+    },
+    {
+      "id": "pressurized_water",
+      "candidate_owner": "domain",
+      "methods": "Measured native rates; EPANET, WNTR and reduced hydraulic graph",
+      "sources": [
+        "S400",
+        "S510",
+        "S525"
+      ],
+      "gate": "Head/flow residuals; independent reference network; no actual pressure control"
+    },
+    {
+      "id": "drainage_groundwater",
+      "candidate_owner": "domain",
+      "methods": "DRAINMOD, SWMM, soil-water/catchment balance",
+      "sources": [
+        "S508",
+        "S509",
+        "S528"
+      ],
+      "gate": "Distinguish hydrology and drainage from render effects; quality and extraction limits"
+    },
+    {
+      "id": "hose_topology",
+      "candidate_owner": "world",
+      "methods": "Typed ports, dynamic connected paths, length/bend/clearance constraints",
+      "sources": [
+        "S482",
+        "S485",
+        "S486",
+        "S512",
+        "S513"
+      ],
+      "gate": "Observe connected endpoints and actual flow, reserve swept space"
+    },
+    {
+      "id": "slurry_rheology",
+      "candidate_owner": "domain",
+      "methods": "Empirical transfer map, solids-dependent rheology, separate pump curves",
+      "sources": [
+        "S483",
+        "S511"
+      ],
+      "gate": "Measure transfer/flow; no uncalibrated clean-water pressure model"
+    },
+    {
+      "id": "manure_separation",
+      "candidate_owner": "domain",
+      "methods": "Material-lot conversion and mass/nutrient closure",
+      "sources": [
+        "S482",
+        "S199"
+      ],
+      "gate": "Observed output basis, shared recipe capacity, no double nutrient effects"
+    },
+    {
+      "id": "energy_dispatch",
+      "candidate_owner": "planning",
+      "methods": "Finite-horizon DP/MILP, REopt/PyPSA reference",
+      "sources": [
+        "S505",
+        "S514",
+        "S515"
+      ],
+      "gate": "Terminal reserves, peak grid limit, explicit costs, no false feasibility"
+    },
+    {
+      "id": "renewable_forecast",
+      "candidate_owner": "domain",
+      "methods": "pvlib PV, measured wind curve, weather and shade models",
+      "sources": [
+        "S516",
+        "S520",
+        "S521",
+        "S381"
+      ],
+      "gate": "Separate generation from property income; uncertainty and actual measured output"
+    },
+    {
+      "id": "electric_machine_service",
+      "candidate_owner": "operations",
+      "methods": "Measured configuration consumption, charger queue, mobile delivery, battery exchange",
+      "sources": [
+        "S495",
+        "S517",
+        "S518",
+        "S519"
+      ],
+      "gate": "Physical movement, actual readback and shared energy capacity"
+    },
+    {
+      "id": "biogas_process",
+      "candidate_owner": "domain",
+      "methods": "Native recipe, ADM1 and reduced process models; gas/storage vs CHP dispatch",
+      "sources": [
+        "S199",
+        "S482",
+        "S522",
+        "S523"
+      ],
+      "gate": "Conserve compatible carrier bases; biological constraints; no real hardware authority"
+    },
+    {
+      "id": "thermal_network",
+      "candidate_owner": "domain",
+      "methods": "Heat recovery, thermal storage, energy/temperature balance",
+      "sources": [
+        "S524",
+        "S514"
+      ],
+      "gate": "Heat quality, simultaneity, demand and losses; no decorative asset credit"
+    },
+    {
+      "id": "rain_snow_collection",
+      "candidate_owner": "domain",
+      "methods": "Weather input, catchment/store balance, freeze and thaw conversion",
+      "sources": [
+        "S492",
+        "S493"
+      ],
+      "gate": "Test native/mod overlap and actual mass/volume basis"
+    },
+    {
+      "id": "water_quality_and_reuse",
+      "candidate_owner": "domain",
+      "methods": "Material class, compatibility and explicit source/quality constraints",
+      "sources": [
+        "S527",
+        "S528"
+      ],
+      "gate": "Unknown quality rejected or explicitly marked; no actual irrigation authorization"
+    },
+    {
+      "id": "utility_accounting",
+      "candidate_owner": "operations",
+      "methods": "Physical vs abstract service receipts, energy/power/charge units, time",
+      "sources": [
+        "S381",
+        "S484",
+        "S500"
+      ],
+      "gate": "Verify authority and reconciliation; no invented flow, revenue or completed jobs"
+    }
+  ],
+  "effect_conflicts": [
+    {
+      "effect": "rice_supply",
+      "possible_writers": [
+        "native",
+        "Rice Field Control",
+        "Manual Field Flooding",
+        "FAE extension"
+      ],
+      "policy": "discover active provider; one effect owner; shadow otherwise"
+    },
+    {
+      "effect": "animal_water",
+      "possible_writers": [
+        "native automatic",
+        "native manual",
+        "Rain Fills Water Troughs",
+        "FAE extension"
+      ],
+      "policy": "discover active provider; one effect owner; shadow otherwise"
+    },
+    {
+      "effect": "crop_water",
+      "possible_writers": [
+        "native crop rules",
+        "weather/moisture mods",
+        "FAE crop provider"
+      ],
+      "policy": "discover active provider; one effect owner; shadow otherwise"
+    },
+    {
+      "effect": "rain_collection",
+      "possible_writers": [
+        "native weather",
+        "Rainwater/Snow pit",
+        "FAE collection"
+      ],
+      "policy": "discover active provider; one effect owner; shadow otherwise"
+    },
+    {
+      "effect": "energy_revenue",
+      "possible_writers": [
+        "native property income",
+        "native production autosale",
+        "FAE energy extension"
+      ],
+      "policy": "discover active provider; one effect owner; shadow otherwise"
+    },
+    {
+      "effect": "charge",
+      "possible_writers": [
+        "native motor/fill system",
+        "battery mod",
+        "charger mod",
+        "FAE extension"
+      ],
+      "policy": "discover active provider; one effect owner; shadow otherwise"
+    },
+    {
+      "effect": "biogas_outputs",
+      "possible_writers": [
+        "native recipes",
+        "Pumps N Hoses",
+        "BGA mods",
+        "FAE ADM1 extension"
+      ],
+      "policy": "discover active provider; one effect owner; shadow otherwise"
+    },
+    {
+      "effect": "utility_transport",
+      "possible_writers": [
+        "native distributing",
+        "physical hose",
+        "tanker",
+        "FAE extension"
+      ],
+      "policy": "discover active provider; one effect owner; shadow otherwise"
+    }
+  ]
+}

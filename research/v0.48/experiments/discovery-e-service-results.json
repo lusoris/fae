@@ -1,0 +1,53 @@
+{
+  "exposure": {
+    "base_example_fourth_sums": [
+      1250,
+      2402
+    ],
+    "base_example_squared_sum": 50,
+    "fixtures": 240,
+    "matched_rms_different_fourth": 240,
+    "moment_comparisons": 960
+  },
+  "limitations": "Synthetic finite models only; no actual food safety, recall, worker or machinery decision.",
+  "lineage": {
+    "fixtures": 200,
+    "fixtures_one_hop_misses_possible": 152,
+    "graph_scope": "only modeled complete finite candidate graph; outside reach is not clearance",
+    "must_nodes": 608,
+    "one_hop_missed_definite": 142,
+    "one_hop_missed_possible": 346,
+    "outside_modeled_reach": 788,
+    "possible_only_nodes": 204,
+    "worlds": 2632
+  },
+  "seed": 4301,
+  "service": {
+    "all_served": 45,
+    "fixtures": 240,
+    "jobs_per_fixture": 4,
+    "permutation_attempts": 156480,
+    "relaxed_all_served": 54,
+    "relaxed_served_jobs": 602,
+    "scope": "finite depot part stock; fixed unit refill, at most one per technician, no depot queue or simultaneous tool sharing",
+    "served_jobs": 575,
+    "states": 5725,
+    "technicians": 2,
+    "unlimited_stock_cheaper_same_jobs": 3,
+    "unlimited_stock_more_jobs": 23
+  },
+  "status": "all_assertions_passed",
+  "thermal": {
+    "endpoint_definite_false_admits": 72,
+    "endpoint_unsupported_admits": 121,
+    "equal_endpoint_sum_example": [
+      8,
+      9
+    ],
+    "fail": 195,
+    "fixtures": 400,
+    "pass": 113,
+    "unknown": 92,
+    "worlds": 1570
+  }
+}

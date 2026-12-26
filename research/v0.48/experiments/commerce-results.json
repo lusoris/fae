@@ -1,0 +1,166 @@
+{
+  "scope": "All values synthetic; no game or financial forecast. Scenario fully observed before recourse; not multistage hidden-state control.",
+  "config": {
+    "stock": 8,
+    "cash": 30,
+    "price0": 5,
+    "fee": 2,
+    "bill1": 42,
+    "bill2": 18,
+    "reserve": 3,
+    "capacity": 12,
+    "commitments": [
+      0,
+      4,
+      6
+    ],
+    "contract_price": 9,
+    "penalty": 4
+  },
+  "scenarios": [
+    {
+      "harvest": 0,
+      "price_t1": 4,
+      "price_t2": 11,
+      "probability": 0.25
+    },
+    {
+      "harvest": 4,
+      "price_t1": 5,
+      "price_t2": 8,
+      "probability": 0.5
+    },
+    {
+      "harvest": 8,
+      "price_t1": 7,
+      "price_t2": 3,
+      "probability": 0.25
+    }
+  ],
+  "feasible_commitment_sale_pairs": 5,
+  "expected_optimum": {
+    "sell_now": 5,
+    "commit": 0,
+    "terminal_cash": [
+      14,
+      45,
+      72
+    ],
+    "expected_cash": 44.0,
+    "lower_tail_25": 14.0,
+    "worst_cash": 14,
+    "scenario_actions": [
+      {
+        "sell_t1": 2,
+        "deliver_t2": 0
+      },
+      {
+        "sell_t1": 2,
+        "deliver_t2": 0
+      },
+      {
+        "sell_t1": 11,
+        "deliver_t2": 0
+      }
+    ]
+  },
+  "tail_optimum": {
+    "sell_now": 7,
+    "commit": 0,
+    "terminal_cash": [
+      16,
+      45,
+      68
+    ],
+    "expected_cash": 43.5,
+    "lower_tail_25": 16.0,
+    "worst_cash": 16,
+    "scenario_actions": [
+      {
+        "sell_t1": 0,
+        "deliver_t2": 0
+      },
+      {
+        "sell_t1": 0,
+        "deliver_t2": 0
+      },
+      {
+        "sell_t1": 9,
+        "deliver_t2": 0
+      }
+    ]
+  },
+  "higher_liquidity_higher_contract_price": {
+    "cash": 46,
+    "contract_price": 12,
+    "feasible_commitment_sale_pairs": 14,
+    "expected_optimum": {
+      "sell_now": 4,
+      "commit": 6,
+      "terminal_cash": [
+        39,
+        92,
+        118
+      ],
+      "expected_cash": 85.25,
+      "lower_tail_25": 39.0,
+      "worst_cash": 39,
+      "scenario_actions": [
+        {
+          "sell_t1": 0,
+          "deliver_t2": 3
+        },
+        {
+          "sell_t1": 0,
+          "deliver_t2": 6
+        },
+        {
+          "sell_t1": 6,
+          "deliver_t2": 6
+        }
+      ]
+    },
+    "tail_optimum": {
+      "sell_now": 4,
+      "commit": 4,
+      "terminal_cash": [
+        52,
+        84,
+        108
+      ],
+      "expected_cash": 82.0,
+      "lower_tail_25": 52.0,
+      "worst_cash": 52,
+      "scenario_actions": [
+        {
+          "sell_t1": 0,
+          "deliver_t2": 4
+        },
+        {
+          "sell_t1": 0,
+          "deliver_t2": 4
+        },
+        {
+          "sell_t1": 8,
+          "deliver_t2": 4
+        }
+      ]
+    }
+  },
+  "independent_enumeration": {
+    "random_fixtures": 160,
+    "feasible_first_stage_pairs_compared": 542,
+    "infeasible_fixtures": 74,
+    "mismatches": 0
+  },
+  "settlement": {
+    "cases": 72,
+    "accepted": 1,
+    "duplicate_and_conflict_checks": 3,
+    "fixture_balances": {
+      "buyer": 60,
+      "seller": 35,
+      "tax": 5
+    }
+  }
+}

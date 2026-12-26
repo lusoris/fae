@@ -1,0 +1,9 @@
+{
+  "scope": "synthetic policy reference, not runtime, security, standards compliance or physical safety evidence",
+  "authority_cases": 800,
+  "allowed_cases": 130,
+  "physical_execution_accepted": 0,
+  "integer_interval_pairs": 225,
+  "explicit_negative_cases": 8,
+  "status": "passed"
+}

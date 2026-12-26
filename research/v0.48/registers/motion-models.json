@@ -1,0 +1,291 @@
+{
+  "schema_version": "0.1",
+  "status": "C1 documentary candidates; no runtime verification",
+  "authority": "M03 geometry, M04 motion, M11 estimation, M12 shadow effects, M14 backend actuation, M09 independent validation",
+  "model_families": [
+    {
+      "id": "MOTION-01",
+      "family": "ackermann_front_rear",
+      "candidate_model": "SE2 virtual axle with steering-rate limits",
+      "minimum_observations": [
+        "body geometry",
+        "steering direction and range",
+        "signed speed",
+        "yaw rate"
+      ],
+      "required_tests": [
+        "straight",
+        "left/right curves",
+        "reverse",
+        "overhang"
+      ],
+      "source_ids": [
+        "S102",
+        "S136",
+        "S138"
+      ],
+      "runtime_status": "unverified",
+      "fallback": "native/manual/assisted if supported; otherwise report unavailable"
+    },
+    {
+      "id": "MOTION-02",
+      "family": "articulated_chassis",
+      "candidate_model": "two body hinge and wheel constraints",
+      "minimum_observations": [
+        "joint frames",
+        "articulation rate and limits",
+        "mass and tool posture"
+      ],
+      "required_tests": [
+        "loaded loader",
+        "hinge extremes",
+        "forward and reverse"
+      ],
+      "source_ids": [
+        "S138",
+        "S47",
+        "S157"
+      ],
+      "runtime_status": "unverified",
+      "fallback": "native/manual/assisted if supported; otherwise report unavailable"
+    },
+    {
+      "id": "MOTION-03",
+      "family": "multi_axle_crab",
+      "candidate_model": "individual wheel geometry and steering mode",
+      "minimum_observations": [
+        "wheel poses",
+        "steer mode",
+        "mode transition semantics"
+      ],
+      "required_tests": [
+        "crab",
+        "all-wheel steering",
+        "mode changes"
+      ],
+      "source_ids": [
+        "S134",
+        "S135"
+      ],
+      "runtime_status": "unverified",
+      "fallback": "native/manual/assisted if supported; otherwise report unavailable"
+    },
+    {
+      "id": "MOTION-04",
+      "family": "tracked_skid_differential",
+      "candidate_model": "effective track separation plus bounded slip correction",
+      "minimum_observations": [
+        "left/right speed",
+        "heading",
+        "surface",
+        "ground contact"
+      ],
+      "required_tests": [
+        "slope",
+        "low grip",
+        "tight turn",
+        "tool load"
+      ],
+      "source_ids": [
+        "S135",
+        "S155"
+      ],
+      "runtime_status": "unverified",
+      "fallback": "native/manual/assisted if supported; otherwise report unavailable"
+    },
+    {
+      "id": "MOTION-05",
+      "family": "trailer_chain",
+      "candidate_model": "recursive signed off-axle hitch kinematics",
+      "minimum_observations": [
+        "attachment frames",
+        "virtual axles",
+        "joint limits",
+        "body footprints"
+      ],
+      "required_tests": [
+        "dolly",
+        "semitrailer",
+        "multi-trailer",
+        "reverse",
+        "swept clearance"
+      ],
+      "source_ids": [
+        "S38",
+        "S139",
+        "S140"
+      ],
+      "runtime_status": "unverified",
+      "fallback": "native/manual/assisted if supported; otherwise report unavailable"
+    },
+    {
+      "id": "MOTION-06",
+      "family": "rail_spline",
+      "candidate_model": "path coordinate and whole consist occupancy",
+      "minimum_observations": [
+        "spline and switches",
+        "vehicle lengths",
+        "brake response",
+        "crossings"
+      ],
+      "required_tests": [
+        "long consist",
+        "switch conflict",
+        "berth"
+      ],
+      "source_ids": [
+        "S115",
+        "S128"
+      ],
+      "runtime_status": "unverified",
+      "fallback": "native/manual/assisted if supported; otherwise report unavailable"
+    },
+    {
+      "id": "MOTION-07",
+      "family": "manipulator",
+      "candidate_model": "joint graph FK/IK and swept tool volumes",
+      "minimum_observations": [
+        "joint transforms",
+        "limits and actuation semantics",
+        "load state",
+        "tool geometry"
+      ],
+      "required_tests": [
+        "forklift",
+        "loader",
+        "grapple",
+        "crane",
+        "closed-link mechanism"
+      ],
+      "source_ids": [
+        "S111",
+        "S142",
+        "S165"
+      ],
+      "runtime_status": "unverified",
+      "fallback": "native/manual/assisted if supported; otherwise report unavailable"
+    },
+    {
+      "id": "MOTION-08",
+      "family": "marine",
+      "candidate_model": "native spline or free-water 3DOF shadow",
+      "minimum_observations": [
+        "actual boat interface",
+        "pose and velocity",
+        "berths",
+        "cargo and limits"
+      ],
+      "required_tests": [
+        "dock",
+        "water clearance",
+        "crane loading",
+        "human takeover"
+      ],
+      "source_ids": [
+        "S130",
+        "S144",
+        "S166"
+      ],
+      "runtime_status": "unverified",
+      "fallback": "native/manual/assisted if supported; otherwise report unavailable"
+    },
+    {
+      "id": "MOTION-09",
+      "family": "aerial",
+      "candidate_model": "3D mission path and energy/application footprint",
+      "minimum_observations": [
+        "actual mod interface",
+        "altitude/pose",
+        "battery/payload",
+        "supported mission controls"
+      ],
+      "required_tests": [
+        "survey",
+        "coverage",
+        "physical charging/refill",
+        "return",
+        "flight obstacles"
+      ],
+      "source_ids": [
+        "S86",
+        "S167",
+        "S168"
+      ],
+      "runtime_status": "unverified",
+      "fallback": "native/manual/assisted if supported; otherwise report unavailable"
+    }
+  ],
+  "effect_conflict_families": [
+    {
+      "effect_id": "traction_friction",
+      "candidate_sources": [
+        "S145",
+        "S146",
+        "S147",
+        "S149",
+        "S135"
+      ],
+      "active_provider": null,
+      "decision": "observe; select at most one mutation provider after isolated and pairwise tests"
+    },
+    {
+      "effect_id": "weight_and_cargo",
+      "candidate_sources": [
+        "S148",
+        "S136",
+        "S140"
+      ],
+      "active_provider": null,
+      "decision": "observe; select at most one mutation provider after isolated and pairwise tests"
+    },
+    {
+      "effect_id": "wetness_and_sink",
+      "candidate_sources": [
+        "S146",
+        "S147",
+        "S135"
+      ],
+      "active_provider": null,
+      "decision": "observe; select at most one mutation provider after isolated and pairwise tests"
+    },
+    {
+      "effect_id": "tire_pressure_and_visuals",
+      "candidate_sources": [
+        "S149",
+        "S134"
+      ],
+      "active_provider": null,
+      "decision": "observe; select at most one mutation provider after isolated and pairwise tests"
+    },
+    {
+      "effect_id": "steering_and_brakes",
+      "candidate_sources": [
+        "S145",
+        "S150",
+        "S138"
+      ],
+      "active_provider": null,
+      "decision": "observe; select at most one mutation provider after isolated and pairwise tests"
+    },
+    {
+      "effect_id": "manual_input_bindings",
+      "candidate_sources": [
+        "S150",
+        "S151",
+        "S141"
+      ],
+      "active_provider": null,
+      "decision": "observe; select at most one mutation provider after isolated and pairwise tests"
+    },
+    {
+      "effect_id": "soil_compaction_shadow",
+      "candidate_sources": [
+        "S13",
+        "S161"
+      ],
+      "active_provider": null,
+      "decision": "observe; select at most one mutation provider after isolated and pairwise tests"
+    }
+  ],
+  "reference_experiment": "experiments/motion_oracle.py"
+}

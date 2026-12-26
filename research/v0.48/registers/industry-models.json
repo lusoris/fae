@@ -1,0 +1,207 @@
+{
+  "version": "0.15",
+  "status": "candidate families, provisional ownership; no dependency or architecture freeze",
+  "families": [
+    {
+      "id": "production_modes",
+      "candidate_owner": "planning",
+      "methods": "finite process/recipe mode models",
+      "sources": [
+        "S568"
+      ],
+      "gate": "Validate against measured game or authorized real data, reference methods and independent test; no runtime support claim."
+    },
+    {
+      "id": "finite_buffer_flowshop",
+      "candidate_owner": "planning",
+      "methods": "blocking flowshop, CP-SAT/MIP, DES",
+      "sources": [
+        "S591"
+      ],
+      "gate": "Validate against measured game or authorized real data, reference methods and independent test; no runtime support claim."
+    },
+    {
+      "id": "flexible_jobshop_transport",
+      "candidate_owner": "planning",
+      "methods": "disjunctive graph, tabu search, exact bounds",
+      "sources": [
+        "S590"
+      ],
+      "gate": "Validate against measured game or authorized real data, reference methods and independent test; no runtime support claim."
+    },
+    {
+      "id": "intermodal_terminal",
+      "candidate_owner": "coordination",
+      "methods": "crane interference, yard trucks, berth scheduling",
+      "sources": [
+        "S593"
+      ],
+      "gate": "Validate against measured game or authorized real data, reference methods and independent test; no runtime support claim."
+    },
+    {
+      "id": "warehouse_slotting",
+      "candidate_owner": "planning",
+      "methods": "assignment, routing, batching",
+      "sources": [
+        "S595"
+      ],
+      "gate": "Validate against measured game or authorized real data, reference methods and independent test; no runtime support claim."
+    },
+    {
+      "id": "staged_manipulation",
+      "candidate_owner": "motion",
+      "methods": "IK and task/motion planning",
+      "sources": [
+        "S583"
+      ],
+      "gate": "Validate against measured game or authorized real data, reference methods and independent test; no runtime support claim."
+    },
+    {
+      "id": "pallet_pose",
+      "candidate_owner": "intelligence",
+      "methods": "native pose vs real sensor estimation",
+      "sources": [
+        "S582"
+      ],
+      "gate": "Validate against measured game or authorized real data, reference methods and independent test; no runtime support claim."
+    },
+    {
+      "id": "packing_support",
+      "candidate_owner": "geometry",
+      "methods": "3D packing, support and load bearing",
+      "sources": [
+        "S585"
+      ],
+      "gate": "Validate against measured game or authorized real data, reference methods and independent test; no runtime support claim."
+    },
+    {
+      "id": "load_sequence",
+      "candidate_owner": "validation",
+      "methods": "axle reactions for every prefix",
+      "sources": [
+        "S584"
+      ],
+      "gate": "Validate against measured game or authorized real data, reference methods and independent test; no runtime support claim."
+    },
+    {
+      "id": "bulk_flow",
+      "candidate_owner": "operations",
+      "methods": "empirical flow vs continuum/DEM",
+      "sources": [
+        "S596"
+      ],
+      "gate": "Validate against measured game or authorized real data, reference methods and independent test; no runtime support claim."
+    },
+    {
+      "id": "suspended_load",
+      "candidate_owner": "motion",
+      "methods": "input shaping and LQR candidates",
+      "sources": [
+        "S597"
+      ],
+      "gate": "Validate against measured game or authorized real data, reference methods and independent test; no runtime support claim."
+    },
+    {
+      "id": "lot_trace",
+      "candidate_owner": "operations",
+      "methods": "EPCIS-style transformation export",
+      "sources": [
+        "S600"
+      ],
+      "gate": "Validate against measured game or authorized real data, reference methods and independent test; no runtime support claim."
+    },
+    {
+      "id": "twin_state_assimilation",
+      "candidate_owner": "intelligence",
+      "methods": "ensemble state update, holdout and uncertainty",
+      "sources": [
+        "S610"
+      ],
+      "gate": "Validate against measured game or authorized real data, reference methods and independent test; no runtime support claim."
+    },
+    {
+      "id": "twin_model_exchange",
+      "candidate_owner": "simulation",
+      "methods": "FMI and independent coupled model candidates",
+      "sources": [
+        "S611"
+      ],
+      "gate": "Validate against measured game or authorized real data, reference methods and independent test; no runtime support claim."
+    },
+    {
+      "id": "twin_branch",
+      "candidate_owner": "world",
+      "methods": "immutable observations, isolated scenario",
+      "sources": [
+        "S604"
+      ],
+      "gate": "Validate against measured game or authorized real data, reference methods and independent test; no runtime support claim."
+    }
+  ],
+  "effect_conflicts": [
+    {
+      "effect": "production_rate",
+      "possible_writers": [
+        "native",
+        "Revamp",
+        "FAE realism"
+      ],
+      "policy": "Discover installed source and authority; one actual writer per effect; reconcile external mutations; shadows read-only."
+    },
+    {
+      "effect": "stock_transfer",
+      "possible_writers": [
+        "native distribution",
+        "Revamp",
+        "Supply Manager",
+        "FAE"
+      ],
+      "policy": "Discover installed source and authority; one actual writer per effect; reconcile external mutations; shadows read-only."
+    },
+    {
+      "effect": "object_storage",
+      "possible_writers": [
+        "native",
+        "warehouse mods",
+        "FAE handling"
+      ],
+      "policy": "Discover installed source and authority; one actual writer per effect; reconcile external mutations; shadows read-only."
+    },
+    {
+      "effect": "pallet_mass_capacity",
+      "possible_writers": [
+        "native",
+        "pallet manager",
+        "FAE profile"
+      ],
+      "policy": "Discover installed source and authority; one actual writer per effect; reconcile external mutations; shadows read-only."
+    },
+    {
+      "effect": "conveyor_capacity",
+      "possible_writers": [
+        "native",
+        "custom belt mods",
+        "FAE reservation"
+      ],
+      "policy": "Discover installed source and authority; one actual writer per effect; reconcile external mutations; shadows read-only."
+    },
+    {
+      "effect": "recipe_conversion",
+      "possible_writers": [
+        "native",
+        "Revamp",
+        "FAE domain provider"
+      ],
+      "policy": "Discover installed source and authority; one actual writer per effect; reconcile external mutations; shadows read-only."
+    },
+    {
+      "effect": "actual_vs_forecast_state",
+      "possible_writers": [
+        "real ingestion",
+        "FS scenario",
+        "headless simulation"
+      ],
+      "policy": "Discover installed source and authority; one actual writer per effect; reconcile external mutations; shadows read-only."
+    }
+  ]
+}

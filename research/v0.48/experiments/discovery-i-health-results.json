@@ -1,0 +1,43 @@
+{
+  "classification": {
+    "comparisons": 324,
+    "different_label_overlap": 37,
+    "disjoint": 54,
+    "overlap": 74,
+    "reference_disagreements": 0,
+    "same_label_disjoint": 27,
+    "unknown_classification": 196
+  },
+  "release": {
+    "admitted": 54,
+    "comparisons": 480,
+    "expiry_only_false_admissions": 142,
+    "reference_disagreements": 0,
+    "refused": 48,
+    "unresolved": 378
+  },
+  "scope": "Fictional inspection, temporal record review, classification identity and release evidence; no biological transmission, treatment, regulatory or FS25 validation",
+  "surveillance": {
+    "enumerated_hidden_states": 11344,
+    "example": {
+      "all_inspected": true,
+      "fictional": true,
+      "perfect_test_shortcut": "0",
+      "population": 6,
+      "posterior_any": "42051/62531"
+    },
+    "fixtures": 120,
+    "negative_observations_with_residual_uncertainty": 120,
+    "perfect_test_underestimates": 120,
+    "reference_disagreements": 0
+  },
+  "temporal_review": {
+    "fixtures": 200,
+    "graph_worlds": 1600,
+    "independent_comparisons": 1600,
+    "reference_disagreements": 0,
+    "static_only_extra_entities": 171,
+    "static_only_extra_review_cases": 92,
+    "uncertain_review_cases": 92
+  }
+}

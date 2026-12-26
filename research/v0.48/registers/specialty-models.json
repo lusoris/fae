@@ -1,0 +1,232 @@
+{
+  "version": "0.16",
+  "status": "candidate families, provisional owners; no dependency selection or game support claim",
+  "families": [
+    {
+      "id": "cultivation_representation",
+      "candidate_owner": "world",
+      "methods": "density grid, permanent row, individual plant, cohort, recipe producer",
+      "sources": [
+        "S616",
+        "S617",
+        "S624"
+      ],
+      "gate": "Verify applicability, provenance, license and independent runtime/scientific benchmark."
+    },
+    {
+      "id": "permanent_row_layout",
+      "candidate_owner": "geometry",
+      "methods": "access-aware layout and crop investment alternatives",
+      "sources": [
+        "S623",
+        "S629"
+      ],
+      "gate": "Verify applicability, provenance, license and independent runtime/scientific benchmark."
+    },
+    {
+      "id": "precision_footprint",
+      "candidate_owner": "coverage",
+      "methods": "swept footprint, unique union and actual exposure receipts",
+      "sources": [
+        "S614",
+        "S615",
+        "S635"
+      ],
+      "gate": "Verify applicability, provenance, license and independent runtime/scientific benchmark."
+    },
+    {
+      "id": "scout_calibration",
+      "candidate_owner": "intelligence",
+      "methods": "calibrated probabilities and site-held-out tests",
+      "sources": [
+        "S636",
+        "S638",
+        "S639"
+      ],
+      "gate": "Verify applicability, provenance, license and independent runtime/scientific benchmark."
+    },
+    {
+      "id": "selective_intervention",
+      "candidate_owner": "planning",
+      "methods": "finite budget action/inspection and constrained spatial allocation",
+      "sources": [
+        "S632",
+        "S633",
+        "S634"
+      ],
+      "gate": "Verify applicability, provenance, license and independent runtime/scientific benchmark."
+    },
+    {
+      "id": "orchard_manipulation",
+      "candidate_owner": "motion",
+      "methods": "task/motion feasibility with plant geometry and custody",
+      "sources": [
+        "S629",
+        "S630",
+        "S631"
+      ],
+      "gate": "Verify applicability, provenance, license and independent runtime/scientific benchmark."
+    },
+    {
+      "id": "crop_disease",
+      "candidate_owner": "domain",
+      "methods": "host-specific process and observation models",
+      "sources": [
+        "S643",
+        "S644"
+      ],
+      "gate": "Verify applicability, provenance, license and independent runtime/scientific benchmark."
+    },
+    {
+      "id": "greenhouse_climate",
+      "candidate_owner": "domain",
+      "methods": "GreenLight state and heat/light/water/CO2 models",
+      "sources": [
+        "S640",
+        "S641",
+        "S642"
+      ],
+      "gate": "Verify applicability, provenance, license and independent runtime/scientific benchmark."
+    },
+    {
+      "id": "greenhouse_dispatch",
+      "candidate_owner": "planning",
+      "methods": "rule/MPC comparison under utility limits",
+      "sources": [
+        "S642"
+      ],
+      "gate": "Verify applicability, provenance, license and independent runtime/scientific benchmark."
+    },
+    {
+      "id": "crop_input_response",
+      "candidate_owner": "domain",
+      "methods": "variable-rate response models with local validation",
+      "sources": [
+        "S649",
+        "S650"
+      ],
+      "gate": "Verify applicability, provenance, license and independent runtime/scientific benchmark."
+    },
+    {
+      "id": "pollination",
+      "candidate_owner": "domain",
+      "methods": "guild-specific nesting and floral resource spatial index",
+      "sources": [
+        "S618",
+        "S646"
+      ],
+      "gate": "Verify applicability, provenance, license and independent runtime/scientific benchmark."
+    },
+    {
+      "id": "erosion",
+      "candidate_owner": "domain",
+      "methods": "RUSLE2 with appropriate inputs and boundaries",
+      "sources": [
+        "S647"
+      ],
+      "gate": "Verify applicability, provenance, license and independent runtime/scientific benchmark."
+    },
+    {
+      "id": "habitat_and_diversification",
+      "candidate_owner": "domain",
+      "methods": "habitat connectivity and context-dependent ecological indicators",
+      "sources": [
+        "S645"
+      ],
+      "gate": "Verify applicability, provenance, license and independent runtime/scientific benchmark."
+    },
+    {
+      "id": "emission_accounting",
+      "candidate_owner": "domain",
+      "methods": "boundary-explicit AFOLU accounting, uncertainty and stock change",
+      "sources": [
+        "S648"
+      ],
+      "gate": "Verify applicability, provenance, license and independent runtime/scientific benchmark."
+    },
+    {
+      "id": "ambient_npc",
+      "candidate_owner": "world",
+      "methods": "independent actor tracking, abstract inventory flagged",
+      "sources": [
+        "S628"
+      ],
+      "gate": "Verify applicability, provenance, license and independent runtime/scientific benchmark."
+    }
+  ],
+  "effect_conflicts": [
+    {
+      "effect": "precision_section",
+      "possible_writers": [
+        "native",
+        "Precision Farming",
+        "FAE"
+      ],
+      "policy": "Discover one authoritative writer per effect/scope; read-only shadow otherwise; detect and reconcile external mutations."
+    },
+    {
+      "effect": "weed_state",
+      "possible_writers": [
+        "native",
+        "Deep Tillage",
+        "Precision Farming",
+        "FAE"
+      ],
+      "policy": "Discover one authoritative writer per effect/scope; read-only shadow otherwise; detect and reconcile external mutations."
+    },
+    {
+      "effect": "disease_yield",
+      "possible_writers": [
+        "DLC",
+        "rotation mods",
+        "FAE"
+      ],
+      "policy": "Discover one authoritative writer per effect/scope; read-only shadow otherwise; detect and reconcile external mutations."
+    },
+    {
+      "effect": "nutrient_balance",
+      "possible_writers": [
+        "native",
+        "Precision Farming",
+        "crop rotation",
+        "FAE"
+      ],
+      "policy": "Discover one authoritative writer per effect/scope; read-only shadow otherwise; detect and reconcile external mutations."
+    },
+    {
+      "effect": "crop_water",
+      "possible_writers": [
+        "native",
+        "irrigation mod",
+        "FAE"
+      ],
+      "policy": "Discover one authoritative writer per effect/scope; read-only shadow otherwise; detect and reconcile external mutations."
+    },
+    {
+      "effect": "greenhouse_production",
+      "possible_writers": [
+        "native recipe",
+        "Revamp",
+        "FAE climate"
+      ],
+      "policy": "Discover one authoritative writer per effect/scope; read-only shadow otherwise; detect and reconcile external mutations."
+    },
+    {
+      "effect": "pollination",
+      "possible_writers": [
+        "native beehive",
+        "ecology provider"
+      ],
+      "policy": "Discover one authoritative writer per effect/scope; read-only shadow otherwise; detect and reconcile external mutations."
+    },
+    {
+      "effect": "habitat_and_emissions",
+      "possible_writers": [
+        "native score",
+        "shadow model",
+        "optional realism"
+      ],
+      "policy": "Discover one authoritative writer per effect/scope; read-only shadow otherwise; detect and reconcile external mutations."
+    }
+  ]
+}

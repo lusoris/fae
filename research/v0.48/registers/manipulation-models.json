@@ -1,0 +1,210 @@
+{
+  "version": "0.22",
+  "scope": "Additive candidate families, no implementation or mandatory dependency",
+  "families": [
+    {
+      "id": "MAN-M01",
+      "family": "machine_graph_and_topology",
+      "owner": "M02/M03",
+      "sources": [
+        "S139",
+        "S140",
+        "S142"
+      ],
+      "gate": "Configuration and dependent joint discovery",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MAN-M02",
+      "family": "coupler_pair_and_alignment",
+      "owner": "M03/M04/M06",
+      "sources": [
+        "S368",
+        "S811",
+        "S812"
+      ],
+      "gate": "Observed lock after actual approach",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MAN-M03",
+      "family": "service_port_requirements",
+      "owner": "M01/M06/M14",
+      "sources": [
+        "S485",
+        "S816",
+        "S824",
+        "S825",
+        "S826",
+        "S827"
+      ],
+      "gate": "Mechanical vs PTO/air/data/hydraulic, actual state",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MAN-M04",
+      "family": "joint_branch_ik",
+      "owner": "M03/M04",
+      "sources": [
+        "S165",
+        "S818",
+        "S819"
+      ],
+      "gate": "Independent branch oracle, singularities and continuity",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MAN-M05",
+      "family": "swept_contact_geometry",
+      "owner": "M03/M04/M09",
+      "sources": [
+        "S820",
+        "S821"
+      ],
+      "gate": "Full link and payload geometry vs independent reference",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MAN-M06",
+      "family": "shared_hydraulic_power",
+      "owner": "M07/M11/M15",
+      "sources": [
+        "S813",
+        "S824"
+      ],
+      "gate": "Flow/power limits and observed proxy vs actual pressure",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MAN-M07",
+      "family": "contact_aware_excavation",
+      "owner": "M04/M06/M15",
+      "sources": [
+        "S822",
+        "S823",
+        "S387",
+        "S426"
+      ],
+      "gate": "Soil/contact model, force and outcome evidence",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MAN-M08",
+      "family": "grasp_and_custody",
+      "owner": "M03/M06/M14",
+      "sources": [
+        "S815",
+        "S583",
+        "S832",
+        "S833"
+      ],
+      "gate": "Mount, physical contact and observed transfer distinct",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MAN-M09",
+      "family": "hooklift_and_support",
+      "owner": "M06/M07/M14",
+      "sources": [
+        "S817",
+        "S811"
+      ],
+      "gate": "Observed supported load and lock state",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MAN-M10",
+      "family": "manual_coupled_control",
+      "owner": "M10/M14",
+      "sources": [
+        "S811",
+        "S812",
+        "S813",
+        "S814"
+      ],
+      "gate": "Native before-effect authority, manual-only support",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MAN-M11",
+      "family": "footprint_and_effect_accounting",
+      "owner": "M02/M05/M06",
+      "sources": [
+        "S105",
+        "S106"
+      ],
+      "gate": "Unique area, pass count, accepted vs unknown",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MAN-M12",
+      "family": "work_quality_and_measurement",
+      "owner": "M05/M06/M11/M12",
+      "sources": [
+        "S828",
+        "S829",
+        "S830",
+        "S831"
+      ],
+      "gate": "Independent measured quality, native aggregate and shadow distinct",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MAN-M13",
+      "family": "soft_underactuated_manipulation",
+      "owner": "M03/M04/M11/M15",
+      "sources": [
+        "S832",
+        "S833",
+        "S834"
+      ],
+      "gate": "Same-condition conventional null, damage and throughput",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MAN-M14",
+      "family": "shared_library_boundary",
+      "owner": "M03/M18",
+      "sources": [
+        "S165",
+        "S820"
+      ],
+      "gate": "G38 Tornus capability/owner gate, no new generic duplicate",
+      "status": "candidate_not_runtime_validated"
+    }
+  ],
+  "effect_conflicts": [
+    {
+      "effect": "joint_motion",
+      "rule": "Native vs FAE vs hydraulic mods; one validated owner per coupling group."
+    },
+    {
+      "effect": "attach",
+      "rule": "Exactly one supported attachment provider; no fake avatar."
+    },
+    {
+      "effect": "service",
+      "rule": "Separate observed PTO/hose/electrical/air state; provider-specific prerequisites."
+    },
+    {
+      "effect": "load_and_mount",
+      "rule": "Native custody and material state authoritative, no fake grip."
+    },
+    {
+      "effect": "work_area",
+      "rule": "Native and realism extension own effects; geometry union is not mutation."
+    },
+    {
+      "effect": "quality",
+      "rule": "Measured native vs inferred reference separate, no double penalties."
+    },
+    {
+      "effect": "resource",
+      "rule": "Reserve shared pump/power/spatial budget once; no fictional measurements."
+    },
+    {
+      "effect": "recovery",
+      "rule": "Keep load and support reservations across lost control; reconcile actual state."
+    }
+  ]
+}

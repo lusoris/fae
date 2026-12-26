@@ -1,0 +1,3653 @@
+{
+  "version": "0.36",
+  "scope": "Normalize references to all current model families; generic domain routes are proposed cross-owner interfaces, not new module owners. The model registers remain authoritative for methods, source evidence and gates.",
+  "rows": [
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M01",
+      "legacy_owner": "M06/M14",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M02",
+      "legacy_owner": "M11/M12",
+      "review_owners": [
+        "M11",
+        "M12"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M03",
+      "legacy_owner": "M11/M12/M15",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M04",
+      "legacy_owner": "M06/M08/M12",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M12"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M05",
+      "legacy_owner": "M12",
+      "review_owners": [
+        "M12"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M06",
+      "legacy_owner": "M12/M15",
+      "review_owners": [
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M07",
+      "legacy_owner": "M03/M04/M11",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M08",
+      "legacy_owner": "M02/M03",
+      "review_owners": [
+        "M02",
+        "M03"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M09",
+      "legacy_owner": "M04/M07",
+      "review_owners": [
+        "M04",
+        "M07"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M10",
+      "legacy_owner": "M06/M07/M14",
+      "review_owners": [
+        "M06",
+        "M07",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M11",
+      "legacy_owner": "M03/M06/M09",
+      "review_owners": [
+        "M03",
+        "M06",
+        "M09"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M12",
+      "legacy_owner": "M07/M08",
+      "review_owners": [
+        "M07",
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M13",
+      "legacy_owner": "M06/M12",
+      "review_owners": [
+        "M06",
+        "M12"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M14",
+      "legacy_owner": "M04/M11/M15",
+      "review_owners": [
+        "M04",
+        "M11",
+        "M15"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M15",
+      "legacy_owner": "M01/M09/M16",
+      "review_owners": [
+        "M01",
+        "M09",
+        "M16"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M01",
+      "legacy_owner": "M01/M02/M14",
+      "review_owners": [
+        "M01",
+        "M02",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M02",
+      "legacy_owner": "M02/M14",
+      "review_owners": [
+        "M02",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M03",
+      "legacy_owner": "M02/M14",
+      "review_owners": [
+        "M02",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M04",
+      "legacy_owner": "M01/M02/M14",
+      "review_owners": [
+        "M01",
+        "M02",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M05",
+      "legacy_owner": "M01/M02/M14",
+      "review_owners": [
+        "M01",
+        "M02",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M06",
+      "legacy_owner": "M02/M14",
+      "review_owners": [
+        "M02",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M07",
+      "legacy_owner": "M02/M09/M14",
+      "review_owners": [
+        "M02",
+        "M09",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M08",
+      "legacy_owner": "M02/M14",
+      "review_owners": [
+        "M02",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M09",
+      "legacy_owner": "M01/M09",
+      "review_owners": [
+        "M01",
+        "M09"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M10",
+      "legacy_owner": "M02/M09/M14",
+      "review_owners": [
+        "M02",
+        "M09",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M11",
+      "legacy_owner": "M02/M10/M17",
+      "review_owners": [
+        "M02",
+        "M10",
+        "M17"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M12",
+      "legacy_owner": "M01/M02",
+      "review_owners": [
+        "M01",
+        "M02"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "cashflow",
+      "legacy_owner": "M08",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "enterprise_budget",
+      "legacy_owner": "M08",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "capital_recovery",
+      "legacy_owner": "M08",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "market",
+      "legacy_owner": "M08",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "risk",
+      "legacy_owner": "M08",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "credit",
+      "legacy_owner": "M08",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "contract",
+      "legacy_owner": "M06",
+      "review_owners": [
+        "M06"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "mission",
+      "legacy_owner": "M14",
+      "review_owners": [
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "invoice",
+      "legacy_owner": "M06/M14",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "custody",
+      "legacy_owner": "M06",
+      "review_owners": [
+        "M06"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "tax_policy",
+      "legacy_owner": "M14",
+      "review_owners": [
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "labor_custom",
+      "legacy_owner": "M08",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "commercial_recovery",
+      "legacy_owner": "M10",
+      "review_owners": [
+        "M10"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "market_data",
+      "legacy_owner": "M11",
+      "review_owners": [
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M01",
+      "legacy_owner": "M01/M02/M14",
+      "review_owners": [
+        "M01",
+        "M02",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M02",
+      "legacy_owner": "M09/M14",
+      "review_owners": [
+        "M09",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M03",
+      "legacy_owner": "M03/M14/M17",
+      "review_owners": [
+        "M03",
+        "M14",
+        "M17"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M04",
+      "legacy_owner": "M01/M14/M18",
+      "review_owners": [
+        "M01",
+        "M14",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M05",
+      "legacy_owner": "M14/M18",
+      "review_owners": [
+        "M14",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M06",
+      "legacy_owner": "M18",
+      "review_owners": [
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M07",
+      "legacy_owner": "M18",
+      "review_owners": [
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M08",
+      "legacy_owner": "M14/M18",
+      "review_owners": [
+        "M14",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M09",
+      "legacy_owner": "M10/M14/M18",
+      "review_owners": [
+        "M10",
+        "M14",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M10",
+      "legacy_owner": "M17",
+      "review_owners": [
+        "M17"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M11",
+      "legacy_owner": "M17/M18",
+      "review_owners": [
+        "M17",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M12",
+      "legacy_owner": "M18",
+      "review_owners": [
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M01",
+      "legacy_owner": "M14/M18",
+      "review_owners": [
+        "M14",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M02",
+      "legacy_owner": "M14/M17",
+      "review_owners": [
+        "M14",
+        "M17"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M03",
+      "legacy_owner": "M14",
+      "review_owners": [
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M04",
+      "legacy_owner": "M10/M14",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M05",
+      "legacy_owner": "M10/M14",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M06",
+      "legacy_owner": "M10/M14",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M07",
+      "legacy_owner": "M06/M07/M08",
+      "review_owners": [
+        "M06",
+        "M07",
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M08",
+      "legacy_owner": "M14/M08",
+      "review_owners": [
+        "M08",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M09",
+      "legacy_owner": "M18",
+      "review_owners": [
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M10",
+      "legacy_owner": "M06/M10/M14",
+      "review_owners": [
+        "M06",
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M11",
+      "legacy_owner": "M02/M10/M17",
+      "review_owners": [
+        "M02",
+        "M10",
+        "M17"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M12",
+      "legacy_owner": "M17",
+      "review_owners": [
+        "M17"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M13",
+      "legacy_owner": "M18",
+      "review_owners": [
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "survey",
+      "legacy_owner": "geometry/world",
+      "review_owners": [
+        "M02",
+        "M03"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "quantities",
+      "legacy_owner": "geometry",
+      "review_owners": [
+        "M03"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "grade_choice",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "material_state",
+      "legacy_owner": "operations/world",
+      "review_owners": [
+        "M02",
+        "M06"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "soil_tool",
+      "legacy_owner": "motion",
+      "review_owners": [
+        "M04"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "digging_sequence",
+      "legacy_owner": "motion/operations",
+      "review_owners": [
+        "M04",
+        "M06"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "blade_and_compaction",
+      "legacy_owner": "coverage/motion",
+      "review_owners": [
+        "M04",
+        "M05"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "allocation",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "dispatch",
+      "legacy_owner": "coordination/planning",
+      "review_owners": [
+        "M07",
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "terrain_effect",
+      "legacy_owner": "world/backend",
+      "review_owners": [
+        "M02",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "construction_project",
+      "legacy_owner": "operations/planning",
+      "review_owners": [
+        "M06",
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "operating_policy",
+      "legacy_owner": "validation/backend",
+      "review_owners": [
+        "M09",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M01",
+      "legacy_owner": "M01/M06/M14",
+      "review_owners": [
+        "M01",
+        "M06",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M02",
+      "legacy_owner": "M02/M14/M18",
+      "review_owners": [
+        "M02",
+        "M14",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M03",
+      "legacy_owner": "M06/M10/M14",
+      "review_owners": [
+        "M06",
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M04",
+      "legacy_owner": "M14/M17",
+      "review_owners": [
+        "M14",
+        "M17"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M05",
+      "legacy_owner": "M06/M14",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M06",
+      "legacy_owner": "M12/M14",
+      "review_owners": [
+        "M12",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M07",
+      "legacy_owner": "M06/M14",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M08",
+      "legacy_owner": "M06/M14",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M09",
+      "legacy_owner": "M09/M14/M18",
+      "review_owners": [
+        "M09",
+        "M14",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M10",
+      "legacy_owner": "M09/M10",
+      "review_owners": [
+        "M09",
+        "M10"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M11",
+      "legacy_owner": "M10/M14",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M12",
+      "legacy_owner": "M02/M18",
+      "review_owners": [
+        "M02",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "facility_layout",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "joint_aisles",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "footprints",
+      "legacy_owner": "geometry",
+      "review_owners": [
+        "M03"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "process_buffer",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "yard_traffic",
+      "legacy_owner": "coordination",
+      "review_owners": [
+        "M07"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "asset_lifecycle",
+      "legacy_owner": "world",
+      "review_owners": [
+        "M02"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "construction_preview",
+      "legacy_owner": "operations",
+      "review_owners": [
+        "M06"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "map_authoring",
+      "legacy_owner": "backend",
+      "review_owners": [
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "bim_exchange",
+      "legacy_owner": "backend",
+      "review_owners": [
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "facility_services",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M12",
+        "M14"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM01",
+      "legacy_owner": null,
+      "review_owners": [
+        "M02",
+        "M11",
+        "M14"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM02",
+      "legacy_owner": null,
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM03",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M06",
+        "M08"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM04",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M04",
+        "M06",
+        "M14"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM05",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M04",
+        "M07",
+        "M08",
+        "M12"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM06",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M04",
+        "M06",
+        "M07",
+        "M09",
+        "M14"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM07",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M04",
+        "M06",
+        "M09",
+        "M14"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM08",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M07",
+        "M08"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM09",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M06",
+        "M09",
+        "M14"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM10",
+      "legacy_owner": null,
+      "review_owners": [
+        "M06",
+        "M12",
+        "M14"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM11",
+      "legacy_owner": null,
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM12",
+      "legacy_owner": null,
+      "review_owners": [
+        "M06",
+        "M08",
+        "M11"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM13",
+      "legacy_owner": null,
+      "review_owners": [
+        "M01",
+        "M06",
+        "M16"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "production_modes",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "finite_buffer_flowshop",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "flexible_jobshop_transport",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "intermodal_terminal",
+      "legacy_owner": "coordination",
+      "review_owners": [
+        "M07"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "warehouse_slotting",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "staged_manipulation",
+      "legacy_owner": "motion",
+      "review_owners": [
+        "M04"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "pallet_pose",
+      "legacy_owner": "intelligence",
+      "review_owners": [
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "packing_support",
+      "legacy_owner": "geometry",
+      "review_owners": [
+        "M03"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "load_sequence",
+      "legacy_owner": "validation",
+      "review_owners": [
+        "M09"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "bulk_flow",
+      "legacy_owner": "operations",
+      "review_owners": [
+        "M06"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "suspended_load",
+      "legacy_owner": "motion",
+      "review_owners": [
+        "M04"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "lot_trace",
+      "legacy_owner": "operations",
+      "review_owners": [
+        "M06"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "twin_state_assimilation",
+      "legacy_owner": "intelligence",
+      "review_owners": [
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "twin_model_exchange",
+      "legacy_owner": "simulation",
+      "review_owners": [
+        "M15"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "twin_branch",
+      "legacy_owner": "world",
+      "review_owners": [
+        "M02"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I01",
+      "legacy_owner": "M11/M08",
+      "review_owners": [
+        "M08",
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I02",
+      "legacy_owner": "M11/M06",
+      "review_owners": [
+        "M06",
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I03",
+      "legacy_owner": "M11",
+      "review_owners": [
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I04",
+      "legacy_owner": "M11/M08",
+      "review_owners": [
+        "M08",
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I05",
+      "legacy_owner": "M11",
+      "review_owners": [
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I06",
+      "legacy_owner": "M11/M06/M04",
+      "review_owners": [
+        "M04",
+        "M06",
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I07",
+      "legacy_owner": "M11/M18",
+      "review_owners": [
+        "M11",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I08",
+      "legacy_owner": "M11/M10",
+      "review_owners": [
+        "M10",
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I09",
+      "legacy_owner": "M13",
+      "review_owners": [
+        "M13"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I10",
+      "legacy_owner": "M11/M15/M16",
+      "review_owners": [
+        "M11",
+        "M15",
+        "M16"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "asset_identity",
+      "legacy_owner": "world",
+      "review_owners": [
+        "M02"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "health_capabilities",
+      "legacy_owner": "operations",
+      "review_owners": [
+        "M06"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "duty_wear",
+      "legacy_owner": "estimation",
+      "review_owners": [
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "survival_prognosis",
+      "legacy_owner": "estimation",
+      "review_owners": [
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "condition_diagnostics",
+      "legacy_owner": "estimation",
+      "review_owners": [
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "maintenance_scheduling",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "service_queue",
+      "legacy_owner": "coordination",
+      "review_owners": [
+        "M07"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "spare_parts",
+      "legacy_owner": "operations",
+      "review_owners": [
+        "M06"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "physical_recovery",
+      "legacy_owner": "operations",
+      "review_owners": [
+        "M06"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "replacement_economics",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "provider_adapter",
+      "legacy_owner": "fs25",
+      "review_owners": [
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "fault_scenarios",
+      "legacy_owner": "sim",
+      "review_owners": [
+        "M15"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "maintenance_access_pv",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M01",
+      "legacy_owner": "M02/M03",
+      "review_owners": [
+        "M02",
+        "M03"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M02",
+      "legacy_owner": "M03/M04/M06",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M06"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M03",
+      "legacy_owner": "M01/M06/M14",
+      "review_owners": [
+        "M01",
+        "M06",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M04",
+      "legacy_owner": "M03/M04",
+      "review_owners": [
+        "M03",
+        "M04"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M05",
+      "legacy_owner": "M03/M04/M09",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M09"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M06",
+      "legacy_owner": "M07/M11/M15",
+      "review_owners": [
+        "M07",
+        "M11",
+        "M15"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M07",
+      "legacy_owner": "M04/M06/M15",
+      "review_owners": [
+        "M04",
+        "M06",
+        "M15"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M08",
+      "legacy_owner": "M03/M06/M14",
+      "review_owners": [
+        "M03",
+        "M06",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M09",
+      "legacy_owner": "M06/M07/M14",
+      "review_owners": [
+        "M06",
+        "M07",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M10",
+      "legacy_owner": "M10/M14",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M11",
+      "legacy_owner": "M02/M05/M06",
+      "review_owners": [
+        "M02",
+        "M05",
+        "M06"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M12",
+      "legacy_owner": "M05/M06/M11/M12",
+      "review_owners": [
+        "M05",
+        "M06",
+        "M11",
+        "M12"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M13",
+      "legacy_owner": "M03/M04/M11/M15",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M15"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M14",
+      "legacy_owner": "M03/M18",
+      "review_owners": [
+        "M03",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-01",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-02",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-03",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-04",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-05",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-06",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-07",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-08",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-09",
+      "legacy_owner": null,
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M01",
+      "legacy_owner": "M03/M04/M05/M08",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M05",
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M02",
+      "legacy_owner": "M02/M11/M12/M14",
+      "review_owners": [
+        "M02",
+        "M11",
+        "M12",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M03",
+      "legacy_owner": "M06/M08/M12/M14",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M12",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M04",
+      "legacy_owner": "M06/M08",
+      "review_owners": [
+        "M06",
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M05",
+      "legacy_owner": "M11/M12/M14",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M06",
+      "legacy_owner": "M03/M04/M05/M06",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M05",
+        "M06"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M07",
+      "legacy_owner": "M01/M06/M09/M14",
+      "review_owners": [
+        "M01",
+        "M06",
+        "M09",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M08",
+      "legacy_owner": "M05/M11/M12",
+      "review_owners": [
+        "M05",
+        "M11",
+        "M12"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M09",
+      "legacy_owner": "M03/M06/M12",
+      "review_owners": [
+        "M03",
+        "M06",
+        "M12"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M10",
+      "legacy_owner": "M06/M12/M14",
+      "review_owners": [
+        "M06",
+        "M12",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M11",
+      "legacy_owner": "M06/M08/M10/M14",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M12",
+      "legacy_owner": "M06/M07/M08/M09/M14",
+      "review_owners": [
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M13",
+      "legacy_owner": "M06/M07/M09/M10",
+      "review_owners": [
+        "M06",
+        "M07",
+        "M09",
+        "M10"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M14",
+      "legacy_owner": "M06/M09/M14/M17",
+      "review_owners": [
+        "M06",
+        "M09",
+        "M14",
+        "M17"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M15",
+      "legacy_owner": "M11/M15/M18",
+      "review_owners": [
+        "M11",
+        "M15",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N01",
+      "legacy_owner": "M02/M14",
+      "review_owners": [
+        "M02",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N02",
+      "legacy_owner": "M02/M03",
+      "review_owners": [
+        "M02",
+        "M03"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N03",
+      "legacy_owner": "M04",
+      "review_owners": [
+        "M04"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N04",
+      "legacy_owner": "M04",
+      "review_owners": [
+        "M04"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N05",
+      "legacy_owner": "M04",
+      "review_owners": [
+        "M04"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N06",
+      "legacy_owner": "M05",
+      "review_owners": [
+        "M05"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N07",
+      "legacy_owner": "M07",
+      "review_owners": [
+        "M07"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N08",
+      "legacy_owner": "M04/M06/M07",
+      "review_owners": [
+        "M04",
+        "M06",
+        "M07"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N09",
+      "legacy_owner": "M02/M10/M14",
+      "review_owners": [
+        "M02",
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N10",
+      "legacy_owner": "M01/M03/M16",
+      "review_owners": [
+        "M01",
+        "M03",
+        "M16"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M01",
+      "legacy_owner": "M06/M08/M10",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M10"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M02",
+      "legacy_owner": "M06/M14",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M03",
+      "legacy_owner": "M09/M10/M14",
+      "review_owners": [
+        "M09",
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M04",
+      "legacy_owner": "M06/M14",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M05",
+      "legacy_owner": "M06/M14",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M06",
+      "legacy_owner": "M10/M17",
+      "review_owners": [
+        "M10",
+        "M17"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M07",
+      "legacy_owner": "M10/M17",
+      "review_owners": [
+        "M10",
+        "M17"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M08",
+      "legacy_owner": "M02/M06/M14",
+      "review_owners": [
+        "M02",
+        "M06",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M09",
+      "legacy_owner": "M06/M08/M14",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M10",
+      "legacy_owner": "M01/M09/M14",
+      "review_owners": [
+        "M01",
+        "M09",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M11",
+      "legacy_owner": "M08/M10/M14",
+      "review_owners": [
+        "M08",
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M12",
+      "legacy_owner": "M17/M18",
+      "review_owners": [
+        "M17",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "manual_control",
+      "legacy_owner": [
+        "M10",
+        "M14"
+      ],
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "manual_guidance",
+      "legacy_owner": [
+        "M04",
+        "M05",
+        "M14"
+      ],
+      "review_owners": [
+        "M04",
+        "M05",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "job_and_farm",
+      "legacy_owner": [
+        "M06",
+        "M08",
+        "M14"
+      ],
+      "review_owners": [
+        "M06",
+        "M08",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "scoped_projection",
+      "legacy_owner": [
+        "M01",
+        "M02",
+        "M10",
+        "M17"
+      ],
+      "review_owners": [
+        "M01",
+        "M02",
+        "M10",
+        "M17"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "observer_render",
+      "legacy_owner": [
+        "M14",
+        "M17"
+      ],
+      "review_owners": [
+        "M14",
+        "M17"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "director",
+      "legacy_owner": [
+        "M17"
+      ],
+      "review_owners": [
+        "M17"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "media",
+      "legacy_owner": [
+        "M17"
+      ],
+      "review_owners": [
+        "M17"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "replay",
+      "legacy_owner": [
+        "M10",
+        "M17",
+        "M18"
+      ],
+      "review_owners": [
+        "M10",
+        "M17",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "human_factors",
+      "legacy_owner": [
+        "M14",
+        "M17",
+        "M18"
+      ],
+      "review_owners": [
+        "M14",
+        "M17",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M01",
+      "legacy_owner": "M14",
+      "review_owners": [
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M02",
+      "legacy_owner": "M10/M14",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M03",
+      "legacy_owner": "M02/M10",
+      "review_owners": [
+        "M02",
+        "M10"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M04",
+      "legacy_owner": "M02/M10/M14",
+      "review_owners": [
+        "M02",
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M05",
+      "legacy_owner": "M06/M10/M14",
+      "review_owners": [
+        "M06",
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M06",
+      "legacy_owner": "M10/M14",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M07",
+      "legacy_owner": "M09/M10/M14",
+      "review_owners": [
+        "M09",
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M08",
+      "legacy_owner": "M18/M14",
+      "review_owners": [
+        "M14",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M09",
+      "legacy_owner": "M14/M10",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M10",
+      "legacy_owner": "M10/M17/M18",
+      "review_owners": [
+        "M10",
+        "M17",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M11",
+      "legacy_owner": "M14/M18",
+      "review_owners": [
+        "M14",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M01",
+      "legacy_owner": "M01/M14",
+      "review_owners": [
+        "M01",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M02",
+      "legacy_owner": "M09/M10/M14",
+      "review_owners": [
+        "M09",
+        "M10",
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M03",
+      "legacy_owner": "M15",
+      "review_owners": [
+        "M15"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M04",
+      "legacy_owner": "M15/M12",
+      "review_owners": [
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M05",
+      "legacy_owner": "M01/M15/M18",
+      "review_owners": [
+        "M01",
+        "M15",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M06",
+      "legacy_owner": "M12/M15",
+      "review_owners": [
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M07",
+      "legacy_owner": "M03/M15",
+      "review_owners": [
+        "M03",
+        "M15"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M08",
+      "legacy_owner": "M10/M15",
+      "review_owners": [
+        "M10",
+        "M15"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M09",
+      "legacy_owner": "M15/M18",
+      "review_owners": [
+        "M15",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M10",
+      "legacy_owner": "M18",
+      "review_owners": [
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M11",
+      "legacy_owner": "M15/M18",
+      "review_owners": [
+        "M15",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M12",
+      "legacy_owner": "M18",
+      "review_owners": [
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "cultivation_representation",
+      "legacy_owner": "world",
+      "review_owners": [
+        "M02"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "permanent_row_layout",
+      "legacy_owner": "geometry",
+      "review_owners": [
+        "M03"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "precision_footprint",
+      "legacy_owner": "coverage",
+      "review_owners": [
+        "M05"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "scout_calibration",
+      "legacy_owner": "intelligence",
+      "review_owners": [
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "selective_intervention",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "orchard_manipulation",
+      "legacy_owner": "motion",
+      "review_owners": [
+        "M04"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "crop_disease",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "greenhouse_climate",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "greenhouse_dispatch",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "crop_input_response",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "pollination",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "erosion",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "habitat_and_diversification",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "emission_accounting",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "ambient_npc",
+      "legacy_owner": "world",
+      "review_owners": [
+        "M02"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M01",
+      "legacy_owner": "M01/M02",
+      "review_owners": [
+        "M01",
+        "M02"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M02",
+      "legacy_owner": "M09/M10",
+      "review_owners": [
+        "M09",
+        "M10"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M03",
+      "legacy_owner": "M14",
+      "review_owners": [
+        "M14"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M04",
+      "legacy_owner": "M10/M16",
+      "review_owners": [
+        "M10",
+        "M16"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M05",
+      "legacy_owner": "M01",
+      "review_owners": [
+        "M01"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M06",
+      "legacy_owner": "M13/M09",
+      "review_owners": [
+        "M09",
+        "M13"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M07",
+      "legacy_owner": "M16",
+      "review_owners": [
+        "M16"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M08",
+      "legacy_owner": "M16",
+      "review_owners": [
+        "M16"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M09",
+      "legacy_owner": "M16",
+      "review_owners": [
+        "M16"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M10",
+      "legacy_owner": "M10",
+      "review_owners": [
+        "M10"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M11",
+      "legacy_owner": "M18",
+      "review_owners": [
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M01",
+      "legacy_owner": "M01/M02",
+      "review_owners": [
+        "M01",
+        "M02"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M02",
+      "legacy_owner": "M03",
+      "review_owners": [
+        "M03"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M03",
+      "legacy_owner": "M03/M14/M16",
+      "review_owners": [
+        "M03",
+        "M14",
+        "M16"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M04",
+      "legacy_owner": "M01/M02/M11",
+      "review_owners": [
+        "M01",
+        "M02",
+        "M11"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M05",
+      "legacy_owner": "M11/M12",
+      "review_owners": [
+        "M11",
+        "M12"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M06",
+      "legacy_owner": "M11/M18",
+      "review_owners": [
+        "M11",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M07",
+      "legacy_owner": "M09/M11/M18",
+      "review_owners": [
+        "M09",
+        "M11",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M08",
+      "legacy_owner": "M08/M15",
+      "review_owners": [
+        "M08",
+        "M15"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M09",
+      "legacy_owner": "M08/M15/M18",
+      "review_owners": [
+        "M08",
+        "M15",
+        "M18"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M10",
+      "legacy_owner": "M06/M08/M15",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M15"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M11",
+      "legacy_owner": "M08/M09/M10",
+      "review_owners": [
+        "M08",
+        "M09",
+        "M10"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M12",
+      "legacy_owner": "M09/M16",
+      "review_owners": [
+        "M09",
+        "M16"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "root_zone_balance",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "irrigation_allocation",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "pressurized_water",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M06",
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "drainage_groundwater",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "hose_topology",
+      "legacy_owner": "world",
+      "review_owners": [
+        "M02"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "slurry_rheology",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M06",
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "manure_separation",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M06",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "energy_dispatch",
+      "legacy_owner": "planning",
+      "review_owners": [
+        "M08"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "renewable_forecast",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "electric_machine_service",
+      "legacy_owner": "operations",
+      "review_owners": [
+        "M06"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "biogas_process",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M06",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "thermal_network",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M06",
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "rain_snow_collection",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M06",
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "water_quality_and_reuse",
+      "legacy_owner": "domain",
+      "review_owners": [
+        "M06",
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "mapping_basis": "explicit_proposed_route_from_contract",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "utility_accounting",
+      "legacy_owner": "operations",
+      "review_owners": [
+        "M06"
+      ],
+      "mapping_basis": "existing_owner_normalized",
+      "status": "provisional_no_dependency_admission",
+      "retain_original_methods_and_gates": true
+    }
+  ]
+}

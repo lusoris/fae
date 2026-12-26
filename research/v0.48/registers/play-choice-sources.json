@@ -1,0 +1,111 @@
+{
+  "version": "0.29",
+  "scope": "Targeted public listing, native documentation and published abstract screen; no installed content, source trees or runtime validation. No collectible coordinates recorded.",
+  "sources": [
+    {
+      "id": "S923",
+      "title": "Hand Tools pack",
+      "url": "https://www.farming-simulator.com/mod.php?country=en&lang=en&mod_id=369801&title=fs2025",
+      "evidence": "ModHub describes manual fork/shovel material transfer, animal feeding, scythe and rake; configured capacities are game quantities, not human ergonomic limits."
+    },
+    {
+      "id": "S924",
+      "title": "Hand Plant Saplings",
+      "url": "https://www.farming-simulator.com/mod.php?country=gb&lang=en&mod_id=336952",
+      "evidence": "ModHub describes backpack and storage capacity, hand shovel, suitable ground and tool return on player exit; free-mode permission is provider-specific."
+    },
+    {
+      "id": "S925",
+      "title": "Horse Care Manager",
+      "url": "https://www.farming-simulator.com/mod.php?country=gb&lang=en&mod_id=306867",
+      "evidence": "Listing offers delegated horse training and a scheduled execution hour; does not establish physical riding or exact state writes."
+    },
+    {
+      "id": "S926",
+      "title": "Post Service",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=321355&title=fs2025",
+      "evidence": "Roleplay delivery packages represented as 100 L game quantity; author warns of package loss on update. No proof of actual parcel semantics or migration."
+    },
+    {
+      "id": "S927",
+      "title": "Farming RP Pack",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=341183",
+      "evidence": "Listing advertises restrictions on fast travel, loans, rented contract vehicles, auto distribution, animal delivery and manual lifting; reconcile each installed restriction, do not bypass it."
+    },
+    {
+      "id": "S928",
+      "title": "Hide Player Positions",
+      "url": "https://www.farming-simulator.com/mod.php?country=en&lang=en&mod_id=371122&title=fs2025",
+      "evidence": "Listing advertises admin-configured all/own farm/own position visibility and persistence; external overlays need independent scope enforcement."
+    },
+    {
+      "id": "S929",
+      "title": "Player Workers",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=362019&title=fs2025",
+      "evidence": "Listing describes matching worker visual style to local player for native/AD/CP workers without changing wages, routes or vehicle behavior; appearance is not control identity."
+    },
+    {
+      "id": "S930",
+      "title": "Farmer Working Assistant",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=357017&title=fs2025",
+      "evidence": "Listing describes NPC spawn, field work, travel, shop capacity and removal; do not attribute inventory or authority to ambient agents without verification."
+    },
+    {
+      "id": "S931",
+      "title": "Forest Challenge",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=323213",
+      "evidence": "Challenge map description includes land/tools, forest clearing, starting conditions and new-save requirement on update; preserve scenario constraints and progression."
+    },
+    {
+      "id": "S932",
+      "title": "Store Deliveries",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=307472&title=fs2025",
+      "evidence": "Listing describes configurable purchase delivery point and fee, not a demonstrated physical logistics job. Only selected explicit abstraction provider."
+    },
+    {
+      "id": "S933",
+      "title": "Sleep At Will",
+      "url": "https://farming-simulator.com/mod.php?mod_id=302533&title=fs2025",
+      "evidence": "Listing permits on-foot sleep anywhere; check shared clock authorization and existing G36 policy, never automatic time skip."
+    },
+    {
+      "id": "S934",
+      "title": "Shovel",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=305299",
+      "evidence": "Hand-held bulk transport, configuration and optional attachment support. Capacities are gameplay parameters; no real-world equivalence."
+    },
+    {
+      "id": "S935",
+      "title": "Hand tools miscellaneous category",
+      "url": "https://www.farming-simulator.com/mods.php?filter=handtoolsMisc&page=0",
+      "evidence": "Category snapshot includes small tools, cleaning, temporary traffic control and ramps. Listing existence not proof of each effect or complete catalogue."
+    },
+    {
+      "id": "S936",
+      "title": "GIANTS Player v1.20.0.0",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=69&class=597&version=engine",
+      "evidence": "Documented carried vs held hand tools and position/yaw access; not permission to control avatars or expose position."
+    },
+    {
+      "id": "S937",
+      "title": "GIANTS LivestockTrailer v1.20.0.0",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=692&version=engine",
+      "evidence": "Documented subtype support, cluster state and rideables entering loading trigger; no proof of generic animal automation or safe real transfer."
+    },
+    {
+      "id": "S938",
+      "title": "Ryan, Rigby and Przybylski (2006), motivational pull of video games",
+      "url": "https://doi.org/10.1007/s11031-006-9051-8",
+      "evidence": "Published abstract reports associations between autonomy, competence, relatedness and enjoyment across four studies; no direct FAE usability evidence or design guarantee."
+    }
+  ],
+  "reused_source_ids": [
+    "S84",
+    "S273",
+    "S288",
+    "S424",
+    "S471",
+    "S765"
+  ],
+  "new_source_entries": 16
+}

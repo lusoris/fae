@@ -1,0 +1,22 @@
+# 154 — Observation evidence and distributed measurement refinement
+
+Candidate facets only; reuse existing M01–18, K01–20, P00–17. No production authority or new subsystem. See [research](../research/153-distributed-sensing-and-observability.md) and [gates](../validation/155-phase-XLVI-gates.md).
+
+## Observation envelope
+
+- Observation identity scoped to producer, stream, generation/epoch, sequence and payload digest; stable asset/feature and exact property/unit/basis. Keep measurement device identity and authorization independent. Conflicting same identity requires quarantine/reconciliation; exact duplicate does not improve confidence. Never infer safety, ownership or custody from a sensor packet.
+- Capture interval (known or uncertain), result generation time, receive time, actual availability cutoff, clock identity/mapping and bound, validity interval and origin of each timestamp (device, provider-assigned, estimated, unknown). Preserve native capture reference/transform, server versus replica, interpolation and async callbacks. Historical result is not present state. Server assigned time is not proven capture time.
+- Spatial support geometry, coordinate frame/CRS, depth/height, sample/aggregation operator, field/lot/configuration revision, coverage, resolution versus support/representativeness, quality flags and measurement method. Model estimates and extrapolation are not native observations. Retain raw units/uncertainty, transformations and distinct evidence class; no synthetic ground truth leakage.
+- Calibration reference and validity, measurement-specific traceability, drift/cross-sensitivity, uncertainty with method/assumptions and correlation/dependency ancestry; feature and target match required. Derived estimate records inputs and code/parameter identity. No independence assumption for different producer names or telemetry paths.
+
+## Projections and observation design
+
+Use M02 read views and M11 estimation interfaces, M12 physical sensor/observation operators. Preserve raw immutable input and separate retrospective revisions; decision receipt includes exact as-of snapshot and available sources. If records arrive late, adjust a separate projection; invalidate still-dependent future proposals when appropriate but never rewrite past effects. Track per-source expected sampling and missingness: not sampled, deliberate idle, unavailable, rejected, missing, delayed, stale, contradictory, valid, predicted. Unobserved region not inferred clear from observed-only aggregate. Finite bounds, missingness models, imputation with explicit provenance, independent references and held-out calibration; no generic confidence threshold. Check identifiability, conditioning, excitation, scale and independence before estimating latent states. Optimize sensor placement and refresh within existing resource/space/energy/time constraints, with shared risk groups and maintenance. Compare performance with conventional nonadaptive baselines and report adverse cases.
+
+## Communications and authority
+
+Distinguish generation, receipt, completeness and usefulness. Bounded per-source store-and-forward, backpressure, gaps and sequence integrity; durable evidence semantics are not latest-only telemetry semantics. Never treat silence as fresh, gateway online as sensor healthy, event-time watermark as all data available or network receipt as operation authorization. No implicit cloud dependency; local native manual controls continue. In degraded modes invalidate only dependent capabilities when safe authority can be established; no claim of real-world safety, live actuation or autonomous fallback. Use independent validation and explicit fresh reconciliation before resuming; do not extend expired authority. Radio and network performance qualified on exact devices/site/load; no use of research link range as control guarantee.
+
+## Reuse and evidence
+
+Read-only SensorThings adapter candidate, version negotiate actual 1.x/2.0 semantics; no Tasking/control rights. Existing VDTelemetry preferred candidate and FarmMonitor/Yield Tracker comparison before additional exporters. Reuse Rhizomorph facility interface design, existing 20 Watts mechanisms where qualified, existing shared governance/evidence/tooling. No new mandatory service, database, Flink runtime, ML inference or library. Reference scripts preserve independence; production fit/calibration/effect admission and license checks remain open. Gate status remains open.

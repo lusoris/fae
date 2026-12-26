@@ -1,0 +1,121 @@
+{
+  "mismatches": 0,
+  "receipt": {
+    "admitted": 2,
+    "cases": 256,
+    "identity_only_false_admits": 126,
+    "visible_clean_only_false_admits": 127
+  },
+  "salt": {
+    "cases": 480,
+    "evaporation_increases_concentration_steps": 2106,
+    "example": {
+      "added_tracer": 40,
+      "added_water": 20,
+      "evaporated_water": 20,
+      "final_concentration": "1/2",
+      "final_tracer": 50,
+      "final_water": 100,
+      "initial_concentration": "1/10",
+      "initial_tracer": 10,
+      "initial_water": 100
+    },
+    "matched_volume_counterexamples": 36,
+    "random_same_final_volume_changed_salt": 8,
+    "transitions": 2400
+  },
+  "scope": "synthetic single resource directed setup and deadline model, exact inert tracer well-mixed balance, fictional receipt scope; not FS25 or actual decontamination, agronomy or compliance evidence",
+  "setup": {
+    "blind_selected_order_infeasible": 208,
+    "cases": 240,
+    "counterexample": {
+      "actual": null,
+      "blind": [
+        0,
+        11,
+        [
+          1,
+          0,
+          2,
+          3,
+          4
+        ]
+      ],
+      "initial_class": 0,
+      "jobs": [
+        [
+          0,
+          2,
+          4,
+          24
+        ],
+        [
+          0,
+          4,
+          0,
+          27
+        ],
+        [
+          0,
+          3,
+          1,
+          20
+        ],
+        [
+          1,
+          1,
+          4,
+          27
+        ],
+        [
+          0,
+          1,
+          0,
+          27
+        ]
+      ],
+      "setup": [
+        [
+          [
+            0,
+            0
+          ],
+          null,
+          null
+        ],
+        [
+          [
+            4,
+            4
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            5,
+            7
+          ]
+        ],
+        [
+          [
+            1,
+            5
+          ],
+          null,
+          [
+            0,
+            0
+          ]
+        ]
+      ]
+    },
+    "false_feasible": 117,
+    "false_lower_cost": 110,
+    "feasible": 110,
+    "infeasible": 130,
+    "permutations_enumerated": 100800,
+    "same_class_zero_setup_cases": 0,
+    "setup_blind_feasible": 227
+  }
+}

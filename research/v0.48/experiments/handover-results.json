@@ -1,0 +1,43 @@
+{
+  "scope": "finite serialized synthetic authority model, one channel group, initial queued token and duplicate; no runtime, thread safety, native hook, cryptographic, hardware or distributed transaction proof",
+  "totals": {
+    "traces": 11340,
+    "commit_checks": 22680,
+    "admitted": 3150,
+    "rejected": 19530,
+    "submission_only_invalid_attempts": 19530,
+    "mismatches": 0
+  },
+  "families": {
+    "revoke": {
+      "traces": 3780,
+      "commit_checks": 7560,
+      "admitted": 1050,
+      "rejected": 6510,
+      "submission_only_invalid_attempts": 6510,
+      "mismatches": 0
+    },
+    "disconnect": {
+      "traces": 3780,
+      "commit_checks": 7560,
+      "admitted": 1050,
+      "rejected": 6510,
+      "submission_only_invalid_attempts": 6510,
+      "mismatches": 0
+    },
+    "reload": {
+      "traces": 3780,
+      "commit_checks": 7560,
+      "admitted": 1050,
+      "rejected": 6510,
+      "submission_only_invalid_attempts": 6510,
+      "mismatches": 0
+    }
+  },
+  "explicit_fresh_lease_and_reload_checks": "passed",
+  "limitations": [
+    "Native ownership confirmation and reconciliation are abstract atomic events; actual event order must be measured.",
+    "Commit is modelled as atomic with local admission, not an external side effect.",
+    "No multiple independent channel groups, token wraparound, native mod writers, network protocol, frame timing or real input hardware tested."
+  ]
+}

@@ -1,0 +1,142 @@
+{
+  "version": "0.29",
+  "scope": "Refinement of existing M01–M18; no new canonical module; model families not implementation.",
+  "families": [
+    {
+      "id": "PC-M01",
+      "family": "activity_intent_and_scope",
+      "owner": "M06/M08/M10",
+      "sources": [
+        "S288",
+        "S938"
+      ],
+      "gate": "Manual reservation persists; explicitly revoke/change with revision; no hidden automation",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "PC-M02",
+      "family": "personal_and_leisure_progress",
+      "owner": "M06/M14",
+      "sources": [
+        "S765",
+        "S273",
+        "S925"
+      ],
+      "gate": "No automatic discovery or native progress mutation; verify opt-in delegated care separately",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "PC-M03",
+      "family": "native_rule_composition",
+      "owner": "M09/M10/M14",
+      "sources": [
+        "S927",
+        "S931",
+        "S932"
+      ],
+      "gate": "Policy restrictive intersection, unknown contested effects unavailable, report alternatives",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "PC-M04",
+      "family": "hand_tool_custody",
+      "owner": "M06/M14",
+      "sources": [
+        "S923",
+        "S924",
+        "S936"
+      ],
+      "gate": "Held vs carried, count/plant/deposit, player exit and tool reconciliation",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "PC-M05",
+      "family": "rideable_care_and_transport",
+      "owner": "M06/M14",
+      "sources": [
+        "S925",
+        "S937",
+        "S273"
+      ],
+      "gate": "Subtype, animal cluster and rideable ownership; observation vs abstract care effects",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "PC-M06",
+      "family": "spoiler_projection",
+      "owner": "M10/M17",
+      "sources": [
+        "S765",
+        "S288"
+      ],
+      "gate": "None/hint/exact opt-in, scoped revocation, no automatic completion",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "PC-M07",
+      "family": "recipient_visibility",
+      "owner": "M10/M17",
+      "sources": [
+        "S928",
+        "S936"
+      ],
+      "gate": "Redact before publish; derive only from authorized values, no camera bypass guarantee",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "PC-M08",
+      "family": "ambient_activity_identity",
+      "owner": "M02/M06/M14",
+      "sources": [
+        "S929",
+        "S930"
+      ],
+      "gate": "Presentation not identity; no inferred ownership/inventory",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "PC-M09",
+      "family": "roleplay_business_and_delivery",
+      "owner": "M06/M08/M14",
+      "sources": [
+        "S926",
+        "S932"
+      ],
+      "gate": "Normal operation/custody and explicit nonphysical modes; native settlement once",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "PC-M10",
+      "family": "scenario_constraints",
+      "owner": "M01/M09/M14",
+      "sources": [
+        "S931",
+        "S424"
+      ],
+      "gate": "Challenge limits, provenance, save migration refusal and creative choices",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "PC-M11",
+      "family": "player_driven_time_off",
+      "owner": "M08/M10/M14",
+      "sources": [
+        "S933",
+        "S273"
+      ],
+      "gate": "G36 policy, no unrequested shared time change",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "PC-M12",
+      "family": "usability_evaluation",
+      "owner": "M17/M18",
+      "sources": [
+        "S288",
+        "S938"
+      ],
+      "gate": "Voluntary usability tests; qualitative enjoyment, workload and control, no engagement-maximizing objective",
+      "status": "candidate_not_runtime_validated"
+    }
+  ]
+}

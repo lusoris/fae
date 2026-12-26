@@ -1,0 +1,42 @@
+{
+  "hook_order": {
+    "disagreements": 0,
+    "example_input": 4,
+    "example_outcomes": {
+      "add3 -> cap10 -> double": 14,
+      "add3 -> double -> cap10": 10,
+      "cap10 -> add3 -> double": 14,
+      "cap10 -> double -> add3": 11,
+      "double -> add3 -> cap10": 10,
+      "double -> cap10 -> add3": 11
+    },
+    "inputs": 21,
+    "inputs_with_order_dependent_outcomes": 21,
+    "order_checks": 126
+  },
+  "rollback_guard": {
+    "cases": 72,
+    "disagreements": 0,
+    "refused": 66,
+    "restore_candidates": 6,
+    "unconditional_restore_invalid": 66
+  },
+  "scope": "Synthetic finite scope, serialized admission; no game, hostile-code isolation, runtime proof or timing",
+  "scope_admission": {
+    "admissions": 15360,
+    "affected_key_checks": 3840,
+    "allowed": 1485,
+    "changed_admission_keys": 197,
+    "disagreements": 0,
+    "eligible_lost_by_global_disable": 81,
+    "eligible_operations": 81,
+    "explicit_boundaries": 8,
+    "fixtures": 320,
+    "hook_only_false_allows": 2344,
+    "hook_only_false_refusals": 0,
+    "operation_cases": 1920,
+    "refused": 13875,
+    "unrelated_unchanged_keys": 3356
+  },
+  "seed": 32003
+}

@@ -1,0 +1,110 @@
+{
+  "version": "0.12",
+  "status": "research candidates; provisional ownership, not a module freeze",
+  "families": [
+    {
+      "id": "facility_layout",
+      "candidate_owner": "planning",
+      "methods": "QAP, MILP, CP-SAT, local search",
+      "sources": [
+        "S447",
+        "S448",
+        "S449"
+      ],
+      "gate": "Compare finite exact oracle and route-aware objective, irregular geometry later."
+    },
+    {
+      "id": "joint_aisles",
+      "candidate_owner": "planning",
+      "methods": "Joint layout/aisle MILP",
+      "sources": [
+        "S450",
+        "S451"
+      ],
+      "gate": "No inaccessible ports; direction and width, swept geometry, evacuation and construction sequencing later."
+    },
+    {
+      "id": "footprints",
+      "candidate_owner": "geometry",
+      "methods": "Polygon intersections, containment, buffers, swept envelopes",
+      "sources": [
+        "S456",
+        "S457"
+      ],
+      "gate": "Native overlap checks independently compared; no clearance dimension invented."
+    },
+    {
+      "id": "process_buffer",
+      "candidate_owner": "planning",
+      "methods": "Conservation, queueing and DES",
+      "sources": [
+        "S452",
+        "S458",
+        "S461"
+      ],
+      "gate": "Distinguish staging, physical loading, material capacity and blocked output; separate from storage level."
+    },
+    {
+      "id": "yard_traffic",
+      "candidate_owner": "coordination",
+      "methods": "Time-space reservations and visitor flow",
+      "sources": [
+        "S454",
+        "S455"
+      ],
+      "gate": "Human and NPC movement remain independent; one-way and drive-through alternatives."
+    },
+    {
+      "id": "asset_lifecycle",
+      "candidate_owner": "world",
+      "methods": "Versioned asset identity, geometry, ports and dependencies",
+      "sources": [
+        "S457",
+        "S460",
+        "S459"
+      ],
+      "gate": "Preserve references/ownership, detect changed terrain; storage has one owner."
+    },
+    {
+      "id": "construction_preview",
+      "candidate_owner": "operations",
+      "methods": "Declarative patch + approval and observation",
+      "sources": [
+        "S463",
+        "S456"
+      ],
+      "gate": "Protected edits fail; use actual build actions, not raw transforms."
+    },
+    {
+      "id": "map_authoring",
+      "candidate_owner": "backend",
+      "methods": "External authoring adapters, versioned export",
+      "sources": [
+        "S464",
+        "S465",
+        "S467",
+        "S469"
+      ],
+      "gate": "Offline FAE core; optional external tools, legal asset provenance, matching Editor and new save."
+    },
+    {
+      "id": "bim_exchange",
+      "candidate_owner": "backend",
+      "methods": "IFC reference/alignment import",
+      "sources": [
+        "S481"
+      ],
+      "gate": "Real engineering design stays separate, no structural claims."
+    },
+    {
+      "id": "facility_services",
+      "candidate_owner": "domain",
+      "methods": "Water, electrical, environmental and building services models",
+      "sources": [
+        "S453",
+        "S97"
+      ],
+      "gate": "Separate game rules from physical design; dedicated next phases."
+    }
+  ]
+}

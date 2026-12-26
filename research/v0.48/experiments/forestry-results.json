@@ -1,0 +1,209 @@
+{
+  "scope": "Finite synthetic stem cells, fixed demand caps, one-cell cut loss, conservative diameter samples, no physical/FS25/real market validation",
+  "example": {
+    "stems": [
+      [
+        6,
+        6,
+        5,
+        5,
+        4,
+        3,
+        2,
+        2,
+        2
+      ],
+      [
+        7,
+        7,
+        6,
+        6,
+        5,
+        5,
+        4,
+        4,
+        3
+      ]
+    ],
+    "specs": [
+      [
+        4,
+        4,
+        11,
+        0
+      ],
+      [
+        2,
+        2,
+        6,
+        1
+      ]
+    ],
+    "caps": [
+      2,
+      4
+    ],
+    "optimal": 35,
+    "greedy": 34,
+    "optimal_cuts": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        5,
+        1
+      ],
+      [
+        1,
+        0,
+        1
+      ],
+      [
+        1,
+        3,
+        1
+      ],
+      [
+        1,
+        6,
+        1
+      ]
+    ],
+    "greedy_cuts": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        5,
+        1
+      ],
+      [
+        1,
+        0,
+        0
+      ],
+      [
+        1,
+        5,
+        1
+      ]
+    ],
+    "partition": {
+      "log_cells": 12,
+      "kerf_cells": 5,
+      "residue_cells": 1
+    },
+    "enumerated_feasible": 39
+  },
+  "coupling_example": {
+    "stems": [
+      [
+        5,
+        5,
+        5,
+        5,
+        4,
+        3
+      ],
+      [
+        8,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8
+      ]
+    ],
+    "specs": [
+      [
+        4,
+        4,
+        12,
+        0
+      ],
+      [
+        2,
+        2,
+        7,
+        1
+      ]
+    ],
+    "caps": [
+      1,
+      3
+    ],
+    "optimal": 33,
+    "greedy": 33,
+    "optimal_cuts": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        1,
+        0,
+        1
+      ],
+      [
+        1,
+        3,
+        1
+      ],
+      [
+        1,
+        6,
+        1
+      ]
+    ],
+    "greedy_cuts": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        1,
+        0,
+        1
+      ],
+      [
+        1,
+        3,
+        1
+      ],
+      [
+        1,
+        6,
+        1
+      ]
+    ]
+  },
+  "random_fixtures": 240,
+  "feasible_combinations": 3300,
+  "strict_improvements_over_greedy": 6,
+  "mismatches": 0,
+  "custody": {
+    "predicate_cases": 128,
+    "allowed": 1,
+    "journal_checks": 4,
+    "live_after": [
+      "log-A",
+      "residue-A"
+    ]
+  },
+  "limitations": [
+    "No trim tolerances, branching or arbitrary waste cuts, no measured geometry, mass or price; mandatory cut cell includes terminal cut; count caps not demand fulfillment.",
+    "Known complete stems and static product scores; no uncertainty, online replanning, machinery or loading constraints.",
+    "Journal test is in-process only; no actual save, network or authorization integration."
+  ]
+}

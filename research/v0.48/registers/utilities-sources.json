@@ -1,0 +1,305 @@
+{
+  "version": "0.13",
+  "scope": "documentary review, no runtime",
+  "prior_sources_reused": [
+    "S57",
+    "S133",
+    "S173",
+    "S174",
+    "S175",
+    "S176",
+    "S381",
+    "S397",
+    "S398",
+    "S399",
+    "S400",
+    "S407",
+    "S199",
+    "S212"
+  ],
+  "new_entries": 47,
+  "sources": [
+    {
+      "id": "S482",
+      "name": "GIANTS Pumps N Hoses equipment catalogue",
+      "url": "https://www.farming-simulator.com/dlc-detail.php?dlc_id=fs25pumpsnhoses",
+      "scope": "51 items listed, physical hose combinations, pumps, tanks, compressors, separator and configurable digester/gas/power modules; complements S407; actual API unknown."
+    },
+    {
+      "id": "S483",
+      "name": "Large-scale pipeline design for cattle and pig slurries (2005)",
+      "url": "https://www.sciencedirect.com/science/article/pii/S1537511005000310",
+      "scope": "Measured turbulent flow properties in large pipes and manure-specific pipeline design; historical experiments, not a universal pressure-loss equation."
+    },
+    {
+      "id": "S484",
+      "name": "GIANTS PlaceableHusbandryWater v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=740&version=engine",
+      "scope": "Age-specific liters/day aggregate; timeAdjustment; automatic purchased service vs remove stored water; native owner and server semantics."
+    },
+    {
+      "id": "S485",
+      "name": "GIANTS ConnectionHoses v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=645&version=engine",
+      "scope": "Socket connection and visual spline update; connected object is not proof of flow or material compatibility; pack-specific APIs pending."
+    },
+    {
+      "id": "S486",
+      "name": "GIANTS ConnectionHoseManager v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=58&class=551&version=script",
+      "scope": "Hose type/adapter/socket registry, mod XML and lifecycle; runtime topology and actual pumping require probes."
+    },
+    {
+      "id": "S487",
+      "name": "GIANTS shallow-water simulation boundary API v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=23&function=656&version=engine",
+      "scope": "Shallow-water solver boundary damping controls; no evidence of field hydrology, water quantity, readback or usable agronomic effects."
+    },
+    {
+      "id": "S488",
+      "name": "Corteva Circular Pivot Irrigation ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=321509",
+      "scope": "Advertised deployable rotating fertilizer/herbicide applicator, not established irrigation water supply; explicit stop semantics."
+    },
+    {
+      "id": "S489",
+      "name": "Irrigation Placeable ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=305432",
+      "scope": "Advertised decorative sprinkler with startup and stop delays; no established soil-water effect."
+    },
+    {
+      "id": "S490",
+      "name": "Groundwater Pump ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=306987",
+      "scope": "Advertised water production and tanker loading or abstract distribution; no aquifer simulation established."
+    },
+    {
+      "id": "S491",
+      "name": "Water Pump With Distribution ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=306596",
+      "scope": "Wind-themed water production with distributing output and zero elect-charge recipe input; no established physical pipes or electricity."
+    },
+    {
+      "id": "S492",
+      "name": "Rainwater and Snow Harvesting Pit ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=330727",
+      "scope": "Rain capture, freeze/thaw and game-specific snow-to-water volume conversion; physical loading points described."
+    },
+    {
+      "id": "S493",
+      "name": "Rain Fills Water Troughs ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=367390",
+      "scope": "Advertised rain-intensity-dependent filling and multiplayer support; potential competing water effect."
+    },
+    {
+      "id": "S494",
+      "name": "Solarpanels ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=304278",
+      "scope": "Roof installation and hourly income claims; no measured electrical generation established."
+    },
+    {
+      "id": "S495",
+      "name": "Charging Station With Solar Panels And Storage ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=308337",
+      "scope": "Advertised charging station and electric fuel trailer for field service; power, units and supply chain require probes."
+    },
+    {
+      "id": "S496",
+      "name": "Charging Station ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=346778",
+      "scope": "Engine heater is decorative; vehicle charging advertised functional; not heat recovery."
+    },
+    {
+      "id": "S497",
+      "name": "Rigitrac SKE 50 ELECTRIC ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=334883",
+      "scope": "Electric tractor candidate; validate actual charge and load-dependent consumption."
+    },
+    {
+      "id": "S498",
+      "name": "Oil And Diesel Production Plant ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=338487",
+      "scope": "Game recipes, methane/diesel/water tanker, shared-throughput exception advertised; not chemical process model."
+    },
+    {
+      "id": "S499",
+      "name": "Refined Wood Chips Sawdust Factory And Fuel Production Pack ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=321300",
+      "scope": "Wood and other fuel supply chain with optional accelerated modes; not physical chemistry evidence."
+    },
+    {
+      "id": "S500",
+      "name": "Mini Biogas Plant ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=308218",
+      "scope": "Multiple feedstocks, gas/digestate/electric charge outputs, storage with ambiguous KW label; verify internal units and modes."
+    },
+    {
+      "id": "S501",
+      "name": "BGAFD ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=310481",
+      "scope": "Autosale of methane/electricity and different rate presets; abstract sale distinct from physical delivery."
+    },
+    {
+      "id": "S502",
+      "name": "FAO-56 chapter 8",
+      "url": "https://www.fao.org/4/X0490E/x0490e0e.htm",
+      "scope": "Root zone water balance and stress; complements S174. No universal irrigation prescription."
+    },
+    {
+      "id": "S503",
+      "name": "Irrigation simulation-optimization review (2024)",
+      "url": "https://doi.org/10.3390/w16172545",
+      "scope": "Review of irrigation schedule simulation and optimization; screen candidate solvers, data and validation assumptions."
+    },
+    {
+      "id": "S504",
+      "name": "Smart irrigation and scheduling review (2026)",
+      "url": "https://doi.org/10.3390/w18172210",
+      "scope": "District-scale allocation, digital twins and learning; review as literature seed, no algorithm selected."
+    },
+    {
+      "id": "S505",
+      "name": "Integrated PV pumping and irrigation scheduling (2022)",
+      "url": "https://doi.org/10.1109/MELECON53508.2022.9843017",
+      "scope": "Mixed-integer nonlinear coupled electrical/hydraulic scheduling with actual pumping-station input data; not FS25 reproduction."
+    },
+    {
+      "id": "S506",
+      "name": "PV-supplied pressurized irrigation scheduling (2023)",
+      "url": "https://doi.org/10.1007/s10098-023-02486-3",
+      "scope": "Irrigation rotation and PV sizing linked to head, flow and pump efficiency; design assumptions require review."
+    },
+    {
+      "id": "S507",
+      "name": "Reliability-constrained PV water pumping design (2026)",
+      "url": "https://doi.org/10.1038/s41598-026-65280-3",
+      "scope": "Demand timing, enumeration check and uncertainty sensitivity; published accepted article, not universal sizing result."
+    },
+    {
+      "id": "S508",
+      "name": "NC State DRAINMOD",
+      "url": "https://bae.ncsu.edu/drainmod/",
+      "scope": "Long-duration water-table and crop-response model for poorly drained soils; license and calibration pending."
+    },
+    {
+      "id": "S509",
+      "name": "EPA SWMM",
+      "url": "https://www.epa.gov/water-research/storm-water-management-model-swmm",
+      "scope": "Runoff, open/closed conveyance, storage and quality model; separate from pressurized EPANET."
+    },
+    {
+      "id": "S510",
+      "name": "EPA WNTR hydraulic simulation documentation",
+      "url": "https://github.com/USEPA/WNTR/blob/main/documentation/hydraulics.rst",
+      "scope": "EPANET and WNTR hydraulic solvers with pressure-dependent options; pin release and review limitations."
+    },
+    {
+      "id": "S511",
+      "name": "Manure physical and rheological properties review (2018)",
+      "url": "https://doi.org/10.13031/trans.12768",
+      "scope": "Non-Newtonian and solids-dependent flow; separate slurry constitutive model, not generic clean-water hydraulics."
+    },
+    {
+      "id": "S512",
+      "name": "Manure application multiple-depot routing (2020)",
+      "url": "https://doi.org/10.3390/agronomy10101608",
+      "scope": "Refilling at different buffer tanks and capacitated field coverage; simulated annealing and baseline comparison."
+    },
+    {
+      "id": "S513",
+      "name": "Hose reel traveling irrigator optimization (2020)",
+      "url": "https://doi.org/10.1016/j.agwat.2020.106302",
+      "scope": "Technical, economic and environmental criteria for configuration, not direct hose trajectory solution."
+    },
+    {
+      "id": "S514",
+      "name": "REopt platform",
+      "url": "https://www.nlr.gov/reopt/about",
+      "scope": "MILP energy system sizing and dispatch; evaluate as external oracle, not installed dependency."
+    },
+    {
+      "id": "S515",
+      "name": "PyPSA repository",
+      "url": "https://github.com/PyPSA/PyPSA",
+      "scope": "MIT indicated; generation/storage/network dispatch, sector coupling; license and solver audit before integration."
+    },
+    {
+      "id": "S516",
+      "name": "pvlib-python repository",
+      "url": "https://github.com/pvlib/pvlib-python",
+      "scope": "BSD-3-Clause indicated; benchmark PV model, not direct game integration."
+    },
+    {
+      "id": "S517",
+      "name": "Full electric farming with on-field replenishment (2024)",
+      "url": "https://doi.org/10.1016/j.apenergy.2024.124416",
+      "scope": "Discrete-event multi-agent simulation of electric machinery, mobile charging, exchange and grid/PV interactions using two farms as cases."
+    },
+    {
+      "id": "S518",
+      "name": "Electric tractor energy demand (2026)",
+      "url": "https://doi.org/10.3390/agriculture16171865",
+      "scope": "50 kW prototype measurements for traction, PTO and hydraulics; candidate calibration data, not all equipment."
+    },
+    {
+      "id": "S519",
+      "name": "Battery swapping station and grid scheduling (2026)",
+      "url": "https://doi.org/10.1016/j.energy.2026.140779",
+      "scope": "Coupled battery circulation and distribution-grid constraints, spatial/temporal fleet demand."
+    },
+    {
+      "id": "S520",
+      "name": "Agrivoltaic design tradeoffs (2024)",
+      "url": "https://doi.org/10.1088/1748-9326/ad2ab8",
+      "scope": "Joint crop, water and PV models for specific climate contexts; not universal design."
+    },
+    {
+      "id": "S521",
+      "name": "Agrivoltaic microclimate systematic review (2025)",
+      "url": "https://doi.org/10.1016/j.rser.2025.115930",
+      "scope": "Evidence on shading, microclimate and water-use variability; heterogeneous experiments, no blanket coefficient."
+    },
+    {
+      "id": "S522",
+      "name": "Biogas ADM1 full-scale optimization (2024)",
+      "url": "https://doi.org/10.1016/j.fuel.2023.129789",
+      "scope": "Model-based analysis of feedstock and process parameters; no automatic game-to-plant control."
+    },
+    {
+      "id": "S523",
+      "name": "Demand-driven biogas process model (2019)",
+      "url": "https://pubmed.ncbi.nlm.nih.gov/31375966/",
+      "scope": "ADM1 with feeding algorithm and varying substrate kinetics; separate gas generation from CHP dispatch."
+    },
+    {
+      "id": "S524",
+      "name": "Swiss dairy refrigeration heat recovery (2025)",
+      "url": "https://doi.org/10.15150/ae.2025.3342",
+      "scope": "Nine-farm heat recovery study; evaluate heat-temperature level, load, storage and quality constraints."
+    },
+    {
+      "id": "S525",
+      "name": "ISO 9906:2012 pump tests",
+      "url": "https://www.iso.org/standard/41202.html",
+      "scope": "Scope of pump acceptance testing for clean-water-like liquids; not slurry certification. Catalogue only."
+    },
+    {
+      "id": "S526",
+      "name": "ISO 9261:2004 emitters",
+      "url": "https://www.iso.org/standard/28459.html",
+      "scope": "Emitter and emitting-pipe testing scope; confirmed 2025. Catalogue only."
+    },
+    {
+      "id": "S527",
+      "name": "ISO 16075-1:2020 treated wastewater",
+      "url": "https://www.iso.org/standard/73482.html",
+      "scope": "Irrigation reuse project basis, soil/climate and water quality; catalogue only; not a certification standard."
+    },
+    {
+      "id": "S528",
+      "name": "Grid-connected solar irrigation groundwater evidence (2026)",
+      "url": "https://doi.org/10.1016/j.nexus.2026.100746",
+      "scope": "Observational evidence of context-dependent groundwater response to solar and buyback incentives; do not assume cheaper energy saves water."
+    }
+  ]
+}

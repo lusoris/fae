@@ -1,0 +1,542 @@
+{
+  "version": "0.46",
+  "date": "2026-11-29",
+  "baseline": "0.45",
+  "status": "material_discoveries_found_not_saturated",
+  "scope": "Targeted distributed observation, metrology, support/observability, and missingness/partition screen; not exhaustive.",
+  "query_batches": [
+    {
+      "area": "Native observation and metrology",
+      "queries": [
+        "FS25 native vehicle interpolation and asynchronous raycast",
+        "FS25 telemetry and harvest tracker ModHub",
+        "OGC SensorThings 2.0 phenomenonTime",
+        "NIST traceability covariance propagation"
+      ],
+      "disposition": "Retain VDTelemetry and Vehicle source IDs; add updated harvest semantics and OGC specification."
+    },
+    {
+      "area": "Fusion and sensor design",
+      "queries": [
+        "covariance intersection unknown correlation",
+        "observability Gramian sensor placement",
+        "SMAP footprint and validation",
+        "soil moisture sensor placement"
+      ],
+      "disposition": "Refine existing estimation and geometry; no estimator/solver selection."
+    },
+    {
+      "area": "Outages and missingness",
+      "queries": [
+        "agricultural LoRaWAN field packet delivery",
+        "event time late observations watermarks",
+        "SMAP data generation latency"
+      ],
+      "disposition": "Bound observation coverage, missingness, age and revision; no Flink or cloud dependency."
+    }
+  ],
+  "new_source_ids": [
+    "S1130",
+    "S1131",
+    "S1132",
+    "S1133",
+    "S1134",
+    "S1135",
+    "S1136",
+    "S1137",
+    "S1138",
+    "S1139",
+    "S1140",
+    "S1141",
+    "S1142",
+    "S1143",
+    "S1144",
+    "S1145"
+  ],
+  "reused_sources": [
+    "S07",
+    "S61",
+    "S136",
+    "S185",
+    "S303",
+    "S360",
+    "S361",
+    "S529",
+    "S610",
+    "S899",
+    "S900"
+  ],
+  "findings": [
+    {
+      "id": "DH01",
+      "title": "Capture-time, sample lineage and authoritative effect attribution",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G01",
+        "G02",
+        "G03",
+        "G14",
+        "G23",
+        "G26",
+        "G28",
+        "G30",
+        "G36",
+        "G37"
+      ],
+      "packages": [
+        "P01",
+        "P02",
+        "P04",
+        "P07",
+        "P09",
+        "P13",
+        "P15",
+        "P16",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M05",
+        "M06",
+        "M09",
+        "M10",
+        "M11",
+        "M14",
+        "M15",
+        "M17",
+        "M18"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K05",
+        "K07",
+        "K11",
+        "K12",
+        "K13",
+        "K16",
+        "K17",
+        "K19",
+        "K20"
+      ],
+      "existing_operations": [
+        "import_sensor_observation_snapshot",
+        "observe_native_clock",
+        "work_footprint_observation",
+        "harvest",
+        "review_quality_lot",
+        "uncertain_quality_reconcile"
+      ],
+      "sources": [
+        "S07",
+        "S61",
+        "S136",
+        "S303",
+        "S360",
+        "S361",
+        "S529",
+        "S1130",
+        "S1131",
+        "S1132",
+        "S1133",
+        "S1141",
+        "S1144"
+      ],
+      "novelty": "Existing time and observation contracts already separate clocks; need per-observation capture interval, assigned timestamp provenance, sampling/arrival lineage and immutable decision cutoffs. Harvest attribution must distinguish source generation, pickup and transfers; native interpolated or asynchronous results have different support and source authority."
+    },
+    {
+      "id": "DH02",
+      "title": "Calibration and dependent uncertainty across sensor and model ancestry",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G04",
+        "G05",
+        "G10",
+        "G14",
+        "G15",
+        "G22",
+        "G24",
+        "G28",
+        "G29",
+        "G30",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P06",
+        "P09",
+        "P13",
+        "P14",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M09",
+        "M11",
+        "M12",
+        "M15",
+        "M16",
+        "M18"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K11",
+        "K13",
+        "K14",
+        "K17",
+        "K18",
+        "K20"
+      ],
+      "existing_operations": [
+        "device_profile_calibration",
+        "import_sensor_observation_snapshot",
+        "scout_target_uncertainty",
+        "uncertain_quality_reconcile",
+        "monitor_aquatic_water_quality"
+      ],
+      "sources": [
+        "S610",
+        "S900",
+        "S1133",
+        "S1134",
+        "S1135",
+        "S1136",
+        "S1137",
+        "S1145"
+      ],
+      "novelty": "Existing state-estimation and calibration discussions do not explicitly account for common calibration error, shared raw source ancestry, repeated derived estimates and unknown cross-correlation across independent properties/controllers. Require dependence-aware fusion, validity and calibration evidence."
+    },
+    {
+      "id": "DH03",
+      "title": "Spatial support, observable-state tests and sensor placement under shared loss",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G04",
+        "G08",
+        "G10",
+        "G11",
+        "G14",
+        "G15",
+        "G16",
+        "G19",
+        "G22",
+        "G23",
+        "G24",
+        "G28",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P06",
+        "P09",
+        "P11",
+        "P13",
+        "P14",
+        "P17"
+      ],
+      "owners": [
+        "M02",
+        "M03",
+        "M07",
+        "M08",
+        "M09",
+        "M11",
+        "M12",
+        "M15",
+        "M16",
+        "M18"
+      ],
+      "facets": [
+        "K02",
+        "K03",
+        "K09",
+        "K10",
+        "K11",
+        "K13",
+        "K14",
+        "K17",
+        "K18",
+        "K20"
+      ],
+      "existing_operations": [
+        "scout",
+        "site_survey",
+        "scout_target_uncertainty",
+        "monitor_greenhouse_recipe",
+        "monitor_solution_balance",
+        "observe_plant_health"
+      ],
+      "sources": [
+        "S185",
+        "S899",
+        "S900",
+        "S1133",
+        "S1138",
+        "S1139",
+        "S1140",
+        "S1142",
+        "S1143",
+        "S1145"
+      ],
+      "novelty": "Prior models mention observability and grid resolution but lack an explicit measurement-design qualification route: observation support/operators, conditioning, placement cost, calibration, inaccessible sensors and common power/communications losses. Sensor count or pixel posting does not imply identifiable state."
+    },
+    {
+      "id": "DH04",
+      "title": "Informative missingness, local observation budgets and partition-aware projections",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G02",
+        "G03",
+        "G10",
+        "G15",
+        "G22",
+        "G23",
+        "G24",
+        "G26",
+        "G28",
+        "G34",
+        "G36",
+        "G37"
+      ],
+      "packages": [
+        "P02",
+        "P04",
+        "P05",
+        "P08",
+        "P11",
+        "P13",
+        "P14",
+        "P15",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M10",
+        "M11",
+        "M12",
+        "M14",
+        "M15",
+        "M17",
+        "M18"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K06",
+        "K09",
+        "K10",
+        "K11",
+        "K12",
+        "K13",
+        "K14",
+        "K16",
+        "K17",
+        "K19",
+        "K20"
+      ],
+      "existing_operations": [
+        "reconnect_save_epoch_reconcile",
+        "import_sensor_observation_snapshot",
+        "scout_target_uncertainty",
+        "weather_observation",
+        "scoped_observer_revocation"
+      ],
+      "sources": [
+        "S07",
+        "S61",
+        "S899",
+        "S1131",
+        "S1132",
+        "S1140",
+        "S1141",
+        "S1142",
+        "S1144",
+        "S1145"
+      ],
+      "novelty": "Existing delta gap and backpressure contracts protect transport. Extend to sensor-specific missingness, sampling coverage and freshness, bounded local buffering, conditional observation scheduling and explicit degraded projections. A working gateway or global watermark does not establish complete or fresh data for each property."
+    }
+  ],
+  "candidate_operation_refinements": [
+    {
+      "id": "DH-OP01",
+      "finding": "DH01",
+      "name": "admit_observation_at_decision_cutoff",
+      "intent": "verification",
+      "related_legacy_operation": "import_sensor_observation_snapshot",
+      "constraint": "Keep capture interval, receipt and clock/epoch identity distinct; unknown or server-assigned capture time does not satisfy strict freshness.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DH-OP02",
+      "finding": "DH01",
+      "name": "reconcile_late_observation_projection",
+      "intent": "reconciliation",
+      "related_legacy_operation": "observe_native_clock",
+      "constraint": "Revise historical projection with late evidence, never overwrite original decision inputs or replay physical effects.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DH-OP03",
+      "finding": "DH01",
+      "name": "observe_harvest_origin_attribution",
+      "intent": "observation",
+      "related_legacy_operation": "harvest",
+      "constraint": "Distinguish generation, pickup and transfers; exact native/provider measurement source, field/time and material genealogy required; no double credit.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DH-OP04",
+      "finding": "DH02",
+      "name": "record_calibration_dependency_lineage",
+      "intent": "observation",
+      "related_legacy_operation": "device_profile_calibration",
+      "constraint": "Record method, reference chain, environmental conditions, uncertainty, validity and raw-observation ancestors; no calibration inherited by unrelated sensor.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DH-OP05",
+      "finding": "DH02",
+      "name": "qualify_correlated_observation_fusion",
+      "intent": "verification",
+      "related_legacy_operation": "uncertain_quality_reconcile",
+      "constraint": "Validate common-mode bias, duplicated measurements, known and unknown covariance; compare alternative robust fusion and abstention.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DH-OP06",
+      "finding": "DH02",
+      "name": "plan_independent_reference_measurement",
+      "intent": "planning",
+      "related_legacy_operation": "scout_target_uncertainty",
+      "constraint": "Select independent measurement when common lineage or inconsistency prevents meaningful confidence improvement.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DH-OP07",
+      "finding": "DH03",
+      "name": "register_measurement_spatial_support",
+      "intent": "observation",
+      "related_legacy_operation": "site_survey",
+      "constraint": "Point, depth, cell, footprint and aggregation operator, units/CRS and temporal support retained; regrid does not create measurements.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DH-OP08",
+      "finding": "DH03",
+      "name": "review_observable_state_and_conditioning",
+      "intent": "verification",
+      "related_legacy_operation": "scout_target_uncertainty",
+      "constraint": "Test required latent variables, regime, excitation and conditioning; rank only necessary/sufficient in declared model; no universal confidence.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DH-OP09",
+      "finding": "DH03",
+      "name": "plan_qualified_sensor_placement",
+      "intent": "planning",
+      "related_legacy_operation": "scout",
+      "constraint": "Compare placement, shared loss, service access, energy and calibration burden with sparse and conventional designs.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DH-OP10",
+      "finding": "DH04",
+      "name": "project_missing_coverage_and_data_age",
+      "intent": "observation",
+      "related_legacy_operation": "import_sensor_observation_snapshot",
+      "constraint": "Unknown, stale, unsampled and contradictory observations separately reported; no zero-fill, all-clear or silent imputation.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DH-OP11",
+      "finding": "DH04",
+      "name": "plan_bounded_observation_refresh",
+      "intent": "planning",
+      "related_legacy_operation": "scout_target_uncertainty",
+      "constraint": "Prioritize information needs by deadlines and data value, with energy, bandwidth, storage, duty-cycle and operational constraints.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DH-OP12",
+      "finding": "DH04",
+      "name": "reconcile_sensor_partition_and_rejoin",
+      "intent": "reconciliation",
+      "related_legacy_operation": "reconnect_save_epoch_reconcile",
+      "constraint": "Bound store-and-forward, preserve capture/receipt/revision, deduplicate by identity/content and reconcile after link restoration; no authority extension.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    }
+  ],
+  "gate_routes": {
+    "DH-G01": "DH01",
+    "DH-G02": "DH01",
+    "DH-G03": "DH01",
+    "DH-G04": "DH01",
+    "DH-G05": "DH02",
+    "DH-G06": "DH02",
+    "DH-G07": "DH02",
+    "DH-G08": "DH03",
+    "DH-G09": "DH03",
+    "DH-G10": "DH03",
+    "DH-G11": "DH04",
+    "DH-G12": "DH04",
+    "DH-G13": "DH04",
+    "DH-G14": null
+  },
+  "closure": {
+    "successive_zero_material_passes": 0,
+    "saturated": false,
+    "prior_five_partial_tracks": [
+      "G01",
+      "G02",
+      "G03",
+      "G30",
+      "G38"
+    ],
+    "controller_submissions": 0,
+    "production_gates_closed": 0
+  },
+  "evidence_overlay": {
+    "path": "experiments/discovery-h-observation-results.json",
+    "sha256": "c5da8515ee84768bea2474f256bb7eae37ac32e7b418dead80770ca46c355872",
+    "script": "experiments/discovery_h_observation_oracle.py",
+    "script_sha256": "a424526a8eb1c8f69dadb91fa272688b342157ef71fe212707bb8dce563dbc57",
+    "kind": "numerical_reference",
+    "status": "executed_twice_identical_bytes",
+    "candidate_packages": [
+      "P02",
+      "P03",
+      "P04",
+      "P06",
+      "P09",
+      "P11",
+      "P13",
+      "P14",
+      "P17"
+    ]
+  },
+  "pass": "H"
+}

@@ -1,0 +1,498 @@
+{
+  "version": "0.47",
+  "date": "2026-11-29",
+  "baseline": "0.46",
+  "status": "material_discoveries_found_not_saturated",
+  "scope": "Targeted plant, animal and aquatic health evidence and lifecycle discovery; no disease model or treatment guidance.",
+  "query_batches": [
+    {
+      "area": "Native and surveillance",
+      "queries": [
+        "FS25 crop rotation disease",
+        "FS25 animal health and crop sensors",
+        "IPPC surveillance ISPM 6 and 8",
+        "WOAH current animal surveillance"
+      ],
+      "disposition": "Reuse prior game providers; refine scoped surveillance and status."
+    },
+    {
+      "area": "Temporal records and classification",
+      "queries": [
+        "temporal networks time respecting paths",
+        "HRAC 2026",
+        "FRAC 2026 classification",
+        "IRAC mode of action"
+      ],
+      "disposition": "Review temporal evidence and versioned classification; no spread parameters or treatment prescriptions."
+    },
+    {
+      "area": "Treatment lifecycle",
+      "queries": [
+        "EU veterinary medicinal products Article 108 record keeping"
+      ],
+      "disposition": "Scope historical lot eligibility and release review; no legal adjudication."
+    }
+  ],
+  "new_source_ids": [
+    "S1146",
+    "S1147",
+    "S1148",
+    "S1149",
+    "S1150",
+    "S1151",
+    "S1152",
+    "S1153",
+    "S1154",
+    "S1155",
+    "S1156",
+    "S1157"
+  ],
+  "reused_sources": [
+    "S58",
+    "S186",
+    "S188",
+    "S191",
+    "S643",
+    "S644",
+    "S1019",
+    "S1086"
+  ],
+  "findings": [
+    {
+      "id": "DI01",
+      "title": "Population surveillance and health-status evidence",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G14",
+        "G15",
+        "G17",
+        "G18",
+        "G19",
+        "G28",
+        "G30",
+        "G37"
+      ],
+      "packages": [
+        "P01",
+        "P04",
+        "P09",
+        "P12",
+        "P13",
+        "P14",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M05",
+        "M09",
+        "M11",
+        "M12",
+        "M14",
+        "M15",
+        "M16",
+        "M18"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K05",
+        "K11",
+        "K13",
+        "K14",
+        "K16",
+        "K18",
+        "K20"
+      ],
+      "existing_operations": [
+        "observe_plant_health",
+        "scout_target_uncertainty",
+        "observe_aquatic_cohort",
+        "review_quality_lot"
+      ],
+      "sources": [
+        "S58",
+        "S188",
+        "S191",
+        "S643",
+        "S1146",
+        "S1148",
+        "S1149",
+        "S1150",
+        "S1151"
+      ],
+      "novelty": "Population denominator, case definition, diagnostic uncertainty and scope separate from observed health and authority."
+    },
+    {
+      "id": "DI02",
+      "title": "Time-scoped contact review and uncertainty",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G06",
+        "G13",
+        "G15",
+        "G17",
+        "G19",
+        "G23",
+        "G26",
+        "G28",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P07",
+        "P08",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M10",
+        "M11",
+        "M12",
+        "M14",
+        "M15",
+        "M16",
+        "M17"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K06",
+        "K07",
+        "K09",
+        "K10",
+        "K11",
+        "K12",
+        "K13",
+        "K14",
+        "K17",
+        "K18",
+        "K19"
+      ],
+      "existing_operations": [
+        "animal_transport",
+        "trace_material_transformation",
+        "scoped_observer_revocation"
+      ],
+      "sources": [
+        "S1019",
+        "S1150",
+        "S1152"
+      ],
+      "novelty": "Temporal record reachability and uncertain contact histories, not transmission or diagnosis; extends hygiene and lineage."
+    },
+    {
+      "id": "DI03",
+      "title": "Versioned resistance classification and intervention evidence",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G14",
+        "G15",
+        "G16",
+        "G22",
+        "G28",
+        "G30",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P09",
+        "P12",
+        "P13",
+        "P14",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M05",
+        "M06",
+        "M09",
+        "M11",
+        "M12",
+        "M14",
+        "M15",
+        "M16",
+        "M18"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K05",
+        "K06",
+        "K07",
+        "K10",
+        "K11",
+        "K13",
+        "K14",
+        "K16",
+        "K18",
+        "K20"
+      ],
+      "existing_operations": [
+        "spray",
+        "inspect_treatment_outcome",
+        "observe_plant_health",
+        "verify_unique_treated_area"
+      ],
+      "sources": [
+        "S186",
+        "S58",
+        "S643",
+        "S1147",
+        "S1153",
+        "S1154",
+        "S1155",
+        "S1157"
+      ],
+      "novelty": "Technical classification and outcome history distinct from trade label, biological response and qualified permission."
+    },
+    {
+      "id": "DI04",
+      "title": "Product-specific treatment history and release evidence",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G12",
+        "G17",
+        "G19",
+        "G20",
+        "G26",
+        "G28",
+        "G30",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P07",
+        "P10",
+        "P11",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M06",
+        "M08",
+        "M09",
+        "M10",
+        "M11",
+        "M12",
+        "M14",
+        "M15",
+        "M16",
+        "M18"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K06",
+        "K07",
+        "K08",
+        "K09",
+        "K11",
+        "K12",
+        "K13",
+        "K14",
+        "K16",
+        "K18",
+        "K20"
+      ],
+      "existing_operations": [
+        "review_quality_lot",
+        "trace_material_transformation",
+        "market_delivery",
+        "contract_settlement_observe"
+      ],
+      "sources": [
+        "S1019",
+        "S1086",
+        "S1150",
+        "S1156"
+      ],
+      "novelty": "Time- and product-specific holds, historical lot eligibility, independent release review separate from sale or physical transfer."
+    }
+  ],
+  "candidate_operation_refinements": [
+    {
+      "id": "DI-OP01",
+      "finding": "DI01",
+      "name": "record_surveillance_population_and_case_definition",
+      "intent": "observation",
+      "related_legacy_operation": "observe_plant_health",
+      "constraint": "Preserve target and sampled population, method, revision and scope; unknown observations are not negative.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DI-OP02",
+      "finding": "DI01",
+      "name": "review_diagnostic_evidence_scope",
+      "intent": "verification",
+      "related_legacy_operation": "scout_target_uncertainty",
+      "constraint": "Retain imperfect detection, uncertainty, time and sampling support; no disease-free determination.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DI-OP03",
+      "finding": "DI01",
+      "name": "reconcile_native_health_provider",
+      "intent": "reconciliation",
+      "related_legacy_operation": "observe_aquatic_cohort",
+      "constraint": "Respect provider ownership, settings and biological state; no parallel effects.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DI-OP04",
+      "finding": "DI02",
+      "name": "record_scoped_contact_history",
+      "intent": "observation",
+      "related_legacy_operation": "animal_transport",
+      "constraint": "Identity, direction, temporal support, provenance and uncertainty.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DI-OP05",
+      "finding": "DI02",
+      "name": "review_temporal_record_connections",
+      "intent": "planning",
+      "related_legacy_operation": "trace_material_transformation",
+      "constraint": "Record-review candidates only; no inferred biological transmission.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DI-OP06",
+      "finding": "DI02",
+      "name": "verify_contact_projection_authority",
+      "intent": "verification",
+      "related_legacy_operation": "scoped_observer_revocation",
+      "constraint": "Scoped review access, no real restriction or control effect.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DI-OP07",
+      "finding": "DI03",
+      "name": "resolve_versioned_intervention_classification",
+      "intent": "verification",
+      "related_legacy_operation": "spray",
+      "constraint": "Unknown classification remains unresolved; labels and group identity not authorization.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DI-OP08",
+      "finding": "DI03",
+      "name": "record_intervention_outcome_evidence",
+      "intent": "observation",
+      "related_legacy_operation": "inspect_treatment_outcome",
+      "constraint": "Independent scoped outcome observations, not presumed effectiveness.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DI-OP09",
+      "finding": "DI03",
+      "name": "review_intervention_history",
+      "intent": "planning",
+      "related_legacy_operation": "verify_unique_treated_area",
+      "constraint": "Qualified review only, no real treatment recommendations or parameter selection.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DI-OP10",
+      "finding": "DI04",
+      "name": "record_scoped_product_hold",
+      "intent": "authority",
+      "related_legacy_operation": "review_quality_lot",
+      "constraint": "Independent authority, explicit scope and time, no native default change.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DI-OP11",
+      "finding": "DI04",
+      "name": "reconcile_lot_production_history",
+      "intent": "reconciliation",
+      "related_legacy_operation": "trace_material_transformation",
+      "constraint": "Historical eligibility persists as evidence; no retroactive release on expiry.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DI-OP12",
+      "finding": "DI04",
+      "name": "verify_scoped_product_release_review",
+      "intent": "verification",
+      "related_legacy_operation": "market_delivery",
+      "constraint": "Identity, applicable history, revision and competent review; no sale or transfer implied.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    }
+  ],
+  "gate_routes": {
+    "DI-G01": "DI01",
+    "DI-G02": "DI01",
+    "DI-G03": "DI01",
+    "DI-G04": "DI01",
+    "DI-G05": "DI02",
+    "DI-G06": "DI02",
+    "DI-G07": "DI02",
+    "DI-G08": "DI03",
+    "DI-G09": "DI03",
+    "DI-G10": "DI03",
+    "DI-G11": "DI04",
+    "DI-G12": "DI04",
+    "DI-G13": "DI04",
+    "DI-G14": null
+  },
+  "closure": {
+    "successive_zero_material_passes": 0,
+    "saturated": false,
+    "prior_five_partial_tracks": [
+      "G01",
+      "G02",
+      "G03",
+      "G30",
+      "G38"
+    ],
+    "controller_submissions": 0,
+    "production_gates_closed": 0
+  },
+  "evidence_overlay": {
+    "path": "experiments/discovery-i-health-results.json",
+    "sha256": "a9fd5b636f5084f9a2fb041027bf1d09596e1eceb51e9471a20be11d27781b2e",
+    "script": "experiments/discovery_i_health_oracle.py",
+    "script_sha256": "5e95dab059c01f17512f5e3cc6e1f313a1d539d32cefb00fcc6e479e15be72dc",
+    "kind": "numerical_reference",
+    "status": "executed_twice_identical_bytes",
+    "candidate_packages": [
+      "P03",
+      "P04",
+      "P07",
+      "P09",
+      "P12",
+      "P13",
+      "P14",
+      "P17"
+    ]
+  },
+  "pass": "I"
+}

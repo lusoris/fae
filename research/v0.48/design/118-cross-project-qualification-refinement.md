@@ -1,0 +1,10 @@
+# 118 — Qualification refinement
+
+- Keep source identity, package identity, release bytes, features, selected platform, and legal distribution scope separate. No dependency promoted based on a repository name, blob, claim, or manifest alone.
+- Existing software capability inventory is a potential index for requirements → package API → resolved release → verification receipts. Never substitute software capabilities for discovered machine operation applicability. Reuse prior receipts rather than rediscover them.
+- Semantic overlap record: required contract, source refs, existing owner, exact/near/similar pattern, pre/postconditions, typed units/clocks, side effects, error and resource semantics, proposed disposition, independent test, review/rollback. A clone is a lead, not an instruction to delete. Keep historical format readers and immutable artifacts intact.
+- Canonical JSON: one owner for a qualified common format; preserve historical bytes and signature domain separation, bounded input admission and actual trust policy. Cistula digest != JSON canonicalization != signed receipt != native physical effect acknowledgement. Domain records remain FAE-owned.
+- Energy: hardware counter arithmetic may be a shared primitive; meters and simulated power are distinct evidence. Explicit range, rollover/reset ambiguity, interval, calibration, precision and device scope. No implicit fallback from missing measurement to zero. No unconditional dependency on Aegis or GPU services.
+- Lifecycle: reuse governance/release patterns, not OS slot assumptions for save data. Scientific validation and FAE physical-state transitions stay distinct. Fixed threshold gate is not multiobjective optimization.
+- Tooling: preserve exact source inputs and independent oracles; when adopting Cistula, qualify selected calls (timeouts, durability, parsing and platform); benchmark low-level calls remain intentionally independent. No production copies imported here.
+- Six-task intake unchanged, one active by default, existing work keys and prerequisite states retained. This is read-only research evidence, not controller scheduling or an API migration.

@@ -1,0 +1,1144 @@
+{
+  "version": "0.18",
+  "date": "2026-11-29",
+  "scope": "Authenticated GitHub connector owner and organization_member affiliation enumerations, 20 + 40 entries; other installations list narrower. Public repos only in these results. Not a full fleet clone or build audit. Blob hashes identify read content, not commits/releases.",
+  "repositories": [
+    {
+      "repository": "lusoris/.github",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "lusoris/argo-cd",
+      "visibility_reported": "public",
+      "archived": true,
+      "default_branch": "master",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "lusoris/code-review-skill",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "lusoris/configarr",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "lusoris/controller-tools",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X037"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "lusoris/embodied",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "lusoris/fileflows-real-image",
+      "visibility_reported": "public",
+      "archived": true,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "lusoris/helm-charts",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "lusoris/hindsight",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X039"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "lusoris/llama-swap",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X038"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "lusoris/lusoris",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "lusoris/model_server",
+      "visibility_reported": "public",
+      "archived": true,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "lusoris/pact-go",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "master",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "lusoris/paperclip",
+      "visibility_reported": "public",
+      "archived": true,
+      "default_branch": "master",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "lusoris/paperclip-aperture",
+      "visibility_reported": "public",
+      "archived": true,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "lusoris/pytapo",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "lusoris/rhizomorph",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X022",
+        "X023"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "lusoris/SnatchArr",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "lusoris/VibeSec-Skill",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "lusoris/Vulkan-ValidationLayers",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "cordanaLLM/.github",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "golusoris/.github",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "jellysin/.github",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "jellysin/plugin-lastfm",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "jellysin/plugin-snatcharr",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "jellysin/plugin-trakt",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "jellysin/release-helper",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "jellysin/release-helper-sandbox",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "jellysin/repo",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "plurano/.github",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "plurano/amussis",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X001",
+        "X002"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "plurano/cistula",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X008",
+        "X009"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "plurano/goenvoy",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X032"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "plurano/golusoris",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X012",
+        "X013"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "plurano/horistes",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X010"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "plurano/peritia",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X011"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "plurano/saeptum",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X005",
+        "X006",
+        "X007"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "plurano/sveltesentio",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X014"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "plurano/template-native-gpu",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X033"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "plurano/tornus",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X003",
+        "X004"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "tekmora/.github",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "tekmora/20-watts-was-enough",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X020",
+        "X021"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "tekmora/Aegis-OS",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X024",
+        "X025",
+        "X026"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "tekmora/diallak",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X034"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "tekmora/epitrop",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X017",
+        "X018"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "tekmora/imago",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X036"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "tekmora/knowledge",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X019"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "tekmora/nucleus",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X035"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "tekmora/praetor",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X015",
+        "X016"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "vidiko/.github",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "vidiko/alveus",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X031"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "vidiko/FFmpeg",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "master",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "vidiko/ffmpeg-patches",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "vidiko/homebrew-tap",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "vidiko/netflix-vmaf-contributions",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "master",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "vidiko/pelorus",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "master",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X030"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "vidiko/torcul",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "main",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X027",
+        "X028"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "vidiko/vmafx",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "master",
+      "evidence_status": "targeted_file_screen",
+      "receipts": [
+        "X029"
+      ],
+      "next": "verify focused interface, exact ref, license, tests and dependency closure if needed"
+    },
+    {
+      "repository": "vidiko/zimg",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "master",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    },
+    {
+      "repository": "VMAFx/.github",
+      "visibility_reported": "public",
+      "archived": false,
+      "default_branch": "master",
+      "evidence_status": "inventory_only",
+      "receipts": [],
+      "next": "metadata-only; classify relevance before code search, do not assume reusable or irrelevant"
+    }
+  ],
+  "receipts": [
+    {
+      "id": "X001",
+      "repository": "plurano/amussis",
+      "path": "crates/amussis-decision/src/lib.rs",
+      "blob_sha": "88e441fdd31c3af9e268c0623a4bad6b10ee3ffd",
+      "ref": "default_branch_at_read",
+      "evidence_level": "source",
+      "observed": "Bounded decisions, risk tier, maker/checker, timeout, kill switch; durable sink not built.",
+      "fae_owner": "M09/M10",
+      "disposition": "evaluate",
+      "gate": "Map game authority to adapter; never use decision library as sole collision or physical safety layer.",
+      "url": "https://github.com/plurano/amussis/blob/main/crates/amussis-decision/src/lib.rs"
+    },
+    {
+      "id": "X002",
+      "repository": "plurano/amussis",
+      "path": "Cargo.toml",
+      "blob_sha": "71b308461787a160751180bbdbc4f60da1c3b3d9",
+      "ref": "default_branch_at_read",
+      "evidence_level": "manifest",
+      "observed": "v0.2.0 workspace, EUPL-1.2, decision+WASM; Rust toolchain floor as declared.",
+      "fae_owner": "M09/M10",
+      "disposition": "evaluate",
+      "gate": "Check actual release/checksum, ABI, platform and WASM host effects.",
+      "url": "https://github.com/plurano/amussis/blob/main/Cargo.toml"
+    },
+    {
+      "id": "X003",
+      "repository": "plurano/tornus",
+      "path": "crates/tornus-geometry/src/lib.rs",
+      "blob_sha": "8b4ac4b816bd0e9111ad0300134b92435d69884b",
+      "ref": "default_branch_at_read",
+      "evidence_level": "source",
+      "observed": "Fixed-point micrometre lengths, BRep/mesh bounds, solver admission; no CAD kernel, mesher, file loading or solver.",
+      "fae_owner": "M03/M09",
+      "disposition": "extend_existing_if_fit",
+      "gate": "Test units and geometry bounds only; do not treat as trajectory/collision or CAD implementation.",
+      "url": "https://github.com/plurano/tornus/blob/main/crates/tornus-geometry/src/lib.rs"
+    },
+    {
+      "id": "X004",
+      "repository": "plurano/tornus",
+      "path": "Cargo.toml",
+      "blob_sha": "918f0f0115d82d8bee698964fcce842c794611eb",
+      "ref": "default_branch_at_read",
+      "evidence_level": "manifest",
+      "observed": "One tornus-geometry workspace member; 0.1.0 EUPL-1.2.",
+      "fae_owner": "M03",
+      "disposition": "evaluate",
+      "gate": "README status stale relative to source; no release assumed.",
+      "url": "https://github.com/plurano/tornus/blob/main/Cargo.toml"
+    },
+    {
+      "id": "X005",
+      "repository": "plurano/saeptum",
+      "path": "crates/saeptum-capsule/src/lib.rs",
+      "blob_sha": "c00870f02a8e54f8a0e65c694848dfbf007ed7c0",
+      "ref": "default_branch_at_read",
+      "evidence_level": "source",
+      "observed": "Bounded controller/registry; no actual isolation.",
+      "fae_owner": "M18",
+      "disposition": "optional",
+      "gate": "Never present a registry row as a sandbox.",
+      "url": "https://github.com/plurano/saeptum/blob/main/crates/saeptum-capsule/src/lib.rs"
+    },
+    {
+      "id": "X006",
+      "repository": "plurano/saeptum",
+      "path": "crates/saeptum-microvm/src/lib.rs",
+      "blob_sha": "496e666c16fccb47f23e96ff80e5a4f515fe417d",
+      "ref": "default_branch_at_read",
+      "evidence_level": "source",
+      "observed": "Firecracker/KVM process and vsock bounded exchange; no jailer, not production isolation proof.",
+      "fae_owner": "M18",
+      "disposition": "optional",
+      "gate": "Linux-only capability/budget review, not a game dependency.",
+      "url": "https://github.com/plurano/saeptum/blob/main/crates/saeptum-microvm/src/lib.rs"
+    },
+    {
+      "id": "X007",
+      "repository": "plurano/saeptum",
+      "path": "Cargo.toml",
+      "blob_sha": "d9ca4a84a6b51cf0863f96d9f6d33911f83d5cb3",
+      "ref": "default_branch_at_read",
+      "evidence_level": "manifest",
+      "observed": "0.1.0 workspace; capsule and microvm crates.",
+      "fae_owner": "M18",
+      "disposition": "optional",
+      "gate": "Avoid porting Epitrop sandbox separately.",
+      "url": "https://github.com/plurano/saeptum/blob/main/Cargo.toml"
+    },
+    {
+      "id": "X008",
+      "repository": "plurano/cistula",
+      "path": "src/cistula/__init__.py",
+      "blob_sha": "37999e4f7a0f824faa8543358f10f2d16bae390e",
+      "ref": "default_branch_at_read",
+      "evidence_level": "source",
+      "observed": "Exported strict JSON/JSONL, hashes, atomic writes, staged paths, bounded child process.",
+      "fae_owner": "M18",
+      "disposition": "evaluate",
+      "gate": "Reuse after platform and license validation; keep experiments stand-alone until dependency selected.",
+      "url": "https://github.com/plurano/cistula/blob/main/src/cistula/__init__.py"
+    },
+    {
+      "id": "X009",
+      "repository": "plurano/cistula",
+      "path": "pyproject.toml",
+      "blob_sha": "9aecf6d506d3f7c8fd9878b33bd2ae08270f0991",
+      "ref": "default_branch_at_read",
+      "evidence_level": "manifest",
+      "observed": "0.1.0, >=3.11, zero runtime deps, EUPL-1.2; Linux classifier.",
+      "fae_owner": "M18",
+      "disposition": "evaluate",
+      "gate": "Test Windows/macOS support and process-group semantics; no assumption.",
+      "url": "https://github.com/plurano/cistula/blob/main/pyproject.toml"
+    },
+    {
+      "id": "X010",
+      "repository": "plurano/horistes",
+      "path": ".github/workflows/licence.yml",
+      "blob_sha": "9d8f08070009b17af0bd7aa6bd9d9dddc6758f2a",
+      "ref": "default_branch_at_read",
+      "evidence_level": "source",
+      "observed": "Reusable workflow_call with minimal read permissions, Linux runner check and REUSE lint.",
+      "fae_owner": "M18/governance",
+      "disposition": "evaluate",
+      "gate": "Pin commit, preserve external host exceptions and platform requirements.",
+      "url": "https://github.com/plurano/horistes/blob/main/.github/workflows/licence.yml"
+    },
+    {
+      "id": "X011",
+      "repository": "plurano/peritia",
+      "path": "install-set.txt",
+      "blob_sha": "e8a1bcd3c690dec83570ca360b629621639ac4a3",
+      "ref": "default_branch_at_read",
+      "evidence_level": "source",
+      "observed": "18 curated skill names; includes experimental design, premise/verification and peer review.",
+      "fae_owner": "development",
+      "disposition": "evaluate",
+      "gate": "Select rather than flood agent contexts; verify pinned release and upstream notices.",
+      "url": "https://github.com/plurano/peritia/blob/main/install-set.txt"
+    },
+    {
+      "id": "X012",
+      "repository": "plurano/golusoris",
+      "path": "core/go.mod",
+      "blob_sha": "1d5bef1b8935c92503689b17d481c98dc84d182b",
+      "ref": "default_branch_at_read",
+      "evidence_level": "manifest",
+      "observed": "Separate Go core module; declared dependencies and older namespace.",
+      "fae_owner": "M17/M18",
+      "disposition": "optional",
+      "gate": "Only needed module; no Go backend requirement for base game or Rust core.",
+      "url": "https://github.com/plurano/golusoris/blob/main/core/go.mod"
+    },
+    {
+      "id": "X013",
+      "repository": "plurano/golusoris",
+      "path": "README.md",
+      "blob_sha": "63868d60986dff96f669276b8fa3d499600719ec",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Modular Fx backend and API conventions.",
+      "fae_owner": "M17/M18",
+      "disposition": "optional",
+      "gate": "Benchmark module closure and compare minimal alternative.",
+      "url": "https://github.com/plurano/golusoris/blob/main/README.md"
+    },
+    {
+      "id": "X014",
+      "repository": "plurano/sveltesentio",
+      "path": "README.md",
+      "blob_sha": "d81ecdd3cbf16eb26379ed9913cf3371bc28ec2e",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "SvelteKit opt-in core, query, API, UI packages.",
+      "fae_owner": "M17",
+      "disposition": "optional",
+      "gate": "Verify manifests, packages, licenses and browser budget; separate Lua HUD.",
+      "url": "https://github.com/plurano/sveltesentio/blob/main/README.md"
+    },
+    {
+      "id": "X015",
+      "repository": "tekmora/praetor",
+      "path": "README.md",
+      "blob_sha": null,
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Repository fleet governance and canonical AGENTS.md/context generation.",
+      "fae_owner": "development",
+      "disposition": "evaluate",
+      "gate": "Existing owner; avoid competing FAE governance framework. README blob not retained in this receipt.",
+      "url": "https://github.com/tekmora/praetor/blob/main/README.md"
+    },
+    {
+      "id": "X016",
+      "repository": "tekmora/praetor",
+      "path": "go.mod",
+      "blob_sha": "3f04a2795af4607b05d2850f43b904c87aa033c7",
+      "ref": "default_branch_at_read",
+      "evidence_level": "manifest",
+      "observed": "Go module declares legacy cordanaLLM path and toolchain.",
+      "fae_owner": "development",
+      "disposition": "evaluate",
+      "gate": "Verify canonical identity after transfer and exact release.",
+      "url": "https://github.com/tekmora/praetor/blob/main/go.mod"
+    },
+    {
+      "id": "X017",
+      "repository": "tekmora/epitrop",
+      "path": "README.md",
+      "blob_sha": "5c34a92d9c9bbddbdfc652e8a8b2620490d81e30",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Early Git-native task graph, signed event log, sandboxed agent slots, budgets, effect tracking; Go internal packages.",
+      "fae_owner": "development",
+      "disposition": "evaluate",
+      "gate": "Use external service/CLI/approved interface, not direct internal imports or in-game scheduler.",
+      "url": "https://github.com/tekmora/epitrop/blob/main/README.md"
+    },
+    {
+      "id": "X018",
+      "repository": "tekmora/epitrop",
+      "path": "go.mod",
+      "blob_sha": "84b2f0675e2d622e48279c37f79e3b08e1ace95f",
+      "ref": "default_branch_at_read",
+      "evidence_level": "manifest",
+      "observed": "Existing Golusoris and Golusoris/core deps.",
+      "fae_owner": "development",
+      "disposition": "evaluate",
+      "gate": "Reuse upstream orchestration and budgets; avoid dependency diamond.",
+      "url": "https://github.com/tekmora/epitrop/blob/main/go.mod"
+    },
+    {
+      "id": "X019",
+      "repository": "tekmora/knowledge",
+      "path": "README.md",
+      "blob_sha": "6133605ca392d5e5f82d46a594a6d7222beb7a8b",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Archeion registry, snapshots, retrieval, evidence verification, MCP.",
+      "fae_owner": "M18",
+      "disposition": "evaluate",
+      "gate": "Check schemas, CLI, evidence admission and version; no second canonical registry.",
+      "url": "https://github.com/tekmora/knowledge/blob/main/README.md"
+    },
+    {
+      "id": "X020",
+      "repository": "tekmora/20-watts-was-enough",
+      "path": "concept/01-working-architecture.md",
+      "blob_sha": "87ae2f5e777f3ed7b69c6a7b692c64047b7b6057",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Fast execution, adaptation and maintenance on separate timescales with energy/latency/risk budgets.",
+      "fae_owner": "M11/M13/M18",
+      "disposition": "research_reuse",
+      "gate": "Reapply scoped mechanism and benchmarks; no integrated AI or qualified workstation performance assumed.",
+      "url": "https://github.com/tekmora/20-watts-was-enough/blob/main/concept/01-working-architecture.md"
+    },
+    {
+      "id": "X021",
+      "repository": "tekmora/20-watts-was-enough",
+      "path": "concept/90-research-roadmap.md",
+      "blob_sha": "840a3ea815c8e597edccb1065724c0c9722bfa55",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Research iteration and workstreams.",
+      "fae_owner": "M18",
+      "disposition": "research_reuse",
+      "gate": "Link hypotheses/evidence, avoid duplicating experiment registry.",
+      "url": "https://github.com/tekmora/20-watts-was-enough/blob/main/concept/90-research-roadmap.md"
+    },
+    {
+      "id": "X022",
+      "repository": "lusoris/rhizomorph",
+      "path": "README.md",
+      "blob_sha": "cdd07676533c29865c259b8d1623d2340dc9d1ce",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Design-stage local-first building automation, priority array and leased commands; no engine code/release per README.",
+      "fae_owner": "M01/M07/M12/M14",
+      "disposition": "coordinate",
+      "gate": "Common building point/lease/quality semantics; no runtime dependency on plan.",
+      "url": "https://github.com/lusoris/rhizomorph/blob/main/README.md"
+    },
+    {
+      "id": "X023",
+      "repository": "lusoris/rhizomorph",
+      "path": "docs/fungal-mapping.md",
+      "blob_sha": "4124afbdc7db3c20ebc7f85edbfba6d2f61eb073",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Links fungal research audit and deficit-capability routing candidate 013 in 20 Watts; explicitly distinguishes analogies and components.",
+      "fae_owner": "M07/M08/M18",
+      "disposition": "research_reuse",
+      "gate": "Same mechanism registry and shared experiment where transferable; agricultural constraints and null model.",
+      "url": "https://github.com/lusoris/rhizomorph/blob/main/docs/fungal-mapping.md"
+    },
+    {
+      "id": "X024",
+      "repository": "tekmora/Aegis-OS",
+      "path": "Cargo.toml",
+      "blob_sha": "979a0a0e0dbbfe3906e58a431e265788a625435b",
+      "ref": "default_branch_at_read",
+      "evidence_level": "manifest",
+      "observed": "19 workspace members, amussis 0.2.0 and revision-pinned Saeptum/Tornus dependencies.",
+      "fae_owner": "development",
+      "disposition": "precedent",
+      "gate": "Existing shared-library extraction, not whole OS dependency.",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/main/Cargo.toml"
+    },
+    {
+      "id": "X025",
+      "repository": "tekmora/Aegis-OS",
+      "path": "crates/aegis-hephaestus/Cargo.toml",
+      "blob_sha": "0ed518aa7282b7b3c65b79f899ea9f4dc4d8b073",
+      "ref": "default_branch_at_read",
+      "evidence_level": "manifest",
+      "observed": "tornus-geometry.workspace = true.",
+      "fae_owner": "M03",
+      "disposition": "precedent",
+      "gate": "Use adapter approach; no duplicate geometry admission.",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/main/crates/aegis-hephaestus/Cargo.toml"
+    },
+    {
+      "id": "X026",
+      "repository": "tekmora/Aegis-OS",
+      "path": "crates/aegis-justitia/Cargo.toml",
+      "blob_sha": "470979b5777b90af02c651d83d52b13f5a570813",
+      "ref": "default_branch_at_read",
+      "evidence_level": "manifest",
+      "observed": "amussis-decision.workspace = true and optional jsonl feature.",
+      "fae_owner": "M09",
+      "disposition": "precedent",
+      "gate": "Separate domain contract from extracted library.",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/main/crates/aegis-justitia/Cargo.toml"
+    },
+    {
+      "id": "X027",
+      "repository": "vidiko/torcul",
+      "path": "crates/torcul-job/src/lib.rs",
+      "blob_sha": "5f95d06ee36a8fa1912bedd565498d12de752c53",
+      "ref": "default_branch_at_read",
+      "evidence_level": "source",
+      "observed": "Media-specific durable job schemas, plan/stage/apply; depends on media and policy crates, no runner.",
+      "fae_owner": "M06/M10",
+      "disposition": "pattern_only",
+      "gate": "Do not import media job model into farm state machine.",
+      "url": "https://github.com/vidiko/torcul/blob/main/crates/torcul-job/src/lib.rs"
+    },
+    {
+      "id": "X028",
+      "repository": "vidiko/torcul",
+      "path": "Cargo.toml",
+      "blob_sha": "7b4d596f0bdfaa0d504cfb21d455d003e622869e",
+      "ref": "default_branch_at_read",
+      "evidence_level": "manifest",
+      "observed": "Workspace media, policy, job and CLI crates.",
+      "fae_owner": "M17",
+      "disposition": "optional",
+      "gate": "Media workflows only; generalize validated primitive only if genuine multi-consumer fit.",
+      "url": "https://github.com/vidiko/torcul/blob/main/Cargo.toml"
+    },
+    {
+      "id": "X029",
+      "repository": "vidiko/vmafx",
+      "path": "README.md",
+      "blob_sha": "ed30c5e41c7a3ccd5aacd4acb5b39ee21e79a7fe",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Video quality oracle, CPU/GPU backends and bindings per docs.",
+      "fae_owner": "M17/M18",
+      "disposition": "optional",
+      "gate": "Evaluate actual version and parity; VMAF not machine perception/task quality.",
+      "url": "https://github.com/vidiko/vmafx/blob/master/README.md"
+    },
+    {
+      "id": "X030",
+      "repository": "vidiko/pelorus",
+      "path": "README.md",
+      "blob_sha": "201b9dc16ec031d0da254b446640fb41dcab0614",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "GPU video preprocessing and shared side-data with VMAFx.",
+      "fae_owner": "M17",
+      "disposition": "optional",
+      "gate": "Optional recording/media pipeline, no mandatory GPU, no sensor quality guarantee.",
+      "url": "https://github.com/vidiko/pelorus/blob/master/README.md"
+    },
+    {
+      "id": "X031",
+      "repository": "vidiko/alveus",
+      "path": "README.md",
+      "blob_sha": "0890935c8a558abab5cd846b967549cd3cc0c8ab",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Clean-room media framework planning, no framework code yet per README.",
+      "fae_owner": "M17",
+      "disposition": "defer",
+      "gate": "No current dependency; preserve clean-room boundaries.",
+      "url": "https://github.com/vidiko/alveus/blob/main/README.md"
+    },
+    {
+      "id": "X032",
+      "repository": "plurano/goenvoy",
+      "path": "README.md",
+      "blob_sha": "43522a52fe983a94c6f16da9892a5843d04b3314",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Pure stdlib media service clients with context/timeouts.",
+      "fae_owner": "M17",
+      "disposition": "pattern_only",
+      "gate": "Reuse patterns or exact needed client, no agriculture service API implied.",
+      "url": "https://github.com/plurano/goenvoy/blob/main/README.md"
+    },
+    {
+      "id": "X033",
+      "repository": "plurano/template-native-gpu",
+      "path": "README.md",
+      "blob_sha": "d8cff8bc24645634a4d0e750ff26aacce5a00c06",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "C/C++ GPU project template, deliberately trivial algorithms.",
+      "fae_owner": "M18",
+      "disposition": "pattern_only",
+      "gate": "Shared governance/build examples only if compatible; not mandatory language/toolchain.",
+      "url": "https://github.com/plurano/template-native-gpu/blob/main/README.md"
+    },
+    {
+      "id": "X034",
+      "repository": "tekmora/diallak",
+      "path": "README.md",
+      "blob_sha": "067be3c9ccee894d7cc8758f4c17fd69eeb6257e",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Community bot built, not live per README; doc excerpts and issue links.",
+      "fae_owner": "M18/community",
+      "disposition": "optional",
+      "gate": "Community support separate from gameplay and control.",
+      "url": "https://github.com/tekmora/diallak/blob/main/README.md"
+    },
+    {
+      "id": "X035",
+      "repository": "tekmora/nucleus",
+      "path": "README.md",
+      "blob_sha": "97ce3db064abf7b4ed9c091f11e725b16fb359ed",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Linux kernel forge.",
+      "fae_owner": "M18",
+      "disposition": "optional",
+      "gate": "Lab environment only, not user prerequisite.",
+      "url": "https://github.com/tekmora/nucleus/blob/main/README.md"
+    },
+    {
+      "id": "X036",
+      "repository": "tekmora/imago",
+      "path": "README.md",
+      "blob_sha": "54607d80b4e374c78971e9cbf274202ac53a0dfe",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Cloud/bare metal image forge.",
+      "fae_owner": "M18",
+      "disposition": "optional",
+      "gate": "Reproducible optional research deployment only.",
+      "url": "https://github.com/tekmora/imago/blob/main/README.md"
+    },
+    {
+      "id": "X037",
+      "repository": "lusoris/controller-tools",
+      "path": "README.md",
+      "blob_sha": "ad6e7c38f88d9fb9d0748bd537884fc128c60caa",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Kubernetes controller-tools upstream scope.",
+      "fae_owner": "M18",
+      "disposition": "exclude_core",
+      "gate": "Not Praetor or vehicle controller; no mandatory Kubernetes.",
+      "url": "https://github.com/lusoris/controller-tools/blob/main/README.md"
+    },
+    {
+      "id": "X038",
+      "repository": "lusoris/llama-swap",
+      "path": "README.md",
+      "blob_sha": "12e86e785707a99f86a811bc59ade3cbe24d7d5f",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Model server hot-swap project upstream description.",
+      "fae_owner": "M13/M18",
+      "disposition": "optional",
+      "gate": "Check actual fork delta; no per-vehicle LLM or mandatory inference.",
+      "url": "https://github.com/lusoris/llama-swap/blob/main/README.md"
+    },
+    {
+      "id": "X039",
+      "repository": "lusoris/hindsight",
+      "path": "README.md",
+      "blob_sha": "1d2883c81c871c2c6708c17c404a901b0ce41230",
+      "ref": "default_branch_at_read",
+      "evidence_level": "docs",
+      "observed": "Agent memory project description; external benchmark claims unverified.",
+      "fae_owner": "M13/M18",
+      "disposition": "optional",
+      "gate": "Compare Archeion and 20 Watts scopes; not authoritative farm state or causal truth.",
+      "url": "https://github.com/lusoris/hindsight/blob/main/README.md"
+    }
+  ],
+  "not_resolved": [
+    "wetbulb",
+    "thrustworthy",
+    "engineering-drafts",
+    "baukasten (historical, no adoption proposed)",
+    "private/local cluster repositories and any other repos outside returned affiliations"
+  ],
+  "constraints": [
+    "No GitHub mutations, source copying or dependency installation.",
+    "Evidence levels: inventory, docs, manifest, source; none imply runtime validation.",
+    "Release/license/toolchain/transitive dependencies and benchmark gates required before adoption.",
+    "Multiple legacy repo/module namespaces require canonicalization before pinning."
+  ],
+  "latest_qualification": {
+    "version": "0.25",
+    "path": "registers/fleet-qualification.json",
+    "scope": "30 pinned read receipts, including rereads of prior branch evidence; do not sum as unique file count"
+  },
+  "latest_qualification_followup": {
+    "version": "0.34",
+    "path": "registers/fleet-qualification-followup.json",
+    "scope": "17 additional selected pinned read receipts, nine dispositions, actual selected source overlap and local archive census; no new dependency adoption"
+  }
+}

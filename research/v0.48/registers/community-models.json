@@ -1,0 +1,140 @@
+{
+  "version": "0.26",
+  "scope": "Provisional refinements, no new owners/dependencies",
+  "families": [
+    {
+      "id": "SDK-M01",
+      "family": "data_only_authoring",
+      "owner": "M01/M02/M14",
+      "sources": [
+        "S883",
+        "S886"
+      ],
+      "gate": "SDK-G02–03",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SDK-M02",
+      "family": "native_adapter",
+      "owner": "M09/M14",
+      "sources": [
+        "S884"
+      ],
+      "gate": "SDK-G04–05",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SDK-M03",
+      "family": "content_authoring",
+      "owner": "M03/M14/M17",
+      "sources": [
+        "S470",
+        "S883"
+      ],
+      "gate": "SDK-G07",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SDK-M04",
+      "family": "version_negotiation",
+      "owner": "M01/M14/M18",
+      "sources": [
+        "S885",
+        "S886"
+      ],
+      "gate": "SDK-G06",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SDK-M05",
+      "family": "compatibility_evidence",
+      "owner": "M14/M18",
+      "sources": [
+        "S882",
+        "S887",
+        "S888"
+      ],
+      "gate": "SDK-G03,13",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SDK-M06",
+      "family": "constrained_regression",
+      "owner": "M18",
+      "sources": [
+        "S887",
+        "S888",
+        "S889"
+      ],
+      "gate": "SDK-G13–16",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SDK-M07",
+      "family": "free_distribution",
+      "owner": "M18",
+      "sources": [
+        "S92",
+        "S882"
+      ],
+      "gate": "SDK-G08,21,23",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SDK-M08",
+      "family": "optional_update_delivery",
+      "owner": "M14/M18",
+      "sources": [
+        "S890",
+        "S891"
+      ],
+      "gate": "SDK-G09–10",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SDK-M09",
+      "family": "save_migration_recovery",
+      "owner": "M10/M14/M18",
+      "sources": [
+        "S882",
+        "S891"
+      ],
+      "gate": "SDK-G11–12",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SDK-M10",
+      "family": "local_onboarding_accessibility",
+      "owner": "M17",
+      "sources": [
+        "S892"
+      ],
+      "gate": "SDK-G18–19",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SDK-M11",
+      "family": "contribution_and_security_intake",
+      "owner": "M17/M18",
+      "sources": [
+        "S892",
+        "S893",
+        "S894"
+      ],
+      "gate": "SDK-G19–20",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SDK-M12",
+      "family": "bounded_release_governance",
+      "owner": "M18",
+      "sources": [
+        "S96",
+        "S882",
+        "S885"
+      ],
+      "gate": "SDK-G17,22–23",
+      "status": "candidate_not_runtime_validated"
+    }
+  ]
+}
