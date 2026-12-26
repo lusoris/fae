@@ -200,11 +200,11 @@ TRACKED_SCAN_EXCEPTIONS = (
     ScanException(
         path=".config/lefthook/scripts/checkpoint.py",
         rule=SCAN_RULE,
-        sites=(27, 71, 72, 73),
+        sites=(26, 72, 73, 74),
         reason=(
-            "Praetor renders these validators. Line 27 fullmatches a stripped session hash. "
-            "Line 71 fullmatches an object ID after stripping Git output or splitting it into "
-            "fields. A final newline cannot reach either fullmatch. Lines 72 and 73 fullmatch "
+            "Praetor renders these validators. Line 26 fullmatches a stripped session hash. "
+            "Line 72 fullmatches an object ID after stripping Git output or splitting it into "
+            "fields. A final newline cannot reach either fullmatch. Lines 73 and 74 fullmatch "
             "repository components and ref names, respectively. A final newline can reach "
             "both via configuration strings, where fullmatch rejects it. The fix belongs in "
             "the Praetor template. Renewed as category D on 2026-12-09: the fix lies outside "

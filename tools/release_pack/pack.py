@@ -28,15 +28,21 @@ stdout through a pipe into an unlinked temporary file in bounded chunks (up to 1
 kills and reaps (5-second wait timeout) the process on timeout, error, or as soon as
 the byte count exceeds 512 MiB without writing more than 512 MiB to disk. Stages
 ``fae-<VERSION>.tar.gz`` (compressed via ``gzip.GzipFile`` with empty filename and
-``mtime=0``), ``handoff-MANIFEST.json``, and ``SHA256SUMS`` (``<sha256>  <name>`` LF
-lines sorted by file name, hashed via ``ge_mcp.pinlib.sha256_file``) inside a
+``mtime=0``), ``handoff-MANIFEST.json``, the installable mod zip ``FS25_FAE.zip`` and
+``SHA256SUMS`` (``<sha256>  <name>`` LF lines for those three files, sorted by file name,
+hashed via ``ge_mcp.pinlib.sha256_file``) inside a
 ``tempfile.mkdtemp`` directory in ``--out``'s parent, then renames it onto ``--out``
 (handling an existing empty ``--out`` on Windows and restoring it if the rename fails).
 Removes the staging directory on any failure so a refused or failed run leaves no
 staging directory, creates no new ``--out`` directory, and leaves any pre-existing
 ``--out`` directory untouched.
 
-Equal tarball and ``SHA256SUMS`` bytes hold only for the same commit packed with the
+``release_pack.mod_zip`` builds the zip from the same captured tar, so from the committed
+tree at ``HEAD``; the committed ``LICENSES/EUPL-1.2.txt`` goes in as ``LICENSE.txt``. It refuses
+the run when that text or ``mod/modDesc.xml`` is missing. The content of modDesc.xml, its
+version against ``VERSION`` included, is checked on the packed zip by ``release_pack/mod_desc.py``, not here.
+
+Equal tarball, mod zip and ``SHA256SUMS`` bytes hold only for the same commit packed with the
 same zlib build; ``SHA256SUMS`` checksums are computed from the bytes of each build,
 with no byte-equality claim across runner images. On CLI or packing failure, ``main``
 writes one ``release-pack: <reason>`` LF line to stderr and exits with status 2.
@@ -63,6 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
     from checkout_scope import tree
     from ge_mcp import pinlib
+    from release_pack import mod_zip
 finally:
     sys.path.pop(0)
 
@@ -81,8 +88,7 @@ DIST_MANIFEST_NAME = "handoff-MANIFEST.json"
 CHECKSUMS_NAME = "SHA256SUMS"
 
 
-class PackError(Exception):
-    """Raised when release packing refuses an invalid argument, tree state, or command error."""
+PackError = mod_zip.PackError
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -344,9 +350,10 @@ def _publish_staged_dir(staging_dir: Path, out_dir: Path) -> None:
 
 def write_outputs(
     out_dir: Path, tarball_name: str, tar_tmp: BinaryIO, tar_size: int, manifest_bytes: bytes,
+    *, prefix: str,
 ) -> None:
-    """Stage tarball, handoff-MANIFEST.json, and SHA256SUMS next to out_dir, then rename into place."""
-    asset_names = sorted((tarball_name, DIST_MANIFEST_NAME))
+    """Stage tarball, handoff-MANIFEST.json, mod zip and SHA256SUMS next to out_dir, then rename into place."""
+    asset_names = sorted((tarball_name, DIST_MANIFEST_NAME, mod_zip.ZIP_NAME))
     try:
         staging_dir = Path(
             tempfile.mkdtemp(prefix=f".{out_dir.name}.staging-", dir=out_dir.parent)
@@ -355,10 +362,11 @@ def write_outputs(
         raise PackError(f"cannot create staging directory in {out_dir.parent}: {exc}") from exc
     published = False
     try:
+        mod_zip.write_mod_zip(tar_tmp, prefix, staging_dir / mod_zip.ZIP_NAME)
         write_deterministic_gzip(tar_tmp, tar_size, staging_dir / tarball_name)
         (staging_dir / DIST_MANIFEST_NAME).write_bytes(manifest_bytes)
         lines: list[str] = []
-        # Hash each of the two staged release files in sorted filename order.
+        # Hash each of the three staged release files in sorted filename order.
         for name in asset_names:
             digest = pinlib.sha256_file(staging_dir / name)
             lines.append(f"{digest}  {name}\n")
@@ -393,10 +401,14 @@ def pack_release(
     version = resolve_version(commit, env)
     manifest_bytes = read_manifest_bytes(repo_root)
     tarball_name = f"fae-{version}.tar.gz"
+    prefix = f"fae-{version}/"
     try:
         with tempfile.TemporaryFile() as tar_tmp:
-            tar_size = capture_git_tar(repo_root, git_env, f"fae-{version}/", tar_tmp)
-            write_outputs(out_dir, tarball_name, tar_tmp, tar_size, manifest_bytes)
+            tar_size = capture_git_tar(repo_root, git_env, prefix, tar_tmp)
+            write_outputs(
+                out_dir, tarball_name, tar_tmp, tar_size, manifest_bytes,
+                prefix=prefix,
+            )
     except OSError as exc:
         raise PackError(f"cannot open temporary archive file: {exc}") from exc
     return out_dir
