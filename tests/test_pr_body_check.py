@@ -7,7 +7,8 @@ temporary directory; no fixture files are stored on disk. Negative cases replay
 the missing-section and stale-verification-count pull request body shapes as
 well as each individual rule R0-R5 and code-fence refusal. The PR13_WARNED and
 PR19_WARNED fixtures are reduced from the bodies CodeRabbit warned on in pull
-requests 13 and 19 (issue 34).
+requests 13 and 19 (issue 34). ImportIsolation checks that importing this module
+without os.O_NOFOLLOW and os.O_NONBLOCK succeeds and does not load test_secret_scope.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from typing import NamedTuple
 from unittest import mock
 from unittest.mock import patch
 
+from draft_stop_step import DRAFT_STOP_STEP_LINES
 from tool_loader import load_tool
 import test_required_triggers
 import test_workflow_pins
@@ -45,6 +47,7 @@ HEAD = "efcf1f5a9bc0123456789abcdef0123456789abc"
 # CommonMark 0.31.2 §2.1 Unicode whitespace beyond tab, LF, FF, CR and U+0020.
 UNICODE_SPACES = ("\u00a0", "\u1680", "\u2003", "\u2007", "\u2009", "\u200a", "\u202f", "\u205f", "\u3000")
 STALE = "1a2b3c4"
+IMPORT_CHILD_TIMEOUT_S = 60
 
 
 def default_items(verify_suffix: str | None = None) -> list[str]:
@@ -1978,33 +1981,64 @@ def _parse_step(raw_lines: list[str]) -> WorkflowStep:
     )
 
 
-# The exact job-level condition of pr-body.yml: drafts are skipped, and so are pull requests opened by the login
-# renovate[bot] (decision fae-renovate-pr-body-scope-20261209); every other author keeps the check. GitHub ignores
-# case when it compares strings in an expression; logins are unique regardless of case.
-JOB_CONDITION = (
-    "    if: github.event.pull_request.draft != true && github.event.pull_request.user.login != 'renovate[bot]'"
-)
+# The exact job-level condition of pr-body.yml: only pull requests opened by the login renovate[bot] are skipped
+# (decision fae-renovate-pr-body-scope-20261209); every other author keeps the check. GitHub ignores case when it
+# compares strings in an expression; logins are unique regardless of case. A draft is stopped by step 0.
+JOB_CONDITION = "    if: github.event.pull_request.user.login != 'renovate[bot]'"
 
 
-def _parse_workflow_steps(lines: list[str]) -> tuple[list[WorkflowStep], list[str]]:
-    """Verify the exact job-level draft and Renovate condition (JOB_CONDITION) and parse steps under `    steps:`."""
+# Compared: the lines between `  pr-body:` and `    steps:` must equal JOB_LINES exactly, and every non-blank line
+# after `    steps:` (comments included) must be indented by at least 6 spaces, so no job key, further job or
+# top-level key follows the steps. Lines above `  pr-body:` are not compared here.
+JOB_LINES = ("    name: PR body check", JOB_CONDITION, "    runs-on: ubuntu-26.04", "    timeout-minutes: 5")
+
+
+def _job_line_faults(lines: list[str]) -> list[str]:
+    """Report a wrong condition before runs-on, and once any other job-line difference or key after the steps."""
     faults: list[str] = []
+    seen = list(lines)
     runs_on = [i for i, line in enumerate(lines) if line.startswith("    runs-on:")]
     if len(runs_on) != 1 or runs_on[0] == 0:
         faults.append("expected exactly one runs-on line after job-level if")
     elif lines[runs_on[0] - 1] != JOB_CONDITION:
-        faults.append("missing job-level draft condition before runs-on")
+        faults.append("missing job-level author condition before runs-on")
+        seen[runs_on[0] - 1] = JOB_CONDITION
+    job: list[str] = []
+    after: list[str] = []
+    if "  pr-body:" in seen and "    steps:" in seen:
+        steps_at = seen.index("    steps:")
+        job = seen[seen.index("  pr-body:") + 1 : steps_at]
+        after = seen[steps_at + 1 :]
+    outside = any(line.strip() and len(line) - len(line.lstrip(" ")) < 6 for line in after)
+    if tuple(job) != JOB_LINES or outside:
+        faults.append("pr-body job lines differ from the expected keys")
+    return faults
+
+
+def _parse_workflow_steps(lines: list[str]) -> tuple[list[WorkflowStep], list[str]]:
+    """Verify the job lines and the exact draft stop as step 0, then parse the steps under `    steps:`.
+
+    A missing draft stop is reported once and its expected lines stand in, so later step indices stay aligned."""
+    faults = _job_line_faults(lines)
     if "    steps:" not in lines:
         return [], [*faults, "missing steps: block"]
     steps_idx = lines.index("    steps:")
+    preamble: list[str] = []
     buckets: list[list[str]] = []
     for step_line in lines[steps_idx + 1 :]:
-        if "draft" in step_line.lower():
-            faults.append("step mentions draft")
         if step_line.startswith("      - "):
             buckets.append([step_line])
         elif buckets:
             buckets[-1].append(step_line)
+        else:
+            preamble.append(step_line)
+    draft_stop = list(DRAFT_STOP_STEP_LINES)
+    if not buckets or buckets[0] != draft_stop:
+        faults.append("step 0 draft stop")
+    if not buckets or buckets[0][0] != draft_stop[0]:
+        buckets.insert(0, draft_stop)
+    later = itertools.chain(preamble, *buckets[1:])
+    faults.extend("step mentions draft" for line in later if "draft" in line.lower())
     return [_parse_step(bucket) for bucket in buckets], faults
 
 
@@ -2033,7 +2067,7 @@ def _step_run_and_if_faults(steps: list[WorkflowStep]) -> list[str]:
     faults.extend(
         f"step {i} carries unexpected if: {step.step_if}"
         for i, step in enumerate(steps)
-        if step.step_if and i not in (2, 3)
+        if step.step_if and i not in (0, 3, 4)
     )
     return faults
 
@@ -2041,8 +2075,8 @@ def _step_run_and_if_faults(steps: list[WorkflowStep]) -> list[str]:
 def _step_faults(steps: list[WorkflowStep]) -> list[str]:
     """Check base checkout, bootstrap fallback/warning, API body read and check invocation."""
     faults = _step_run_and_if_faults(steps)
-    if len(steps) != 6:
-        return [*faults, f"expected 6 steps, found {len(steps)}"]
+    if len(steps) != 7:
+        return [*faults, f"expected 7 steps, found {len(steps)}"]
     boot = "steps.base.outputs.present != 'true'"
     api_env = {
         "GH_TOKEN": "${{ github.token }}",
@@ -2072,12 +2106,12 @@ def _step_faults(steps: list[WorkflowStep]) -> list[str]:
         '  --event "${RUNNER_TEMP}/pr-event.json" --expect-head "${HEAD_SHA}"',
     ]
     checks = (
-        (_is_pinned_checkout(steps[0], "${{ github.event.pull_request.base.sha }}"), "step 0 base checkout"),
-        (steps[1].step_id == "base" and steps[1].run_text.strip().splitlines() == base_run, "step 1 base probe"),
-        (_is_pinned_checkout(steps[2], "${{ github.event.pull_request.head.sha }}", boot), "step 2 bootstrap checkout"),
-        (steps[3].step_if == boot and _contains_all(steps[3].run_text, warn_needles), "step 3 bootstrap warning"),
-        (steps[4].env_map == api_env and steps[4].run_text.strip().splitlines() == api_run, "step 4 API event read"),
-        (steps[5].env_map == head_env and steps[5].run_text.strip().splitlines() == check_run, "step 5 check command"),
+        (_is_pinned_checkout(steps[1], "${{ github.event.pull_request.base.sha }}"), "step 1 base checkout"),
+        (steps[2].step_id == "base" and steps[2].run_text.strip().splitlines() == base_run, "step 2 base probe"),
+        (_is_pinned_checkout(steps[3], "${{ github.event.pull_request.head.sha }}", boot), "step 3 bootstrap checkout"),
+        (steps[4].step_if == boot and _contains_all(steps[4].run_text, warn_needles), "step 4 bootstrap warning"),
+        (steps[5].env_map == api_env and steps[5].run_text.strip().splitlines() == api_run, "step 5 API event read"),
+        (steps[6].env_map == head_env and steps[6].run_text.strip().splitlines() == check_run, "step 6 check command"),
     )
     faults.extend(msg for ok, msg in checks if not ok)
     return faults
@@ -2133,8 +2167,8 @@ class TemplateSync(unittest.TestCase):
         """Checkout, permissions and expression mutations each yield their own fault."""
         wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
         good = wf_path.read_text(encoding="utf-8")
-        # The inline-run plant sits on step 3, whose content check reads needles, so the
-        # mutation keeps one cause; step 1 is compared line by line and would add a second.
+        # The inline-run plant sits on step 4, whose content check reads needles, so the
+        # mutation keeps one cause; step 2 is compared line by line and would add a second.
         warn_run = (
             "        run: |\n"
             "          printf '::warning title=PR body bootstrap::%s%s\\n' \\\n"
@@ -2151,17 +2185,17 @@ class TemplateSync(unittest.TestCase):
             (
                 "missing_base_ref",
                 good.replace("          ref: ${{ github.event.pull_request.base.sha }}\n", "", 1),
-                "step 0 base checkout",
+                "step 1 base checkout",
             ),
             (
                 "missing_bootstrap_checkout_if",
                 good.replace("        if: steps.base.outputs.present != 'true'\n", "", 1),
-                "step 2 bootstrap checkout",
+                "step 3 bootstrap checkout",
             ),
             (
                 "missing_bootstrap_warning_if",
                 "".join(good.rsplit("        if: steps.base.outputs.present != 'true'\n", 1)),
-                "step 3 bootstrap warning",
+                "step 4 bootstrap warning",
             ),
             ("missing_contents_read", good.replace("  contents: read\n", "", 1), permissions),
             ("missing_pull_requests_read", good.replace("  pull-requests: read\n", "", 1), permissions),
@@ -2172,12 +2206,12 @@ class TemplateSync(unittest.TestCase):
                     "checking with the pull request revision ${{ github.token }}",
                     1,
                 ),
-                "step 3 run block contains ${{ expression",
+                "step 4 run block contains ${{ expression",
             ),
             (
                 "expression_in_inline_run",
                 good.replace(warn_run, inline_run, 1),
-                "step 3 run block contains ${{ expression",
+                "step 4 run block contains ${{ expression",
             ),
         )
         self._assert_workflow_mutation_faults(good, mutations)
@@ -2192,19 +2226,63 @@ class TemplateSync(unittest.TestCase):
             '--jq \'.head.sha\' > "${RUNNER_TEMP}/pr-head.txt"'
         )
         mutations = (
-            ("missing_timeout_gh_api", good.replace("timeout 60 gh api", "gh api", 1), "step 4 API event read"),
-            ("missing_event_flag", good.replace("--event ", "", 1), "step 5 check command"),
-            ("missing_expect_head_flag", good.replace(' --expect-head "${HEAD_SHA}"', "", 1), "step 5 check command"),
+            ("missing_timeout_gh_api", good.replace("timeout 60 gh api", "gh api", 1), "step 5 API event read"),
+            ("missing_event_flag", good.replace("--event ", "", 1), "step 6 check command"),
+            ("missing_expect_head_flag", good.replace(' --expect-head "${HEAD_SHA}"', "", 1), "step 6 check command"),
             (
                 "scalar_body_filter",
                 good.replace("{pull_request: {body: .body, head: {sha: .head.sha}}}", '.body // ""', 1),
-                "step 4 API event read",
+                "step 5 API event read",
             ),
             (
                 "separate_head_read",
                 good.replace(event_output, event_output + "\n          " + second_api_read, 1),
-                "step 4 API event read",
+                "step 5 API event read",
             ),
+        )
+        self._assert_workflow_mutation_faults(good, mutations)
+
+    def test_workflow_draft_stop_mutations_are_refused(self) -> None:
+        """A removed, passing, inverted or tolerated draft stop and a job-level draft skip each yield one fault."""
+        wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
+        good = wf_path.read_text(encoding="utf-8")
+        stop = "\n".join(DRAFT_STOP_STEP_LINES) + "\n"
+        condition = "        if: github.event.pull_request.draft == true\n"
+        drafted = JOB_CONDITION.replace("if: ", "if: github.event.pull_request.draft != true && ")
+        fault = "step 0 draft stop"
+        mutations = (
+            ("draft_stop_removed", good.replace(stop, "", 1), fault),
+            ("draft_stop_exits_zero", good.replace("          exit 1\n", "          exit 0\n", 1), fault),
+            ("draft_stop_inverted", good.replace(condition, condition.replace("==", "!="), 1), fault),
+            (
+                "draft_stop_continue_on_error",
+                good.replace(condition, condition + "        continue-on-error: true\n", 1),
+                fault,
+            ),
+            (
+                "job_level_draft_clause",
+                good.replace(JOB_CONDITION, drafted, 1),
+                "missing job-level author condition before runs-on",
+            ),
+        )
+        self._assert_workflow_mutation_faults(good, mutations)
+
+    def test_workflow_job_key_mutations_are_refused(self) -> None:
+        """An extra job key before or after the steps, or a second job, yields one fault."""
+        wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
+        good = wf_path.read_text(encoding="utf-8")
+        timeout = "    timeout-minutes: 5\n"
+        fault = "pr-body job lines differ from the expected keys"
+        mutations = (
+            ("job_continue_on_error", good.replace(timeout, timeout + "    continue-on-error: true\n", 1), fault),
+            (
+                "job_defaults_shell",
+                good.replace(timeout, timeout + "    defaults:\n      run:\n        shell: sh {0}\n", 1),
+                fault,
+            ),
+            ("job_key_after_steps", good + "    continue-on-error: true\n", fault),
+            # A second job without runs-on: a second runs-on line would also trip the runs-on count.
+            ("second_job_after_steps", good + "  second:\n    uses: ./.github/workflows/reuse.yml\n", fault),
         )
         self._assert_workflow_mutation_faults(good, mutations)
 
@@ -2625,7 +2703,7 @@ class ReviewFollowups(unittest.TestCase):
         with mock.patch.object(module, "run_body", return_value=ok):
             self.assertEqual(body_findings("body"), [])
 
-    def test_workflow_job_condition_skips_only_drafts_and_renovate(self) -> None:
+    def test_workflow_job_condition_skips_only_renovate(self) -> None:
         """The job condition is exactly JOB_CONDITION; a dropped, widened or near-login Renovate clause is refused.
 
         Boundary: only the login renovate[bot] is skipped. GitHub ignores case when it compares strings in an
@@ -2635,33 +2713,34 @@ class ReviewFollowups(unittest.TestCase):
         lines = wf_path.read_text(encoding="utf-8").splitlines()
         self.assertEqual(_parse_workflow_steps(lines)[1], [])
         self.assertIn(JOB_CONDITION, lines)
-        clause = " && github.event.pull_request.user.login != 'renovate[bot]'"
         for label, planted in (
-            ("dropped", JOB_CONDITION.replace(clause, "")),
+            ("dropped", ""),
             ("near login", JOB_CONDITION.replace("'renovate[bot]'", "'renovate'")),
-            ("any bot", JOB_CONDITION.replace(clause, " && github.event.pull_request.user.type != 'Bot'")),
-            ("or", JOB_CONDITION.replace(" && ", " || ")),
+            ("any bot", "    if: github.event.pull_request.user.type != 'Bot'"),
+            ("or", JOB_CONDITION + " || github.event_name == 'pull_request'"),
         ):
             with self.subTest(case=label):
                 self.assertNotEqual(planted, JOB_CONDITION)
                 changed = [planted if line == JOB_CONDITION else line for line in lines]
-                self.assertEqual(_parse_workflow_steps(changed)[1], ["missing job-level draft condition before runs-on"])
+                self.assertEqual(
+                    _parse_workflow_steps(changed)[1], ["missing job-level author condition before runs-on"]
+                )
 
-    def test_workflow_step1_swapped_branches_are_refused(self) -> None:
-        """Swapping present=true and present=false in step 1 fails _step_faults."""
+    def test_workflow_step2_swapped_branches_are_refused(self) -> None:
+        """Swapping present=true and present=false in step 2 fails _step_faults."""
         wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
         steps, job_faults = _parse_workflow_steps(wf_path.read_text(encoding="utf-8").splitlines())
         self.assertEqual(job_faults, [])
         self.assertEqual(_step_faults(steps), [])
         swapped_run = (
-            steps[1]
+            steps[2]
             .run_text.replace("present=true", "__SWAP__")
             .replace("present=false", "present=true")
             .replace("__SWAP__", "present=false")
         )
         swapped = list(steps)
-        swapped[1] = steps[1]._replace(run_text=swapped_run)
-        self.assertEqual(_step_faults(swapped), ["step 1 base probe"])
+        swapped[2] = steps[2]._replace(run_text=swapped_run)
+        self.assertEqual(_step_faults(swapped), ["step 2 base probe"])
 
     def test_task_inline_html_negative_inside_checklist_and_block_outside(self) -> None:
         """Refuse `<br>` tasks inside the first checklist section and block-phase task HTML anywhere."""
@@ -3837,6 +3916,30 @@ class AITypicalWording(unittest.TestCase):
             for prose in inputs:
                 with self.subTest(dots=dots, prose=prose):
                     self.assertEqual(self.wording_for(prose), [self.finding("pivotal")])
+
+
+class ImportIsolation(unittest.TestCase):
+    """Guard what importing this module pulls in."""
+
+    def test_import_needs_no_scan_flags_and_leaves_test_secret_scope_unloaded(self) -> None:
+        """A child Python process drops os.O_NOFOLLOW and os.O_NONBLOCK where present, puts this file's directory
+        first on sys.path and imports test_pr_body_check. It must exit 0 within IMPORT_CHILD_TIMEOUT_S seconds and
+        report test_secret_scope absent from sys.modules.
+        """
+        code = (
+            "import os, sys\n"
+            "for flag in ('O_NOFOLLOW', 'O_NONBLOCK'):\n"
+            "    vars(os).pop(flag, None)\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import test_pr_body_check\n"
+            "print('test_secret_scope' in sys.modules)\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", code, str(pathlib.Path(__file__).resolve().parent)],
+            capture_output=True, text=True, timeout=IMPORT_CHILD_TIMEOUT_S, check=False,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout, "False\n")
 
 
 if __name__ == "__main__":

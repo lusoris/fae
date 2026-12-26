@@ -233,10 +233,12 @@ one GitHub REST API response with a 60-second deadline and saves them in
 `$RUNNER_TEMP/pr-event.json`. The JSON string preserves any trailing newline
 in the body. The workflow passes the file via `--event` and the run's head via
 `--expect-head`. If the heads differ, the superseded run emits a notice and
-gives no body verdict. Run steps get workflow values from `env:`. Not every
-pull request event produces a run or a verdict: the job-level
-`if: github.event.pull_request.draft != true` skips draft pull requests;
-the same condition skips pull requests opened by the login `renovate[bot]`
+gives no body verdict. Run steps get workflow values from `env:`. On a draft
+from any author but `renovate[bot]`, a run fails at its first step without
+checking the body; marking the pull request ready for review starts the run
+that checks it. Not every pull request event produces a run or a verdict: the
+job-level `if:` skips pull requests opened by the login `renovate[bot]`, drafts
+included
 (GitHub ignores case when it compares strings, and logins are unique
 regardless of case), whose generated body does not follow the pull request
 template, while every other author, other bots included, keeps the check;
@@ -250,12 +252,13 @@ is no longer the live head gives no verdict, and nothing guarantees that a
 later run gives one. When the job runs, it runs on a Linux runner because it
 checks forge data. `check.py` is standard-library Python with no platform
 branch, and `tests/test_pr_body_check.py` runs on every platform the
-repository gates run on. The check is advisory because the job-level
-condition (`github.event.pull_request.draft != true` and the `renovate[bot]`
-author clause) keeps it out of the
-derived required checks, and
+repository gates run on.
+
+The check is advisory: the `renovate[bot]` author condition alone keeps the job
+out of the engine's derived required checks, and
 [.github/rulesets/main.json](../../.github/rulesets/main.json) does not list
-it.
+it. Do not remove that condition without deciding to make the check required:
+the engine would then derive the job as a required check.
 
 ## Why not `praetorctl forge validate-pr`
 
