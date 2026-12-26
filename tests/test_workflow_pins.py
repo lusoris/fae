@@ -60,6 +60,18 @@ COMMENT = re.compile(r"^\s*#")
 MAX_FILES = 64
 MAX_LINES = 5000
 PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+FULL_SHA256 = re.compile(r"[0-9a-f]{64}")
+CONTINUATION = re.compile(r"[ \t]*\\\n[ \t]*")
+GO_WORD = re.compile(r"(?<![A-Za-z0-9_.])go(?![A-Za-z0-9_.-])", re.IGNORECASE)
+HIDING_CHARACTERS = str.maketrans("", "", "'\"\\")
+REVISION_LINE = re.compile(r"revision=[0-9a-f]{40}")
+ARG = r" (?:\\ )?"
+GO_TEMPLATE = re.compile(
+    r'GOBIN="\$RUNNER_TEMP/[A-Za-z0-9_/.-]+" go install' + ARG + r'"[a-z0-9.-]+(?:/[A-Za-z0-9_.-]+)+@\$revision"')
+INSTALL_TEMPLATE = re.compile(
+    r"bash tools/release_install/install\.sh" + ARG + r"[a-z0-9_-]+" + ARG
+    + r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/v[0-9][A-Za-z0-9_.-]*" + ARG
+    + r"[A-Za-z0-9_.-]+" + ARG + r"[A-Za-z0-9_.-]+" + ARG + r'"\$\{ARCHIVE_SHA256\}"')
 MAX_NODES = 10_000
 MAX_NODE_VISITS = 2 * MAX_NODES
 MAX_NUMERIC_SCALAR_CHARS = 64
@@ -1634,6 +1646,118 @@ class WorkflowPinTest(unittest.TestCase):
         large = self._parse_sample(("- name: x" + ",!<" * (8 * n),), 0)
         self._assert_call_growth(small, large, 16, strict=True)
 
+
+
+def run_lines(script: str) -> list[str]:
+    """Return the stripped command lines of a run script.
+
+    Full-line comments are dropped first, as the shell ends a comment at the newline even after a backslash. Each
+    backslash continuation of the remaining lines then shows as a lone backslash word.
+    """
+    code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))  # bound: one script
+    return [line.strip() for line in CONTINUATION.sub(" \\\\ ", code).splitlines()]  # bound: one script
+
+
+def names_go(line: str) -> bool:
+    """Tell whether a line names the go command in any spelling: quotes and backslashes cannot hide it."""
+    return GO_WORD.search(line.translate(HIDING_CHARACTERS)) is not None
+
+
+def names_install_script(line: str) -> bool:
+    """Tell whether a line names install.sh in any spelling: quotes and backslashes cannot hide it."""
+    return "install.sh" in line.translate(HIDING_CHARACTERS).lower()
+
+
+def step_pin_faults(script: str, env: dict, where: str) -> tuple[list[str], int]:
+    """Return the faults and call count of one run step, checked against the two allowed templates.
+
+    A line naming go must read GOBIN="$RUNNER_TEMP/..." go install "<module>@$revision", and the step must set
+    revision to a full 40-hex commit on exactly one line. A line naming install.sh must read
+    bash tools/release_install/install.sh <name> <release URL> <archive> <checksums> "${ARCHIVE_SHA256}", with a
+    64-hex ARCHIVE_SHA256 in the step env and one such call per step. Full-line comments are not commands and are
+    skipped; every other spelling is refused.
+    """
+    lines = run_lines(script)
+    go_lines = [line for line in lines if names_go(line)]  # bound: lines of one step
+    install_lines = [line for line in lines if names_install_script(line)]  # bound: lines of one step
+    faults = [f"{where}: not the allowed go install form: {line}"
+              for line in go_lines if GO_TEMPLATE.fullmatch(line) is None]  # bound: lines of one step
+    revisions = [line for line in lines if line.startswith("revision=")]  # bound: lines of one step
+    if go_lines and (len(revisions) != 1 or REVISION_LINE.fullmatch(revisions[0]) is None):
+        faults.append(f"{where}: go install needs one revision=<40 hex> line, got {revisions}")
+    faults += [f"{where}: not the allowed install.sh form: {line}"
+               for line in install_lines if INSTALL_TEMPLATE.fullmatch(line) is None]  # bound: lines of one step
+    if len(install_lines) > 1:
+        faults.append(f"{where}: one install.sh call per step, got {len(install_lines)}")
+    if install_lines and FULL_SHA256.fullmatch(str(env.get("ARCHIVE_SHA256", "")).strip()) is None:
+        faults.append(f"{where}: install.sh needs a 64-hex ARCHIVE_SHA256 in the step env")
+    return faults, len(go_lines) + len(install_lines)
+
+
+def run_step_pin_faults(text: str, name: str) -> tuple[list[str], int]:
+    """Return the template faults of every run step of one workflow and the count of go and install.sh lines."""
+    data = shared_loader().load_unique_yaml(text)
+    faults: list[str] = []
+    calls = 0
+    for job_name, job in (data.get("jobs") or {}).items():  # bound: jobs of one workflow
+        for number, step in enumerate(job.get("steps") or [], 1):  # bound: steps of one job
+            script = step.get("run")
+            if isinstance(script, str):
+                found, count = step_pin_faults(script, step.get("env") or {}, f"{name} job {job_name} step {number}")
+                faults += found
+                calls += count
+    return faults, calls
+
+
+class RunStepPinTest(unittest.TestCase):
+    """Run steps fetch tools only through two allowed templates, each pinned: a full commit or a sha256."""
+
+    def test_every_run_step_install_is_pinned(self) -> None:
+        """No workflow names go or install.sh outside the templates; lua, secrets and trivy are checked."""
+        checked = {}
+        for path in workflow_files():  # bound: MAX_FILES workflow files
+            faults, calls = run_step_pin_faults(path.read_text(encoding="utf-8"), path.name)
+            self.assertEqual(faults, [], path.name)
+            checked[path.name] = calls
+        for name in ("lua.yml", "secrets.yml", "trivy.yml"):  # bound: three workflows
+            self.assertGreater(checked.get(name, 0), 0, name)
+
+    def test_run_step_pin_faults_are_found(self) -> None:
+        """Each spelling outside the templates and each missing pin is one fault."""
+        url = "https://github.com/o/r/releases/download/v1.2.3"
+        revision = f"revision={'b' * 40}\n"
+        go = 'GOBIN="$RUNNER_TEMP/b" go install "x.org/cmd@$revision"'
+        install = f'bash tools/release_install/install.sh t {url} t.tgz sums "${{ARCHIVE_SHA256}}"'
+        digest = {"ARCHIVE_SHA256": "a" * 64}
+        cases = (
+            (revision + go.replace("go install", "go  install"), {}, "allowed go install"),
+            (revision + go.replace("go install", "go\tinstall"), {}, "allowed go install"),
+            (revision + go.replace("go install", "go \\\n  install"), {}, "allowed go install"),
+            (revision + go.replace(" go ", " /usr/local/go/bin/go "), {}, "allowed go install"),
+            (revision + go.replace(" go ", " g''o "), {}, "allowed go install"),
+            (revision + go.replace(" go ", " $GO "), {}, "allowed go install"),
+            (revision + go.replace("@$revision", "@latest"), {}, "allowed go install"),
+            ("revision=latest\n" + go, {}, "revision=<40 hex>"),
+            (go, {}, "revision=<40 hex>"),
+            ("# a comment ends at its newline \\\n" + revision + go.replace("@$revision", "@latest"), {},
+             "allowed go install"),
+            (install.replace('"${ARCHIVE_SHA256}"', "a" * 64), digest, "allowed install.sh"),
+            (install.replace("bash ", "sh "), digest, "allowed install.sh"),
+            (install.replace("/download/v1.2.3", "/latest/download"), digest, "allowed install.sh"),
+            (install, {"ARCHIVE_SHA256": "latest"}, "ARCHIVE_SHA256"),
+            (install + "\n" + install, digest, "one install.sh call"),
+        )
+        for script, env, expected in cases:  # bound: fifteen cases
+            with self.subTest(script=script):
+                step = {"name": "s", "env": env, "run": script} if env else {"name": "s", "run": script}
+                text = shared_loader().yaml.safe_dump({"jobs": {"j": {"steps": [step]}}})
+                faults, _ = run_step_pin_faults(text, "w.yml")
+                self.assertEqual(len(faults), 1, faults)
+                self.assertIn(expected, faults[0])
+        good = ("# go install and install.sh are named in this comment\n" + revision
+                + go.replace("go install ", "go install \\\n  ") + "\n" + install.replace(" t ", " \\\n  t "))
+        text = shared_loader().yaml.safe_dump({"jobs": {"j": {"steps": [{"name": "s", "env": digest, "run": good}]}}})
+        self.assertEqual(run_step_pin_faults(text, "w.yml"), ([], 2))
 
 if __name__ == "__main__":
     unittest.main()

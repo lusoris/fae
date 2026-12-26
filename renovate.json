@@ -43,13 +43,14 @@
       "customType": "regex",
       "datasourceTemplate": "git-refs",
       "depNameTemplate": "praetor-workflow-engine-pin",
-      "description": "praetor workflow engine commit pin: track the engine default branch",
+      "description": "praetor workflow engine commit pins (PRAETOR_COMMIT, PRAETOR_REF and the revision of go install): track the engine default branch",
       "managerFilePatterns": [
         "/^\\.github/workflows/[^/]+\\.ya?ml$/"
       ],
       "matchStrings": [
         "(?m)^[\\t ]*(PRAETOR_COMMIT)[\\t ]*[:=][\\t ]*[\"']?(?<currentDigest>[0-9a-f]{40})[\"']?[\\t ]*(#[^\\r\\n]*)?\\r?$",
-        "(?m)^[\\t ]*(PRAETOR_REF)[\\t ]*[:=][\\t ]*[\"']?(?<currentDigest>[0-9a-fA-F]{7,40})[\"']?[\\t ]*(#[^\\r\\n]*)?\\r?$"
+        "(?m)^[\\t ]*(PRAETOR_REF)[\\t ]*[:=][\\t ]*[\"']?(?<currentDigest>[0-9a-fA-F]{7,40})[\"']?[\\t ]*(#[^\\r\\n]*)?\\r?$",
+        "(?m)^[\\t ]*(revision)=(?<currentDigest>[0-9a-f]{40})\\r?$"
       ],
       "packageNameTemplate": "https://github.com/cordanaLLM/praetor"
     }

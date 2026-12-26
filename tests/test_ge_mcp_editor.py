@@ -48,6 +48,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from unittest import mock
 
+import lua_spec
 from tool_loader import ROOT, load_tool
 
 editor = load_tool("tools/ge_mcp/editor.py")
@@ -4221,13 +4222,17 @@ class UnnamedSceneOutputGuard(unittest.TestCase):
 
 
 class WrapperLua(unittest.TestCase):
-    """Behaviour of the wrapper itself; skipped with a reason where no Lua 5.1 interpreter exists."""
+    """Behaviour of the wrapper itself.
+
+    Without a Lua 5.1 interpreter it fails for FAE_LUA_REQUIRED=1 and skips with the reason otherwise.
+    """
 
     def run_wrapper(self, mode: str, appdata: str = "C:/AppData/GIANTS Editor 64bit 10.0.14/") -> list:
         """Run the harness in every interpreter found, require equal output and return its rows."""
         interpreters = lua_interpreters()
         if not interpreters:
-            self.skipTest("no lua5.1 or luajit on PATH: the wrapper behaviour test needs a Lua 5.1 interpreter")
+            lua_spec.missing_runtime(
+                self, "no lua5.1 or luajit on PATH: the wrapper behaviour test needs a Lua 5.1 interpreter")
         import subprocess
         results = []
         with tempfile.TemporaryDirectory() as tmp:

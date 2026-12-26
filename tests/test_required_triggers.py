@@ -84,9 +84,10 @@ only the `include` sequence. Its rows allow string `language` and
 allow string `build-mode`, `category`, `languages`, `path`, `ref` and
 `repository`, integer `fetch-depth` and boolean `allow-unsafe-pr-checkout`
 and `persist-credentials`. Step environment keys allow string
-`ARCHIVE_SHA256`, `FAE_REQUIRE_GITLEAKS`, `FAE_REQUIRE_SEMGREP`,
-`FAE_REQUIRE_TRIVY`, `FAE_SECRET_SCAN_ROOT`, `FAE_TRIVY_CACHE`, `MESSAGE`,
-`RULES_COMMIT`, `RULES_SHA256`, `SCAN_REFS` and `TITLE`.
+`ARCHIVE_SHA256`, `FAE_LUA_REQUIRED`, `FAE_REQUIRE_GITLEAKS`,
+`FAE_REQUIRE_SEMGREP`, `FAE_REQUIRE_TRIVY`, `FAE_SECRET_SCAN_ROOT`,
+`FAE_TRIVY_CACHE`, `MESSAGE`, `RULES_COMMIT`, `RULES_SHA256`, `SCAN_REFS`
+and `TITLE`.
 
 The schema compares decoded types exactly. Its diagnostics are
 `key is outside the required-workflow allow-list`,
@@ -898,7 +899,8 @@ REQUIRED_WORKFLOW_SCHEMA = _Schema((dict,), keys={
                 "persist-credentials": _Schema((bool,)), "ref": _STRING, "repository": _STRING,
             }),
             "env": _Schema((dict,), keys={
-                "ARCHIVE_SHA256": _STRING, "FAE_REQUIRE_GITLEAKS": _STRING, "FAE_REQUIRE_SEMGREP": _STRING,
+                "ARCHIVE_SHA256": _STRING, "FAE_LUA_REQUIRED": _STRING,
+                "FAE_REQUIRE_GITLEAKS": _STRING, "FAE_REQUIRE_SEMGREP": _STRING,
                 "FAE_REQUIRE_TRIVY": _STRING, "FAE_SECRET_SCAN_ROOT": _STRING, "FAE_TRIVY_CACHE": _STRING,
                 "MESSAGE": _STRING, "RULES_COMMIT": _STRING, "RULES_SHA256": _STRING, "SCAN_REFS": _STRING,
                 "TITLE": _STRING,
@@ -1576,6 +1578,20 @@ class RequiredTriggerTest(unittest.TestCase):
                 self.assertEqual(_parse_workflow(text, filename, source)[1], [])
                 self.assertEqual(_walk_schema(construct_strict_yaml(source), source, filename), [])
                 self.assertEqual(required_workflow_faults({filename: text}, ["main"], contexts), [])
+
+    def test_lua_required_environment_scope_and_type(self) -> None:
+        """Check the live Lua workflow and refuse job env and integer step flags."""
+        job = FIXTURE_JOB | {"env": {"FAE_LUA_REQUIRED": "1"}}
+        self.assertEqual(_schema_walk_faults(_workflow_source(jobs={"lua": job})), [
+            f"fixture.yml:1: jobs.lua.env: key is {OUTSIDE_ALLOW_LIST}",
+        ])
+        step = {"run": "make test", "env": {"FAE_LUA_REQUIRED": 1}}
+        job = FIXTURE_JOB | {"steps": [step]}
+        self.assertEqual(_schema_walk_faults(_workflow_source(jobs={"lua": job})), [
+            f"fixture.yml:1: jobs.lua.steps[0].env.FAE_LUA_REQUIRED: integer is {OUTSIDE_ALLOW_LIST}; "
+            "the schema lists string",
+        ])
+        self.assertEqual(_schema_walk_faults(_read_workflow_text(WORKFLOWS / "lua.yml"), "lua.yml"), [])
 
     def test_live_semgrep_and_trivy_workflows_pass_the_decoded_schema(self) -> None:
         """Require the scan workflows main added to pass the schema with their environment and directory keys."""
