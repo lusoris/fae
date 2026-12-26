@@ -1,5 +1,13 @@
 {
   "mcpServers": {
+    "asdecided": {
+      "args": [
+        "decisions",
+        "serve"
+      ],
+      "command": "praetorctl",
+      "type": "stdio"
+    },
     "ge-mcp": {
       "type": "stdio",
       "command": ".cache/ge-mcp/venv/bin/python",

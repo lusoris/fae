@@ -69,9 +69,11 @@ import sys
 import tempfile
 import tomllib
 import unittest
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from unittest import mock
 
+from draft_stop_step import DRAFT_STOP_STEP_LINES
+from scope_helpers import ROOT_VALUE_RULE, SCAN_ROOT_ENV, scan_root
 from test_required_triggers import (
     EVENT_NAME_KEY,
     GROUP_KEYS,
@@ -92,27 +94,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 GITLEAKS_NAME = ".gitleaks.toml"
 STANDARDS_NAME = ".standards.yaml"
 GITLEAKSIGNORE_NAME = ".gitleaksignore"
-SCAN_ROOT_ENV = "FAE_SECRET_SCAN_ROOT"
-SCAN_ROOT_FAULT = "FAE_SECRET_SCAN_ROOT must name an absolute directory that is not a symbolic link"
+SCAN_ROOT_FAULT = f"{SCAN_ROOT_ENV} {ROOT_VALUE_RULE}"
 MAX_SCAN_FILE_BYTES = 1_000_000
-
-
-def scan_root(environ: Mapping[str, str]) -> pathlib.Path:
-    """Return the directory that holds the files read as data: FAE_SECRET_SCAN_ROOT, else the repository root.
-
-    A set value must be a non-empty absolute path whose own entry is a directory and not a symbolic link (a trailing
-    slash is dropped first, so it cannot make a link look like a directory); anything else raises ValueError."""
-    value = environ.get(SCAN_ROOT_ENV)
-    if value is None:
-        return ROOT
-    path = pathlib.Path(value)
-    try:
-        mode = os.lstat(path).st_mode if value and path.is_absolute() else 0
-    except (OSError, ValueError) as error:
-        raise ValueError(SCAN_ROOT_FAULT) from error
-    if not stat.S_ISDIR(mode):
-        raise ValueError(SCAN_ROOT_FAULT)
-    return path
 
 
 def read_scan_file(path: pathlib.Path, limit: int) -> str:
@@ -198,7 +181,6 @@ ROOT_SCOPES = frozenset(
         "ROOT",
         "SECRETS_WORKFLOW_PATH",
         "TESTS_DIR",
-        "scan_root",
         "trusted_data_paths",
         "run_audit_child",
         "test_absent_value_gives_repository_root",
@@ -376,20 +358,6 @@ UNSAFE_CHECKOUT_FAULT = (
 CHECKOUT_USES = "uses: actions/checkout@"
 CANCEL_LINE = "  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}"
 CANCEL_FAULT = "secrets.yml: cancel-in-progress must name pull_request_target only"
-DRAFT_STOP_STEP_LINES = (
-    "      - name: Stop on a draft pull request",
-    "        if: github.event.pull_request.draft == true",
-    "        shell: bash",
-    "        env:",
-    "          TITLE: Gate not run on a draft",
-    "          MESSAGE: >-",
-    "            The gate did not run because the pull request is a draft.",
-    "            It runs when the pull request is marked ready for review.",
-    "        run: |",
-    "          echo \"::error title=$TITLE::$MESSAGE\"",
-    "          echo \"$MESSAGE\" >> \"$GITHUB_STEP_SUMMARY\"",
-    "          exit 1",
-)
 INSTALL_STEP_LINES = (
     "      - name: Install gitleaks v8.30.1",
     "        if: github.event.pull_request.draft != true",
@@ -2177,11 +2145,12 @@ class ScanInputSourceTests(unittest.TestCase):
         )
 
     def test_trusted_root_reads_allows_the_constants_and_the_allow_listed_scopes(self) -> None:
-        """The two name constants, the ROOT assignments and scan_root give no offence; a swapped constant does."""
+        """The two name constants, the ROOT assignments and an allow-listed function give no offence; a swapped
+        constant does."""
         allowed = (
             f'{"GITLEAKS_NAME"} = "{GITLEAKS_NAME}"\n{"STANDARDS_NAME"} = "{STANDARDS_NAME}"\n',
             "import pathlib\nROOT = pathlib.Path(__file__).resolve().parent.parent\n"
-            'SECRETS_WORKFLOW_PATH = ROOT / "a"\n\ndef scan_root():\n    return ROOT\n',
+            'SECRETS_WORKFLOW_PATH = ROOT / "a"\n\ndef trusted_data_paths():\n    return ROOT\n',
             "def other():\n    return 1\n",
         )
         for source in allowed:
@@ -2203,6 +2172,7 @@ class ScanInputSourceTests(unittest.TestCase):
             "copyfile": f"import shutil\nshutil.copyfile(ROOT / {gitleaks}, dst)\n",
             "literal_only": f"import shutil\nshutil.copyfile(other / {gitleaks}, dst)\n",
             "name_constant": "x = ROOT / GITLEAKS_NAME\n",
+            "unlisted_function": "def scan_root():\n    return ROOT\n",
             "parent_only": (
                 "import pathlib\nROOT = pathlib.Path(__file__).resolve()\n"
                 'SECRETS_WORKFLOW_PATH = ROOT / "a"\n\ndef f():\n    return SECRETS_WORKFLOW_PATH.parent.parent\n'

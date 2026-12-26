@@ -2160,10 +2160,12 @@ class Boundary(Fixture):
                 self.assertEqual(fetch.tree_state(self.checkout, run), (COMMIT, want))
 
     def test_mcp_json_shape(self) -> None:
-        """The committed .mcp.json registers only the launcher under -I with the two editor variables."""
+        """The committed .mcp.json registers the launcher under -I with the two editor variables and the decision server."""
         config = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
         self.assertEqual(list(config), ["mcpServers"])
-        self.assertEqual(list(config["mcpServers"]), ["ge-mcp"])
+        self.assertEqual(sorted(config["mcpServers"]), ["asdecided", "ge-mcp"])
+        self.assertEqual(config["mcpServers"]["asdecided"],
+                         {"type": "stdio", "command": "praetorctl", "args": ["decisions", "serve"]})
         server = config["mcpServers"]["ge-mcp"]
         self.assertEqual(server["type"], "stdio")
         self.assertEqual(server["command"], ".cache/ge-mcp/venv/bin/python")
