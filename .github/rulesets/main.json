@@ -59,6 +59,10 @@
             "integration_id": 15368
           },
           {
+            "context": "Site build",
+            "integration_id": 15368
+          },
+          {
             "context": "REUSE lint",
             "integration_id": 15368
           },

@@ -81,12 +81,16 @@ Strategy allows boolean `fail-fast` and mapped `matrix`, which allows
 only the `include` sequence. Its rows allow string `language` and
 `build-mode`. A step allows string `name`, `if`, `shell`, `run`,
 `working-directory` and `uses`, and mappings `with` and `env`. Step inputs
-allow string `build-mode`, `category`, `languages`, `path`, `ref` and
-`repository`, integer `fetch-depth` and boolean `allow-unsafe-pr-checkout`
-and `persist-credentials`. Step environment keys allow string
-`ARCHIVE_SHA256`, `FAE_REQUIRE_GITLEAKS`, `FAE_REQUIRE_SEMGREP`,
+allow string `build-mode`, `category`, `languages`, `path`, `python-version`,
+`ref` and `repository`, integer `fetch-depth` and boolean
+`allow-unsafe-pr-checkout` and `persist-credentials`. Step environment keys
+allow string `ARCHIVE_SHA256`, `FAE_REQUIRE_GITLEAKS`, `FAE_REQUIRE_SEMGREP`,
 `FAE_REQUIRE_TRIVY`, `FAE_SECRET_SCAN_ROOT`, `FAE_TRIVY_CACHE`, `MESSAGE`,
-`RULES_COMMIT`, `RULES_SHA256`, `SCAN_REFS` and `TITLE`.
+`RULES_COMMIT`, `RULES_SHA256`, `SCAN_REFS` and `TITLE`. In a required
+workflow, a sibling job whose rendered name matches no required check also
+allows job string `if`, string or string-sequence `needs`, string or mapped
+`environment` (`name`, `url`), job permissions `id-token` and `pages`, and step
+string `id`, while keeping those keys off every required job.
 
 The schema compares decoded types exactly. Its diagnostics are
 `key is outside the required-workflow allow-list`,
@@ -864,12 +868,58 @@ class _Schema(NamedTuple):
     item: _Schema | None = None
     required: tuple[str, ...] = ()
     job: _Schema | None = None
+    sibling_job: _Schema | None = None
     check: Callable[[object], str | None] | None = None
 
 
 _STRING = _Schema((str,))
 _STRINGS = _Schema((list,), item=_STRING)
 _PERMISSIONS = _Schema((dict,), keys={"contents": _STRING, "security-events": _STRING})
+_SIBLING_PERMISSIONS = _Schema(
+    (dict,),
+    keys={"contents": _STRING, "id-token": _STRING, "pages": _STRING, "security-events": _STRING},
+)
+_STEP_KEYS: dict[str, _Schema] = {
+    "name": _STRING,
+    "if": _STRING,
+    "shell": _STRING,
+    "run": _STRING,
+    "working-directory": _STRING,
+    "uses": _Schema((str,), check=_action_value_fault),
+    "with": _Schema((dict,), keys={
+        "allow-unsafe-pr-checkout": _Schema((bool,)), "build-mode": _STRING, "category": _STRING,
+        "fetch-depth": _Schema((int,)), "languages": _STRING, "path": _STRING,
+        "persist-credentials": _Schema((bool,)), "python-version": _STRING, "ref": _STRING,
+        "repository": _STRING,
+    }),
+    "env": _Schema((dict,), keys={
+        "ARCHIVE_SHA256": _STRING, "FAE_REQUIRE_GITLEAKS": _STRING, "FAE_REQUIRE_SEMGREP": _STRING,
+        "FAE_REQUIRE_TRIVY": _STRING, "FAE_SECRET_SCAN_ROOT": _STRING, "FAE_TRIVY_CACHE": _STRING,
+        "MESSAGE": _STRING, "RULES_COMMIT": _STRING, "RULES_SHA256": _STRING, "SCAN_REFS": _STRING,
+        "TITLE": _STRING,
+    }),
+}
+_REQUIRED_JOB_KEYS: dict[str, _Schema] = {
+    "name": _STRING,
+    "permissions": _PERMISSIONS,
+    "runs-on": _Schema((str,), check=_runner_value_fault),
+    "steps": _Schema((list,), item=_Schema((dict,), keys=dict(_STEP_KEYS))),
+    "strategy": _Schema((dict,), keys={
+        "fail-fast": _Schema((bool,)),
+        "matrix": _Schema((dict,), check=_matrix_value_fault, keys={
+            "include": _Schema((list,), item=_Schema((dict,), keys={"language": _STRING, "build-mode": _STRING})),
+        }),
+    }),
+    "timeout-minutes": _Schema((int,)),
+}
+_SIBLING_JOB_SCHEMA = _Schema((dict,), required=("runs-on", "steps"), keys={
+    **_REQUIRED_JOB_KEYS,
+    "environment": _Schema((str, dict), keys={"name": _STRING, "url": _STRING}),
+    "if": _STRING,
+    "needs": _Schema((str, list), item=_STRING),
+    "permissions": _SIBLING_PERMISSIONS,
+    "steps": _Schema((list,), item=_Schema((dict,), keys={**_STEP_KEYS, "id": _STRING})),
+})
 REQUIRED_WORKFLOW_SCHEMA = _Schema((dict,), keys={
     "name": _STRING,
     "on": _Schema((dict,), keys={
@@ -881,45 +931,21 @@ REQUIRED_WORKFLOW_SCHEMA = _Schema((dict,), keys={
     }),
     "permissions": _PERMISSIONS,
     "concurrency": _Schema((dict,), keys={"group": _STRING, "cancel-in-progress": _STRING}),
-    "jobs": _Schema((dict,), job=_Schema((dict,), required=("runs-on", "steps"), keys={
-        "name": _STRING,
-        "permissions": _PERMISSIONS,
-        "runs-on": _Schema((str,), check=_runner_value_fault),
-        "steps": _Schema((list,), item=_Schema((dict,), keys={
-            "name": _STRING,
-            "if": _STRING,
-            "shell": _STRING,
-            "run": _STRING,
-            "working-directory": _STRING,
-            "uses": _Schema((str,), check=_action_value_fault),
-            "with": _Schema((dict,), keys={
-                "allow-unsafe-pr-checkout": _Schema((bool,)), "build-mode": _STRING, "category": _STRING,
-                "fetch-depth": _Schema((int,)), "languages": _STRING, "path": _STRING,
-                "persist-credentials": _Schema((bool,)), "ref": _STRING, "repository": _STRING,
-            }),
-            "env": _Schema((dict,), keys={
-                "ARCHIVE_SHA256": _STRING, "FAE_REQUIRE_GITLEAKS": _STRING, "FAE_REQUIRE_SEMGREP": _STRING,
-                "FAE_REQUIRE_TRIVY": _STRING, "FAE_SECRET_SCAN_ROOT": _STRING, "FAE_TRIVY_CACHE": _STRING,
-                "MESSAGE": _STRING, "RULES_COMMIT": _STRING, "RULES_SHA256": _STRING, "SCAN_REFS": _STRING,
-                "TITLE": _STRING,
-            }),
-        })),
-        "strategy": _Schema((dict,), keys={
-            "fail-fast": _Schema((bool,)),
-            "matrix": _Schema((dict,), check=_matrix_value_fault, keys={
-                "include": _Schema((list,), item=_Schema((dict,), keys={"language": _STRING, "build-mode": _STRING})),
-            }),
-        }),
-        "timeout-minutes": _Schema((int,)),
-    })),
+    "jobs": _Schema(
+        (dict,),
+        job=_Schema((dict,), required=("runs-on", "steps"), keys=_REQUIRED_JOB_KEYS),
+        sibling_job=_SIBLING_JOB_SCHEMA,
+    ),
 })
 
 
-def _child_schema(parent: _Schema, key: object) -> _Schema | None:
+def _child_schema(parent: _Schema, key: object, required_jobs: frozenset[str] | None = None) -> _Schema | None:
     """Find a listed mapping key or accept a string job ID that fully matches the identifier."""
     if type(key) is not str:
         return None
     if parent.job is not None and JOB_ID.fullmatch(key):
+        if required_jobs is not None and key not in required_jobs and parent.sibling_job is not None:
+            return parent.sibling_job
         return parent.job
     return parent.keys.get(key) if parent.keys is not None else None
 
@@ -934,7 +960,10 @@ def _schema_value_faults(schema: _Schema, value: object) -> Iterator[str]:
 
 
 def _walk_schema(
-    document: dict | None, source: YamlSource, filename: str,
+    document: dict | None,
+    source: YamlSource,
+    filename: str,
+    required_jobs: frozenset[str] | None = None,
 ) -> list[str]:
     """Check decoded values in source order and report explicit tags even below rejected keys."""
     faults = []
@@ -950,7 +979,9 @@ def _walk_schema(
         elif path[:-1] in accepted:
             parent_schema, parent = accepted[path[:-1]]
             index = source.keys[key] if key is not None else path[-1]
-            schema = parent_schema.item if key is None else _child_schema(parent_schema, index)
+            schema = (
+                parent_schema.item if key is None else _child_schema(parent_schema, index, required_jobs)
+            )
             if schema is None:
                 faults.append(_shape_fault(filename, path, key, f"key is {OUTSIDE_ALLOW_LIST}"))
                 continue
@@ -978,6 +1009,21 @@ def _add_group_owner(owners: dict[str, list[str]], name: str, filename: str, fau
     existing.append(filename)
 
 
+def _matching_job_ids(document: dict, filename: str, contexts: list[str]) -> frozenset[str]:
+    """Return the string IDs of jobs in document whose rendered names match at least one required context."""
+    jobs = document.get("jobs")
+    if not isinstance(jobs, dict):
+        return frozenset()
+    matched: set[str] = set()
+    for job_id, job in jobs.items():  # bound: MAX_NODES jobs
+        if not isinstance(job, dict) or not isinstance(job_id, str):
+            continue
+        result = _job_pattern_or_fault(filename, job_id, job)
+        if isinstance(result, re.Pattern) and any(result.fullmatch(ctx) for ctx in contexts):
+            matched.add(job_id)
+    return frozenset(matched)
+
+
 def _workflow_match(
     document: object, source: YamlSource, filename: str, contexts: list[str], *, strict: bool
 ) -> tuple[str | None, set[str], list[str], list[str], list[str]]:
@@ -989,7 +1035,8 @@ def _workflow_match(
     found = set() if workflow_faults else {
         context for context in contexts if any(pattern.fullmatch(context) for pattern in patterns)
     }
-    shape_faults = _walk_schema(document if strict else None, source, filename) if found else []
+    matched_ids = _matching_job_ids(document, filename, contexts) if found and strict else None
+    shape_faults = _walk_schema(document if strict else None, source, filename, matched_ids) if found else []
     return group_name if strict else None, found, workflow_faults, job_faults, shape_faults
 
 
@@ -1584,6 +1631,37 @@ class RequiredTriggerTest(unittest.TestCase):
                 source = YamlSource()
                 self.assertEqual(_parse_workflow(_read_workflow_text(WORKFLOWS / filename), filename, source)[1], [])
                 self.assertEqual(_walk_schema(construct_strict_yaml(source), source, filename), [])
+
+    def test_live_pages_workflow_passes_schema_and_keeps_deploy_keys_off_build(self) -> None:
+        """Require pages.yml to pass with Site build required while refusing deploy-only keys on build."""
+        text = _read_workflow_text(WORKFLOWS / "pages.yml")
+        source = YamlSource()
+        self.assertEqual(_parse_workflow(text, "pages.yml", source)[1], [])
+        doc = construct_strict_yaml(source)
+        self.assertEqual(_walk_schema(doc, source, "pages.yml", frozenset({"build"})), [])
+        with mock.patch(f"{__name__}._staged_workflow_findings", return_value={}):
+            self.assertEqual(required_workflow_faults({"pages.yml": text}, ["main", "lts-*"], ["Site build"]), [])
+            float_py = text.replace("python-version: '3.14'", "python-version: 3.14", 1)
+            self.assertNotEqual(float_py, text)
+            self.assertEqual(
+                required_workflow_faults({"pages.yml": float_py}, ["main"], ["Site build"]),
+                [
+                    f"pages.yml:56: jobs.build.steps[2].with.python-version: float is {OUTSIDE_ALLOW_LIST}; "
+                    "the schema lists string",
+                    "required checks no workflow holds: Site build",
+                ],
+            )
+            guarded_build = text.replace("    name: Site build\n", "    name: Site build\n    if: true\n", 1)
+            self.assertIn(
+                f"pages.yml:26: jobs.build.if: key is {OUTSIDE_ALLOW_LIST}",
+                required_workflow_faults({"pages.yml": guarded_build}, ["main"], ["Site build"]),
+            )
+            sibling_coe = text.replace("    name: Deploy to GitHub Pages\n",
+                                       "    name: Deploy to GitHub Pages\n    continue-on-error: true\n", 1)
+            self.assertIn(
+                f"pages.yml:80: jobs.deploy.continue-on-error: key is {OUTSIDE_ALLOW_LIST}",
+                required_workflow_faults({"pages.yml": sibling_coe}, ["main"], ["Site build"]),
+            )
 
     def test_schema_accepts_target_trigger_checkout_inputs_and_scan_keys(self) -> None:
         """Accept every key main's scan workflows added, at its place and with its decoded type."""

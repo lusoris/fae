@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 Lusoris
+SPDX-License-Identifier: EUPL-1.2
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 340" role="img" aria-labelledby="fae-flow-light-title fae-flow-light-desc">
+  <title id="fae-flow-light-title">FAE job states and keys</title>
+  <desc id="fae-flow-light-desc">A new job starts open. Left Ctrl + Enter advances a job from open to claimed (claim), from claimed to active (start), and from active to finished (finish). Left Ctrl + Backspace hands a claimed or active job back to open. Left Ctrl + Delete clears finished jobs from the board.</desc>
+
+  <rect x="2" y="2" width="776" height="336" rx="12" fill="#e2e8f0" stroke="#3b82f6" stroke-width="2"/>
+
+  <!-- Forward transition labels: claim, start, finish -->
+  <text x="190" y="54" text-anchor="middle" fill="#0b1020" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">claim</text>
+  <text x="190" y="76" text-anchor="middle" fill="#111a35" font-family="JetBrains Mono, ui-monospace, monospace" font-size="13.5" font-weight="600">Left Ctrl + Enter</text>
+  <line x1="190" y1="84" x2="190" y2="128" stroke="#3b82f6" stroke-width="1.5" stroke-dasharray="3 3"/>
+
+  <text x="390" y="54" text-anchor="middle" fill="#0b1020" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">start</text>
+  <text x="390" y="76" text-anchor="middle" fill="#111a35" font-family="JetBrains Mono, ui-monospace, monospace" font-size="13.5" font-weight="600">Left Ctrl + Enter</text>
+  <line x1="390" y1="84" x2="390" y2="128" stroke="#3b82f6" stroke-width="1.5" stroke-dasharray="3 3"/>
+
+  <text x="590" y="54" text-anchor="middle" fill="#0b1020" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">finish</text>
+  <text x="590" y="76" text-anchor="middle" fill="#111a35" font-family="JetBrains Mono, ui-monospace, monospace" font-size="13.5" font-weight="600">Left Ctrl + Enter</text>
+  <line x1="590" y1="84" x2="590" y2="128" stroke="#3b82f6" stroke-width="1.5" stroke-dasharray="3 3"/>
+
+  <!-- State boxes -->
+  <rect x="24" y="112" width="132" height="58" rx="10" fill="#111a35" stroke="#3b82f6" stroke-width="3"/>
+  <text x="90" y="148" text-anchor="middle" fill="#e2e8f0" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="20" font-weight="700">open</text>
+
+  <rect x="224" y="112" width="132" height="58" rx="10" fill="#111a35" stroke="#06b6d4" stroke-width="3"/>
+  <text x="290" y="148" text-anchor="middle" fill="#e2e8f0" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="20" font-weight="700">claimed</text>
+
+  <rect x="424" y="112" width="132" height="58" rx="10" fill="#111a35" stroke="#06b6d4" stroke-width="3"/>
+  <text x="490" y="148" text-anchor="middle" fill="#e2e8f0" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="20" font-weight="700">active</text>
+
+  <rect x="624" y="112" width="132" height="58" rx="10" fill="#111a35" stroke="#8b5cf6" stroke-width="3"/>
+  <text x="690" y="148" text-anchor="middle" fill="#e2e8f0" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="20" font-weight="700">finished</text>
+
+  <!-- Forward arrows -->
+  <line x1="158" y1="141" x2="212" y2="141" stroke="#111a35" stroke-width="3"/>
+  <polygon points="221,141 210,134 210,148" fill="#111a35"/>
+
+  <line x1="358" y1="141" x2="412" y2="141" stroke="#111a35" stroke-width="3"/>
+  <polygon points="421,141 410,134 410,148" fill="#111a35"/>
+
+  <line x1="558" y1="141" x2="612" y2="141" stroke="#111a35" stroke-width="3"/>
+  <polygon points="621,141 610,134 610,148" fill="#111a35"/>
+
+  <!-- Hand back arrows: claimed -> open and active -> open -->
+  <path d="M 290 172 L 290 212 Q 290 222 280 222 L 118 222 Q 108 222 108 212 L 108 182" fill="none" stroke="#3b82f6" stroke-width="3"/>
+  <polygon points="108,173 101,184 115,184" fill="#3b82f6"/>
+
+  <path d="M 490 172 L 490 242 Q 490 252 480 252 L 82 252 Q 72 252 72 242 L 72 182" fill="none" stroke="#3b82f6" stroke-width="3"/>
+  <polygon points="72,173 65,184 79,184" fill="#3b82f6"/>
+
+  <text x="280" y="284" text-anchor="middle" fill="#0b1020" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">hand back</text>
+  <text x="280" y="308" text-anchor="middle" fill="#111a35" font-family="JetBrains Mono, ui-monospace, monospace" font-size="13.5" font-weight="600">Left Ctrl + Backspace</text>
+
+  <!-- Clear arrow: finished -> removed -->
+  <line x1="690" y1="172" x2="690" y2="238" stroke="#8b5cf6" stroke-width="3"/>
+  <polygon points="690,248 683,237 697,237" fill="#8b5cf6"/>
+
+  <text x="670" y="284" text-anchor="middle" fill="#0b1020" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">clear</text>
+  <text x="670" y="308" text-anchor="middle" fill="#111a35" font-family="JetBrains Mono, ui-monospace, monospace" font-size="13.5" font-weight="600">Left Ctrl + Delete</text>
+</svg>

@@ -75,7 +75,12 @@ TRIVY_ERROR_LOG = re.compile(
 URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s?#]*@")
 TRIVY_LOG_LINES = 5
 TRIVY_LOG_WIDTH = 300
-BINARY_PATHS = ("handoff/registries/research.sqlite3", "mod/icon_fae.dds")
+BINARY_PATHS = (
+    "docs/assets/fonts/inter/InterVariable.woff2",
+    "docs/assets/fonts/jetbrains-mono/JetBrainsMono-Regular.woff2",
+    "handoff/registries/research.sqlite3",
+    "mod/icon_fae.dds",
+)
 COVERAGE_RULE = "fae-coverage"
 MIN_SECRET_BYTES = 10
 MAX_FAULT_LINES = 50

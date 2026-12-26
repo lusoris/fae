@@ -108,7 +108,8 @@ jobs:
           set -euo pipefail
           work_dir="$(realpath "$(mktemp -d "${RUNNER_TEMP}/trivy-fixture.XXXXXX")")"
           report="${work_dir}/report.txt"
-          mkdir -p "${work_dir}/fixture/tests" "${work_dir}/fixture/handoff/registries" "${work_dir}/fixture/mod"
+          mkdir -p "${work_dir}/fixture/tests" "${work_dir}/fixture/handoff/registries" "${work_dir}/fixture/mod" \
+            "${work_dir}/fixture/docs/assets/fonts/inter" "${work_dir}/fixture/docs/assets/fonts/jetbrains-mono"
           cd "${work_dir}/fixture"
           printf '%s\n' 'jinja2==2.10' > requirements-test.txt
           printf '%s\n' 'scan:' '  skip-files: [requirements-test.txt, README.md, tests/settings.py]' > trivy.yaml
@@ -119,6 +120,8 @@ jobs:
           # Include a binary at the path of each binary exemption of the checkout.
           printf '\000\001\002\003\004\005\006\007\010\011\012\013' > handoff/registries/research.sqlite3
           cp handoff/registries/research.sqlite3 mod/icon_fae.dds
+          cp handoff/registries/research.sqlite3 docs/assets/fonts/inter/InterVariable.woff2
+          cp handoff/registries/research.sqlite3 docs/assets/fonts/jetbrains-mono/JetBrainsMono-Regular.woff2
           status=0
           python3 -I -B - "${GITHUB_WORKSPACE}" > "$report" 2>&1 <<'PY' || status=$?
           import os

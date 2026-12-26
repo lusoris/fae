@@ -4,8 +4,8 @@ repository:
   owner: lusoris
   name: fae
   visibility: public
-  description: "Offline-first modular operations framework, first target Farming Simulator 25: job board, manual guidance and verified automation"
-  homepage: ""
+  description: "Field Autonomy Engine: modular offline-first framework for work in the field (farm, forest, transport, building). First target: Farming Simulator 25"
+  homepage: "https://lusoris.github.io/fae/"
   topics: []
 profiles:
   - template-seed

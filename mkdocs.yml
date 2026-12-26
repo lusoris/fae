@@ -1,0 +1,99 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+---
+site_name: "FAE"
+site_url: https://lusoris.github.io/fae/
+site_description: >-
+  Field Autonomy Engine: a modular framework for work on the farm, in the forest,
+  in transport and in building, starting as a job board mod for Farming Simulator 25.
+copyright: 'Licensed under <a href="https://github.com/lusoris/fae/blob/main/LICENSE">EUPL-1.2</a>; vendored fonts SIL OFL 1.1 (<a href="https://github.com/lusoris/fae/blob/main/REUSE.toml">REUSE.toml</a>, <a href="https://github.com/lusoris/fae/tree/main/LICENSES">LICENSES/</a>).'
+
+docs_dir: docs
+site_dir: build/site
+
+exclude_docs: |
+  adr/
+  p00/
+  p01/
+  research/
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  font: false
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.code.annotate
+    - toc.follow
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - def_list
+
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+    absolute_links: warn
+  links:
+    not_found: warn
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
+
+extra_css:
+  - stylesheets/theme.css
+  - stylesheets/fae.css
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/lusoris/fae
+      name: lusoris/fae on GitHub
+
+nav:
+  - Home: index.md
+  - Install: install.md
+  - Guide: guide.md
+  - Reference: reference.md
+  - Roadmap: roadmap.md
+  - Release notes: releases/0.1.0.md
