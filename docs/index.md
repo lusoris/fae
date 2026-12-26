@@ -14,9 +14,9 @@ hide:
 
 FAE is a free Farming Simulator 25 mod that gives you a job board for your transport jobs.
 
-If you like to keep track of what still needs hauling, write each job down, claim it and tick it off. The board is saved with your game. It doesn't drive for you, check your load or pay you.
+The aim is wider: Field Autonomy Engine should one day help plan real work on farms, in forests, in transport and on building sites, and the game is its first test world. It can't do any of that today.
 
-Later, FAE is meant to help plan real work on farms, in forests, in transport and on building sites. It can't do any of that today.
+If you like to keep track of what still needs hauling, write each job down, claim it and tick it off. The board is saved with your game. It doesn't drive for you, check your load or pay you.
 
 [Install](install.md){ .md-button .md-button--primary }
 [How it works](guide.md){ .md-button }
