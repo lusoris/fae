@@ -9,21 +9,21 @@ vehicle can do the job.
 Status: first mod slice, not released. The manual job board (work package P05)
 is in `lua/fae/` and `mod/`: add a job, claim it, start it, finish it or hand
 it back, and keep the board in the savegame. Its tests run outside the game
-against stubbed game calls. The game itself has not loaded the packaged mod
-yet; [issue 237](https://github.com/lusoris/fae/issues/237) tracks that proof.
+against stubbed game calls. The packaged board retained one job after saving and reloading a
+single-player career on FS25 1.26.0.0. [Issue 237](https://github.com/lusoris/fae/issues/237)
+tracks the remaining in-game checks.
 
 ## The name
 
-"fae" is the working name carried over from the project handoff pack, whose
-title is "FAE — coding-agent handoff" ([handoff/README.md](handoff/README.md)).
-The handoff does not expand or define it. Its meaning, origin and
-pronunciation are open until the maintainer records them; this section will
-state them then.
+FAE stands for Field Autonomy Engine and sounds like “fay”. The original
+name was [Farm Autonomy Engine](docs/research/v048-import.md). “Field” also covers work in forests,
+transport and construction.
 
 ## Start here
 
-- [docs/install.md](docs/install.md): for players, how to install, use, update
-  and remove the mod.
+- [Installation](docs/install.md) covers setup, updates and removal.
+- [Player guide](docs/guide.md) shows how to add and complete a job.
+- [Reference](docs/reference.md) lists controls, limits and save recovery.
 - [docs/releases/0.1.0.md](docs/releases/0.1.0.md): what the first version
   does and does not do.
 - [handoff/README.md](handoff/README.md): what the handoff pack is and what it
