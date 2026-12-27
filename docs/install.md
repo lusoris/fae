@@ -3,26 +3,37 @@
 FAE adds a job board to Farming Simulator 25. You write down a transport job,
 claim it, do it yourself and tick it off. The board is saved with your game.
 
-**Build from source.** There is no published release yet. In a new
+In a new
 single-player career on FS25 1.26.0.0, the game loaded the packaged mod
 and restored a job after saving and reloading. Back up your save before trying it.
-[Issue 237](https://github.com/lusoris/fae/issues/237) tracks the remaining checks.
+[Issue 237](https://github.com/lusoris/fae/issues/237) records the test results.
+[Issue 253](https://github.com/lusoris/fae/issues/253) tracks further input and recovery checks.
 
 ## What you need
 
 - Farming Simulator 25 on a PC. Version 0.1.0 is written for game version
   1.26.
 - A single-player savegame. Multiplayer is switched off in this version.
-- Git and Python 3.10 or later (standard library only) to build the mod zip from the source.
 
 Consoles are not supported: they take mods only from the publisher's ModHub.
 
 ## Install
 
-### Build the zip (today)
+1. [Download `FS25_FAE.zip` for version 0.1.0](https://github.com/lusoris/fae/releases/download/v0.1.0/FS25_FAE.zip)
+   or [build from source](#build-from-source).
+2. Copy `FS25_FAE.zip` into the game's `mods` folder. Keep the name and leave
+   the ZIP packed. On Windows, use `Documents\My Games\FarmingSimulator2025\mods`.
+   On Linux with Steam and Proton, use the same path inside the game's Proton
+   prefix.
+3. Start the game, open a copy of your savegame and tick **FAE Job Board**
+   (**FAE Auftragstafel** in German) in the list of mods.
 
-Because no release exists yet, build `FS25_FAE.zip` from a clean copy of the
-source repository:
+To verify a download, compare the SHA-256 of `FS25_FAE.zip` with its entry
+in `SHA256SUMS` on the same release.
+
+## Build from source
+
+To build the mod yourself, use Git and Python 3.10 or later in a clean checkout.
 
 ```bash
 git clone --depth 1 https://github.com/lusoris/fae.git
@@ -37,32 +48,7 @@ first: the packer refuses a non-empty output folder or extra untracked files in
 the checkout.
 
 The command creates `dist/FS25_FAE.zip` (alongside a source archive, a manifest
-copy and `SHA256SUMS`).
-
-1. Copy `dist/FS25_FAE.zip` into the game's `mods` folder. Do not unpack it and
-   do not rename it: the game takes the mod's name from the file name. On
-   Windows the folder is `Documents\My Games\FarmingSimulator2025\mods`. On
-   Linux with Steam and Proton the same path lies inside the game's Proton
-   prefix.
-2. Start the game, open a copy of your savegame and tick **FAE Job Board**
-   (**FAE Auftragstafel** in German) in the list of mods.
-
-### Download a release (when one exists)
-
-Once a release is published on the
-[releases page](https://github.com/lusoris/fae/releases):
-
-1. Download `FS25_FAE.zip` from the
-   [releases page](https://github.com/lusoris/fae/releases). Do not unpack it
-   and do not rename it: the game takes the mod's name from the file name.
-2. Put the file in the game's `mods` folder (`Documents\My Games\FarmingSimulator2025\mods`
-   on Windows, or the same path inside the game's Proton prefix on Linux with
-   Steam and Proton).
-3. Start the game, open your savegame and tick **FAE Job Board** in the list
-   of mods.
-
-To check that a release download is complete, compare its SHA-256 with the line
-for `FS25_FAE.zip` in `SHA256SUMS` on the same release.
+copy and `SHA256SUMS`). Continue with [installation step 2](#install).
 
 ## Next steps
 

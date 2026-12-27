@@ -11,19 +11,11 @@ FAE is a free Farming Simulator 25 mod that gives you a job board for your trans
 
 Haul wheat from the silo to the mill, save halfway through the trip and pick up where you left off. You drive and mark each delivery complete. The board keeps the list with your save.
 
-## Try it on PC
+## Play on PC
 
-**Single player, build from source.** In a new career on FS25 1.26.0.0, the game loaded the ZIP and restored one job after a save and reload. [Issue 237](https://github.com/lusoris/fae/issues/237) tracks the remaining checks. Back up your save first.
+**[Download FAE 0.1.0 for single player](https://github.com/lusoris/fae/releases/download/v0.1.0/FS25_FAE.zip)** · [Release notes](docs/releases/0.1.0.md) · [Build from source](docs/install.md#build-from-source)
 
-With Git and Python 3.10 or later, build from a clean checkout.
-
-```sh
-git clone --depth 1 https://github.com/lusoris/fae.git
-cd fae
-python3 tools/release_pack/pack.py --out dist
-```
-
-1. Copy `dist/FS25_FAE.zip` into your [mods folder](docs/install.md). Leave it zipped.
+1. Put `FS25_FAE.zip` in your [mods folder](docs/install.md). Leave it zipped. Start a new career or back up your save first.
 2. Select **FAE Job Board** (**FAE Auftragstafel** in German) when you open the career.
 3. Press **Left Ctrl + J** to open the board. Press **Left Ctrl + N** to add cargo, quantity, pickup and destination.
 
@@ -35,6 +27,8 @@ Select a job with **Left Ctrl + ↑ / ↓**. Press **Left Ctrl + Enter** to clai
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/figures/job-flow.dark.svg">
   <img src="docs/assets/figures/job-flow.light.svg" alt="A job moves from open to claimed to active to finished. Hand back a claimed or active job to reopen it. Left Ctrl plus Delete clears all finished jobs.">
 </picture>
+
+In a [single-player test on FS25 1.26.0.0](https://github.com/lusoris/fae/issues/237), the board restored a job after saving and reloading the career. [Issue 253](https://github.com/lusoris/fae/issues/253) tracks further controls and recovery checks.
 
 See the [reference](docs/reference.md) for save recovery and limits. FAE does not drive, verify loads or pay you.
 
