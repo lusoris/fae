@@ -579,6 +579,9 @@ def _check_link_attrs(attr_map: dict[str, str], rel_path: str, faults: list[str]
     if imagesrcset:
         _check_srcset(imagesrcset, rel_path, "external image", faults)
     href = attr_map.get("href", "")
+    if _is_unchecked_embed_url(href):
+        faults.append(_format_fault(rel_path, "unchecked stylesheet"))
+        return
     if not is_external_url(href):
         return
     rels = set(attr_map.get("rel", "").lower().split())
@@ -780,7 +783,9 @@ class _SiteHTMLParser(HTMLParser):
             return
         for match in PI_HREF_RE.finditer(data):  # bound: len(data) characters
             href = match.group(1) if match.group(1) is not None else (match.group(2) or "")
-            if is_external_url(href):
+            if _is_unchecked_embed_url(href):
+                self.faults.append(_format_fault(self.rel_path, "unchecked stylesheet"))
+            elif is_external_url(href):
                 self.faults.append(_format_fault(self.rel_path, "external stylesheet", href))
 
     def close(self) -> None:
@@ -797,6 +802,10 @@ def scan_markup(text: str, rel_path: str) -> list[str]:
             parser.faults.append(_format_fault(rel_path, "CDATA section in HTML is not checked"))
     if parser._is_svg and ENTITY_OPEN in text.lower():
         parser.faults.append(_format_fault(rel_path, "entity declaration in SVG is not checked"))
+    if parser._is_svg and CDATA_OPEN in text:
+        # HTMLParser treats </style> in XML character data as markup.
+        # Shield angle brackets until _scan_style_css reads the decoded text.
+        text = re.sub(r"<!\[CDATA\[.*?\]\]>", lambda m: "<" + m[0][1:].replace("<", "&lt;"), text, flags=re.S)
     parser.feed(text)
     parser.close()
     return parser.faults

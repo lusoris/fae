@@ -36,6 +36,7 @@ the group keys by `group_template`: the workflow span, then each extra key,
 then the pull request number, draft state and head commit, with the run ID as
 the head commit's fallback. The default keys give
 ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.pull_request.draft }}-${{ github.event.pull_request.head.sha || github.run_id }}
+except that pages.yml uses `github.ref` as fallback to serialize pushes to main before checkout,
 and secrets.yml adds `github.event_name` after the workflow span
 (`GROUP_KEYS_BY_WORKFLOW`). The number, draft state and head commit keep runs
 for different pull requests, draft states or heads in separate groups, and
@@ -703,7 +704,11 @@ def group_expression_faults(group: str, name: str, keys: tuple[str, ...] = GROUP
     except ValueError as error:
         return [f"{name}: {error}"]
     parts.append(group[offset:])
-    return [] if "".join(parts) == group_template(keys) else [f"{name}: {fault}"]
+    expected = group_template(keys)
+    if name == "pages.yml":
+        expected = expected.replace(RUN_ID, "github.ref")
+        fault = fault.replace(RUN_ID, "github.ref")
+    return [] if "".join(parts) == expected else [f"{name}: {fault}"]
 
 
 def _read_workflow_text(path: pathlib.Path) -> str:
@@ -918,7 +923,7 @@ _STEP_KEYS: dict[str, _Schema] = {
         "ARCHIVE_SHA256": _STRING, "FAE_REQUIRE_GITLEAKS": _STRING, "FAE_REQUIRE_SEMGREP": _STRING,
         "FAE_REQUIRE_TRIVY": _STRING, "FAE_SECRET_SCAN_ROOT": _STRING, "FAE_TRIVY_CACHE": _STRING,
         "MESSAGE": _STRING, "RULES_COMMIT": _STRING, "RULES_SHA256": _STRING, "SCAN_REFS": _STRING,
-        "TITLE": _STRING,
+        "TITLE": _STRING, "SITE_REVISION": _STRING,
     }),
 }
 _REQUIRED_JOB_KEYS: dict[str, _Schema] = {
@@ -1035,6 +1040,10 @@ def _has_write_permission(permissions: object) -> bool:
 def _sibling_push_only_fault(job: dict, workflow_permissions: object) -> str | None:
     """Require an allowed exact push-only if when a sibling deploys or its permissions may allow writes."""
     effective_perms = job["permissions"] if "permissions" in job else workflow_permissions
+    if "concurrency" in job and (
+        "environment" not in job or not isinstance(effective_perms, dict) or effective_perms.get("pages") != "write"
+    ):
+        return SIBLING_PUSH_ONLY_FAULT
     if effective_perms is not None and "environment" not in job and not _has_write_permission(effective_perms):
         return None
     job_if = job.get("if")
@@ -1066,6 +1075,11 @@ def _walk_schema(
             schema = (
                 parent_schema.item if key is None else _child_schema(parent_schema, index, required_jobs)
             )
+            if filename == "pages.yml" and len(path) == 3:
+                if _source_location(path) == "jobs.build.outputs":
+                    schema = _Schema((dict,), keys={"revision": _STRING})
+                elif _source_location(path) == "jobs.build.steps":
+                    schema = _Schema((list,), item=_Schema((dict,), keys={**_STEP_KEYS, "id": _STRING}))
             if schema is None:
                 faults.append(_shape_fault(filename, path, key, f"key is {OUTSIDE_ALLOW_LIST}"))
                 continue
@@ -1769,7 +1783,7 @@ class RequiredTriggerTest(unittest.TestCase):
             self.assertEqual(
                 required_workflow_faults({"pages.yml": float_py}, ["main"], ["Site build"]),
                 [
-                    f"pages.yml:57: jobs.build.steps[2].with.python-version: float is {OUTSIDE_ALLOW_LIST}; "
+                    f"pages.yml:59: jobs.build.steps[2].with.python-version: float is {OUTSIDE_ALLOW_LIST}; "
                     "the schema lists string",
                     "required checks no workflow holds: Site build",
                 ],
@@ -1779,11 +1793,9 @@ class RequiredTriggerTest(unittest.TestCase):
                 f"pages.yml:27: jobs.build.if: key is {OUTSIDE_ALLOW_LIST}",
                 required_workflow_faults({"pages.yml": guarded_build}, ["main"], ["Site build"]),
             )
-            outputs_on_build = text.replace(
-                "    name: Site build\n", "    name: Site build\n    outputs:\n      current: 'true'\n", 1,
-            )
+            outputs_on_build = text.replace("      revision: ", "      current: ", 1)
             self.assertIn(
-                f"pages.yml:27: jobs.build.outputs: key is {OUTSIDE_ALLOW_LIST}",
+                f"pages.yml:81: jobs.build.outputs.current: key is {OUTSIDE_ALLOW_LIST}",
                 required_workflow_faults({"pages.yml": outputs_on_build}, ["main"], ["Site build"]),
             )
             unlisted_output = text.replace(
@@ -1792,13 +1804,13 @@ class RequiredTriggerTest(unittest.TestCase):
                 1,
             )
             self.assertIn(
-                f"pages.yml:87: jobs.newest.outputs.other: key is {OUTSIDE_ALLOW_LIST}",
+                f"pages.yml:91: jobs.newest.outputs.other: key is {OUTSIDE_ALLOW_LIST}",
                 required_workflow_faults({"pages.yml": unlisted_output}, ["main"], ["Site build"]),
             )
             sibling_coe = text.replace("    name: Deploy to GitHub Pages\n",
                                        "    name: Deploy to GitHub Pages\n    continue-on-error: true\n", 1)
             self.assertIn(
-                f"pages.yml:114: jobs.deploy.continue-on-error: key is {OUTSIDE_ALLOW_LIST}",
+                f"pages.yml:120: jobs.deploy.continue-on-error: key is {OUTSIDE_ALLOW_LIST}",
                 required_workflow_faults({"pages.yml": sibling_coe}, ["main"], ["Site build"]),
             )
 
@@ -1810,19 +1822,20 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertNotEqual(no_if, text)
         self.assertEqual(
             required_workflow_faults({"pages.yml": no_if}, ["main"], ["Site build"]),
-            [f"pages.yml:113: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
+            [f"pages.yml:119: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
         )
         always_if = text.replace(JOB_CURRENT_PUSH_ONLY_LINE, "\n    if: always()\n", 1)
         self.assertNotEqual(always_if, text)
         self.assertEqual(
             required_workflow_faults({"pages.yml": always_if}, ["main"], ["Site build"]),
-            [f"pages.yml:113: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
+            [f"pages.yml:119: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
         )
         unknown_perm = text.replace("      pages: write\n", "      deployments: write\n", 1)
         self.assertNotEqual(unknown_perm, text)
         self.assertEqual(
             required_workflow_faults({"pages.yml": unknown_perm}, ["main"], ["Site build"]),
-            [f"pages.yml:119: jobs.deploy.permissions.deployments: key is {OUTSIDE_ALLOW_LIST}", missing],
+            [f"pages.yml:119: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}",
+             f"pages.yml:125: jobs.deploy.permissions.deployments: key is {OUTSIDE_ALLOW_LIST}", missing],
         )
         build_conc = text.replace(
             "    name: Site build\n",
@@ -1843,7 +1856,7 @@ class RequiredTriggerTest(unittest.TestCase):
             self.assertEqual(
                 required_workflow_faults({"pages.yml": bad_sibling_conc}, ["main"], ["Site build"]),
                 [
-                    f"pages.yml:126: jobs.deploy.concurrency.cancel-in-progress: string is {OUTSIDE_ALLOW_LIST}; "
+                    f"pages.yml:132: jobs.deploy.concurrency.cancel-in-progress: string is {OUTSIDE_ALLOW_LIST}; "
                     "the schema lists boolean",
                     missing,
                 ],
@@ -1863,7 +1876,7 @@ class RequiredTriggerTest(unittest.TestCase):
         with mock.patch(f"{__name__}._staged_workflow_findings", return_value={}):
             self.assertEqual(
                 required_workflow_faults({"pages.yml": prefix_bypass_if}, ["main"], ["Site build"]),
-                [f"pages.yml:113: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
+                [f"pages.yml:119: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
             )
 
     def test_sibling_concurrency_refuses_expressions_and_cancel_in_progress(self) -> None:
@@ -1875,14 +1888,21 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertNotEqual(expr_group, text)
         self.assertEqual(
             required_workflow_faults({"pages.yml": expr_group}, ["main"], ["Site build"]),
-            [f"pages.yml:125: jobs.deploy.concurrency.group: {SIBLING_GROUP_FAULT}", missing],
+            [f"pages.yml:131: jobs.deploy.concurrency.group: {SIBLING_GROUP_FAULT}", missing],
         )
         cancel_true = text.replace("      cancel-in-progress: false\n", "      cancel-in-progress: true\n", 1)
         self.assertNotEqual(cancel_true, text)
         self.assertEqual(
             required_workflow_faults({"pages.yml": cancel_true}, ["main"], ["Site build"]),
-            [f"pages.yml:126: jobs.deploy.concurrency.cancel-in-progress: {SIBLING_CANCEL_FAULT}", missing],
+            [f"pages.yml:132: jobs.deploy.concurrency.cancel-in-progress: {SIBLING_CANCEL_FAULT}", missing],
         )
+
+    def test_deploy_queue_requires_authority(self) -> None:
+        """A read-only sibling must never displace a Pages deployment."""
+        job = {"permissions": {"contents": "read"}, "concurrency": {"group": "pages-deploy"}}
+        self.assertIsNotNone(_sibling_push_only_fault(job, {}))
+        job["if"] = "github.event_name == 'push'"
+        self.assertIsNotNone(_sibling_push_only_fault(job, {}))
 
     def test_sibling_with_unspecified_permissions_needs_push_guard(self) -> None:
         """Repository defaults can grant writes when neither scope specifies permissions."""
@@ -1909,15 +1929,15 @@ class RequiredTriggerTest(unittest.TestCase):
         with mock.patch(f"{__name__}._staged_workflow_findings", return_value={}):
             self.assertEqual(
                 required_workflow_faults({"pages.yml": no_env}, ["main"], ["Site build"]),
-                [f"pages.yml:113: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
+                [f"pages.yml:119: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
             )
             self.assertEqual(
                 required_workflow_faults({"pages.yml": read_only_with_env}, ["main"], ["Site build"]),
-                [f"pages.yml:113: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
+                [f"pages.yml:119: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
             )
             self.assertEqual(
                 required_workflow_faults({"pages.yml": read_only_no_env}, ["main"], ["Site build"]),
-                [],
+                [f"pages.yml:119: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
             )
 
     @staticmethod
@@ -1980,7 +2000,7 @@ class RequiredTriggerTest(unittest.TestCase):
             **git_env,
             "GITHUB_SERVER_URL": parent.as_uri(),
             "GITHUB_REPOSITORY": repo_rel,
-            "GITHUB_SHA": sha,
+            "SITE_REVISION": sha,
             "GITHUB_OUTPUT": str(out_path),
             "GITHUB_STEP_SUMMARY": str(sum_path),
         }
@@ -2026,7 +2046,13 @@ class RequiredTriggerTest(unittest.TestCase):
         gate = "steps.newest.outputs.current == 'true'"
         self.assertEqual([step.get("if") for step in doc["jobs"]["deploy"]["steps"]], [None, gate])
         self.assertEqual(doc["jobs"]["newest"]["needs"], "build")
-        self.assertEqual(doc["jobs"]["deploy"]["needs"], "newest")
+        self.assertEqual(doc["jobs"]["deploy"]["needs"], ["build", "newest"])
+        self.assertIn("github.event.pull_request.head.sha || github.ref", doc["concurrency"]["group"])
+        checkout = next(step for step in steps if step.get("id") == "source")
+        self.assertEqual(checkout["with"]["ref"], "${{ github.event_name == 'push' && 'refs/heads/main' || github.sha }}")
+        self.assertEqual(jobs["build"]["outputs"]["revision"], "${{ steps.source.outputs.commit }}")
+        for step in (newest_step, deploy_step):
+            self.assertEqual(step["env"]["SITE_REVISION"], "${{ needs.build.outputs.revision }}")
         git_env = self._pages_git_env()
         with tempfile.TemporaryDirectory() as tmp:
             parent = pathlib.Path(tmp).resolve()

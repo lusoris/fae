@@ -13,7 +13,7 @@ and restored a job after saving and reloading. Back up your save before trying i
 - Farming Simulator 25 on a PC. Version 0.1.0 is written for game version
   1.26.
 - A single-player savegame. Multiplayer is switched off in this version.
-- Git and Python 3 (standard library only) to build the mod zip from the source.
+- Git and Python 3.10 or later (standard library only) to build the mod zip from the source.
 
 Consoles are not supported: they take mods only from the publisher's ModHub.
 

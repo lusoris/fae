@@ -16,7 +16,7 @@ tracks the remaining in-game checks.
 ## The name
 
 FAE stands for Field Autonomy Engine and sounds like “fay”. The original
-name was Farm Autonomy Engine. “Field” also covers work in forests,
+name was [Farm Autonomy Engine](docs/research/v048-import.md). “Field” also covers work in forests,
 transport and construction.
 
 ## Start here

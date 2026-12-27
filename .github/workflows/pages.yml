@@ -14,11 +14,11 @@ permissions: {}
 
 concurrency:
   # Draft and ready runs for the same pull request head use separate groups.
-  # Different pull requests and different heads also keep their own runs.
+  # Serialize main before checkout. A delayed push builds the current branch.
   group: >-
     ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
     github.event.pull_request.draft }}-${{
-    github.event.pull_request.head.sha || github.run_id }}
+    github.event.pull_request.head.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -43,10 +43,12 @@ jobs:
           exit 1
 
       - name: Check out the source
+        id: source
         if: github.event.pull_request.draft != true
         # yamllint disable-line rule:line-length
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ github.event_name == 'push' && 'refs/heads/main' || github.sha }}
           persist-credentials: false
 
       - name: Set up Python 3.14
@@ -75,6 +77,8 @@ jobs:
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
         with:
           path: build/site
+    outputs:
+      revision: ${{ steps.source.outputs.commit }}
 
   newest:
     name: Check for a newer merge
@@ -88,6 +92,8 @@ jobs:
     steps:
       - name: Check for a newer merge
         id: newest
+        env:
+          SITE_REVISION: ${{ needs.build.outputs.revision }}
         shell: bash
         run: |
           set -euo pipefail
@@ -102,7 +108,7 @@ jobs:
             echo "::error::refs/heads/main returned no commit."
             exit 1
           fi
-          if [[ "$head_sha" == "$GITHUB_SHA" ]]; then
+          if [[ "$head_sha" == "$SITE_REVISION" ]]; then
             echo "current=true" >> "$GITHUB_OUTPUT"
           else
             echo "current=false" >> "$GITHUB_OUTPUT"
@@ -112,16 +118,16 @@ jobs:
   deploy:
     name: Deploy to GitHub Pages
     if: github.event_name == 'push' && needs.newest.outputs.current == 'true'
-    needs: newest
+    needs: [build, newest]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       pages: write
       id-token: write
     concurrency:
-      # Decide in newest before entering pages-deploy: GitHub keeps one pending
-      # job per group and a later arrival cancels it, so an older run entering
-      # this group only to skip could cancel the newest pending deployment.
+      # A delayed older job must not replace the newest pending deployment.
+      # Keep pending jobs and check main again once each job gets its turn.
+      # Admission to this job occurs inside the main workflow lock.
       group: pages-deploy
       cancel-in-progress: false
     environment:
@@ -130,6 +136,8 @@ jobs:
     steps:
       - name: Check for a newer merge
         id: newest
+        env:
+          SITE_REVISION: ${{ needs.build.outputs.revision }}
         shell: bash
         run: |
           set -euo pipefail
@@ -144,7 +152,7 @@ jobs:
             echo "::error::refs/heads/main returned no commit."
             exit 1
           fi
-          if [[ "$head_sha" == "$GITHUB_SHA" ]]; then
+          if [[ "$head_sha" == "$SITE_REVISION" ]]; then
             echo "current=true" >> "$GITHUB_OUTPUT"
           else
             echo "current=false" >> "$GITHUB_OUTPUT"

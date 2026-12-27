@@ -643,6 +643,13 @@ class NegativeTests(unittest.TestCase):
                     "assets/e.svg: entity declaration in SVG is not checked",
                 )
 
+    def test_embedded_stylesheet_and_svg_end_tag(self) -> None:
+        """Reject opaque CSS and keep reading after an end tag inside XML character data."""
+        link = '<link rel="stylesheet" href="data:text/css,body{background:url(https://cdn.example.invalid/p.png)}">'
+        self.assertIn("index.html: unchecked stylesheet", site_check.scan_markup(link, "index.html"))
+        svg = '<svg><style><![CDATA[/* </style> */ @import "https://cdn.example.invalid/x.css";]]></style></svg>'
+        self.assertIn("a.svg: external css @import (https://cdn.example.invalid/x.css)", site_check.scan_markup(svg, "a.svg"))
+
     def test_cdata_refused_in_html_and_scanned_in_svg_style(self) -> None:
         """CDATA faults in .html/.htm while SVG <style> CDATA is scanned as CSS and SVG text CDATA passes."""
         assert_clean_site(
