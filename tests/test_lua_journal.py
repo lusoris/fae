@@ -91,8 +91,8 @@ JOURNAL_MUTANTS = (
     ),
     (
         "accepted entry repeated",
-        '    if entry.state == "rejected" then\n        return true',
-        '    if entry.state == "rejected" or entry.state == "accepted" then\n        return true',
+        '    if entry.state == "rejected" then\n',
+        '    if entry.state == "rejected" or entry.state == "accepted" then\n',
     ),
     (
         "accepted entry resumes after a reload",
@@ -223,7 +223,7 @@ JOURNAL_MUTANTS = (
     ),
     (
         "link not restored",
-        "    problem = loadLinks(journal, loaded, count)\n",
+        "    problem = loadLinks(journal, loaded, savedStates, count)\n",
         "    problem = nil\n",
     ),
     (
@@ -245,6 +245,36 @@ JOURNAL_MUTANTS = (
         "negative infinity accepted",
         " and value ~= -math.huge",
         "",
+    ),
+    (
+        "earlier attempts ignored by mayRepeat",
+        "        problem = repeatChainProblem(journal, entry)\n",
+        "        problem = nil\n",
+    ),
+    (
+        "earlier attempts ignored by request",
+        "        local chainProblem = repeatChainProblem(journal, prior)\n",
+        "        local chainProblem = nil\n",
+    ),
+    (
+        "only the direct parent read",
+        "        cursor = prior.repeats\n",
+        "        return nil\n",
+    ),
+    (
+        "saved link to an in-flight entry accepted",
+        "            if IN_FLIGHT[targetState] then\n",
+        "            if false then\n",
+    ),
+    (
+        "saved link to a requested entry accepted",
+        "IN_FLIGHT = { requested = true,",
+        "IN_FLIGHT = {",
+    ),
+    (
+        "saved link to an accepted entry accepted",
+        "IN_FLIGHT = { requested = true, accepted = true }",
+        "IN_FLIGHT = { requested = true }",
     ),
 )
 
@@ -391,6 +421,18 @@ JOURNAL_CASES = {
         "quantity, tolerance and change at the integer limits do not wrap",
     "integer change":
         "quantity, tolerance and change at the integer limits do not wrap",
+    "earlier attempts ignored by mayRepeat":
+        "a late observation on a repeated entry closes mayRepeat and request on its retry",
+    "earlier attempts ignored by request":
+        "a late observation on a repeated entry closes mayRepeat and request on its retry",
+    "only the direct parent read":
+        "a chain of four closes retries when only the first attempt left rejected",
+    "saved link to an in-flight entry accepted":
+        "fromRecords refuses a saved repeats link to a requested or accepted entry",
+    "saved link to a requested entry accepted":
+        "fromRecords refuses a saved repeats link to a requested or accepted entry",
+    "saved link to an accepted entry accepted":
+        "fromRecords refuses a saved repeats link to a requested or accepted entry",
 }
 
 

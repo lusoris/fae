@@ -781,4 +781,148 @@ case("late answers after observe or reject fail and caller edits to expect or re
     end
 end)
 
+--- Require `retryId` to stay rejected and unrepeated while `mayRepeat` and `request(nextId)` refuse with `expected`.
+local function expectRetryBlocked(journal, retryId, nextId, expected, entryCount)
+    local repeatable, reason = Journal.mayRepeat(journal, retryId)
+    expectEqual(repeatable, false, "mayRepeat " .. retryId)
+    expectEqual(reason, expected, "mayRepeat reason for " .. retryId)
+    local state, requestReason = Journal.request(journal, request(nextId, { repeats = retryId }))
+    expectEqual(state, nil, "request " .. nextId .. " refused")
+    expectEqual(requestReason, expected, "request reason for " .. nextId)
+    expectRefused("no entry " .. nextId, Journal.state(journal, nextId))
+    expectEqual(Journal.state(journal, retryId), "rejected", retryId .. " stays rejected")
+    local stillOk, stillReason = Journal.mayRepeat(journal, retryId)
+    expectEqual(stillOk, false, retryId .. " still non-repeatable")
+    expectEqual(stillReason, expected, retryId .. " was not linked to " .. nextId)
+    expectEqual(#assert(Journal.toRecords(journal)).entries, entryCount, "journal size unchanged")
+end
+
+case("a late observation on a repeated entry closes mayRepeat and request on its retry", function()
+    local observations = {
+        partial = { change = 9000, unit = "l", coherent = true },
+        ambiguous = { change = 0, unit = "l", concurrent = true },
+        effect_observed = { change = 18000, unit = "l" },
+        verified = { change = 18000, unit = "l", coherent = true },
+    }
+    for state, observed in pairs(observations) do -- bound: four post-observation states
+        local expected = "earlier attempt op-1 is " .. state .. ", not rejected"
+        local observedFirst = journalWith("rejected")
+        assert(Journal.request(observedFirst, request("op-2", { repeats = "op-1" })))
+        expectEqual(Journal.observe(observedFirst, "op-1", observed), state, "observe before reject")
+        expectEqual(Journal.reject(observedFirst, "op-2"), "rejected", "op-2 rejected after observe")
+        expectRetryBlocked(observedFirst, "op-2", "op-3", expected, 2)
+        local loadedFirst = assert(Journal.fromRecords(assert(Journal.toRecords(observedFirst)), SCOPE))
+        expectRetryBlocked(loadedFirst, "op-2", "op-3", expected, 2)
+
+        local rejectedFirst = journalWith("rejected")
+        assert(Journal.request(rejectedFirst, request("op-2", { repeats = "op-1" })))
+        expectEqual(Journal.reject(rejectedFirst, "op-2"), "rejected", "op-2 rejected before observe")
+        expectEqual(Journal.mayRepeat(rejectedFirst, "op-2"), true, "op-2 repeatable before observe")
+        local reloadedBeforeObserve = assert(Journal.fromRecords(assert(Journal.toRecords(rejectedFirst)), SCOPE))
+        expectEqual(Journal.mayRepeat(reloadedBeforeObserve, "op-2"), true, "op-2 repeatable after reload")
+        expectEqual(Journal.observe(reloadedBeforeObserve, "op-1", observed), state, "observe after reload")
+        expectRetryBlocked(reloadedBeforeObserve, "op-2", "op-3", expected, 2)
+        expectEqual(Journal.observe(rejectedFirst, "op-1", observed), state, "observe after reject")
+        expectRetryBlocked(rejectedFirst, "op-2", "op-3", expected, 2)
+        local loadedSecond = assert(Journal.fromRecords(assert(Journal.toRecords(rejectedFirst)), SCOPE))
+        expectRetryBlocked(loadedSecond, "op-2", "op-3", expected, 2)
+    end
+end)
+
+case("a chain of four closes retries when only the first attempt left rejected", function()
+    local journal = journalWith("rejected")
+    for index = 2, 4 do -- bound: three chained retries
+        assert(Journal.request(journal, request("op-" .. index, { repeats = "op-" .. (index - 1) })))
+        if index < 4 then
+            assert(Journal.reject(journal, "op-" .. index))
+        end
+    end
+    assert(Journal.accept(journal, "op-4"))
+    expectEqual(observe(journal, 18000, true), "verified", "first attempt verified")
+    local ownOk, ownReason = Journal.mayRepeat(journal, "op-4")
+    expectEqual(ownOk, false, "accepted tip checked before chain")
+    expectEqual(ownReason, "entry op-4 is accepted: reconcile it from observation; an uncertain commit is never " ..
+        "repeated", "own state precedes chain")
+
+    local chain = journalWith("rejected")
+    for index = 2, 4 do -- bound: three rejected retries
+        assert(Journal.request(chain, request("op-" .. index, { repeats = "op-" .. (index - 1) })))
+        assert(Journal.reject(chain, "op-" .. index))
+    end
+    expectEqual(observe(chain, 18000, true), "verified", "root verified after four rejections")
+    for index = 1, 3 do -- bound: three already-repeated links
+        local ok, reason = Journal.mayRepeat(chain, "op-" .. index)
+        expectEqual(ok, false, "op-" .. index .. " stays closed")
+        expectEqual(reason, "entry op-" .. index .. " is already repeated by op-" .. (index + 1), "repeated first")
+    end
+    local expected = "earlier attempt op-1 is verified, not rejected"
+    expectRetryBlocked(chain, "op-4", "op-5", expected, 4)
+    local loaded = assert(Journal.fromRecords(assert(Journal.toRecords(chain)), SCOPE))
+    expectRetryBlocked(loaded, "op-4", "op-5", expected, 4)
+    expectEqual(Journal.observe(chain, "op-3", { change = 9000, unit = "l", coherent = true }), "partial", "nearer")
+    expectRetryBlocked(chain, "op-4", "op-5", "earlier attempt op-3 is partial, not rejected", 4)
+end)
+
+case("a chain of four where all attempts are rejected still allows the next retry", function()
+    local journal = journalWith("rejected")
+    for index = 2, 4 do -- bound: three rejected retries
+        assert(Journal.request(journal, request("op-" .. index, { repeats = "op-" .. (index - 1) })))
+        assert(Journal.reject(journal, "op-" .. index))
+    end
+    local loaded = assert(Journal.fromRecords(assert(Journal.toRecords(journal)), SCOPE))
+    for _, target in ipairs({ journal, loaded }) do -- bound: live and reloaded journals
+        expectEqual(Journal.mayRepeat(target, "op-4"), true, "fourth rejected attempt is repeatable")
+        expectEqual(Journal.request(target, request("op-5", { repeats = "op-4" })), "requested", "fifth attempt")
+        expectEqual(Journal.state(target, "op-5"), "requested", "op-5 stored")
+        local ok, reason = Journal.mayRepeat(target, "op-4")
+        expectEqual(ok, false, "op-4 closed by op-5")
+        expectEqual(reason, "entry op-4 is already repeated by op-5", "op-4 links to op-5")
+    end
+end)
+
+case("an idempotent duplicate of a retry returns its stored state after an earlier attempt took effect", function()
+    local journal = journalWith("rejected")
+    assert(Journal.request(journal, request("op-2", { repeats = "op-1" })))
+    assert(Journal.reject(journal, "op-2"))
+    assert(Journal.request(journal, request("op-3", { repeats = "op-2" })))
+    assert(Journal.accept(journal, "op-3"))
+    expectEqual(observe(journal, 18000, true), "verified", "first attempt verified after retries exist")
+    expectEqual(Journal.request(journal, request("op-2", { repeats = "op-1" })), "rejected", "duplicate of op-2")
+    expectEqual(Journal.request(journal, request("op-3", { repeats = "op-2" })), "accepted", "duplicate of op-3")
+    expectRefused("conflict: id op-3 was requested with another payload or repeats link",
+        Journal.request(journal, request("op-3", { repeats = "op-1" })))
+    local loaded = assert(Journal.fromRecords(assert(Journal.toRecords(journal)), SCOPE))
+    expectEqual(Journal.request(loaded, request("op-2", { repeats = "op-1" })), "rejected", "reloaded op-2 duplicate")
+    expectEqual(Journal.request(loaded, request("op-3", { repeats = "op-2" })), "ambiguous", "reloaded op-3 duplicate")
+end)
+
+case("fromRecords refuses a saved repeats link to a requested or accepted entry", function()
+    local function saved(id, state, changes)
+        local record = request(id, changes)
+        record.state = state
+        return record
+    end
+    local function load(entries)
+        return Journal.fromRecords({ scope = SCOPE, entries = entries }, SCOPE)
+    end
+    for _, inFlight in ipairs({ "requested", "accepted" }) do -- bound: two in-flight states
+        expectRefused("record 2: entry op-1 was saved as " .. inFlight .. " and was never rejected",
+            load({ saved("op-1", inFlight), saved("op-2", "rejected", { repeats = "op-1" }) }))
+        expectRefused("record 1: entry op-2 was saved as " .. inFlight .. " and was never rejected",
+            load({ saved("op-1", "rejected", { repeats = "op-2" }), saved("op-2", inFlight) }))
+        expectRefused("record 3: entry op-2 was saved as " .. inFlight .. " and was never rejected", load({
+            saved("op-1", "rejected"),
+            saved("op-2", inFlight, { repeats = "op-1" }),
+            saved("op-3", "rejected", { repeats = "op-2" }),
+        }))
+    end
+    local allowed = { "rejected", "effect_observed", "verified", "partial", "ambiguous" }
+    for _, state in ipairs(allowed) do -- bound: five valid saved target states
+        local loaded = assert(load({ saved("op-1", state), saved("op-2", "rejected", { repeats = "op-1" }) }))
+        expectEqual(Journal.state(loaded, "op-1"), state, "loaded target " .. state)
+        expectEqual(Journal.state(loaded, "op-2"), "rejected", "loaded retry after " .. state)
+        expectEqual(Journal.mayRepeat(loaded, "op-2"), state == "rejected", "mayRepeat after " .. state)
+    end
+end)
+
 Spec.run()
