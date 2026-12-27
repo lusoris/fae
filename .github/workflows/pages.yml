@@ -8,6 +8,7 @@ name: Site
     types: [opened, synchronize, reopened, ready_for_review, edited]
   push:
     branches: ['main']
+  merge_group:
 
 permissions: {}
 
@@ -75,24 +76,83 @@ jobs:
         with:
           path: build/site
 
-  deploy:
-    name: Deploy to GitHub Pages
+  newest:
+    name: Check for a newer merge
     if: github.event_name == 'push'
     needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      current: ${{ steps.newest.outputs.current }}
+    steps:
+      - name: Check for a newer merge
+        id: newest
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! line="$(
+            timeout 60 git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main
+          )"; then
+            echo "::error::Could not read refs/heads/main."
+            exit 1
+          fi
+          head_sha="${line%%[[:space:]]*}"
+          if [[ -z "$head_sha" ]]; then
+            echo "::error::refs/heads/main returned no commit."
+            exit 1
+          fi
+          if [[ "$head_sha" == "$GITHUB_SHA" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "A newer merge on main publishes the site." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name == 'push' && needs.newest.outputs.current == 'true'
+    needs: newest
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       pages: write
       id-token: write
     concurrency:
-      # One deploy at a time.
+      # Decide in newest before entering pages-deploy: GitHub keeps one pending
+      # job per group and a later arrival cancels it, so an older run entering
+      # this group only to skip could cancel the newest pending deployment.
       group: pages-deploy
       cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Check for a newer merge
+        id: newest
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! line="$(
+            timeout 60 git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main
+          )"; then
+            echo "::error::Could not read refs/heads/main."
+            exit 1
+          fi
+          head_sha="${line%%[[:space:]]*}"
+          if [[ -z "$head_sha" ]]; then
+            echo "::error::refs/heads/main returned no commit."
+            exit 1
+          fi
+          if [[ "$head_sha" == "$GITHUB_SHA" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "A newer merge on main publishes the site." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Deploy to GitHub Pages
         id: deployment
+        if: steps.newest.outputs.current == 'true'
         # yamllint disable-line rule:line-length
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1

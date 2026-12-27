@@ -6,9 +6,9 @@
 Reads HTML (``.html``, ``.htm``), SVG (``.svg``) and CSS (``.css``, ``<style>`` blocks,
 inline ``style`` attributes and SVG CSS presentation attributes ``fill``, ``stroke``,
 ``filter``, ``mask``, ``clip-path``, ``marker``, ``marker-start``, ``marker-mid``,
-``marker-end`` and ``cursor``). JavaScript is not read (neither ``.js`` files nor inline
-``<script>`` bodies or event-handler attributes), so a network load started by a script at
-runtime is not found.
+``marker-end`` and ``cursor``). Non-markup and non-CSS asset files stay unread. JavaScript
+is not read (neither ``.js`` files nor inline ``<script>`` bodies or event-handler
+attributes), so a network load started by a script at runtime is not found.
 
 Walks the built site directory iteratively without following symlinks (bounded by
 ``MAX_DIRS`` directories, ``MAX_DIR_ENTRIES`` directory entries per folder,
@@ -19,35 +19,60 @@ stripping outer ASCII C0/space, removing inner tabs/CR/LF and mapping every back
 ``/``.
 
 Markup checks cover ``<script>``, ``<link>``, ``<?xml-stylesheet?>``, ``<img>``,
-``<source>``, ``<input>``, ``srcset``, ``imagesrcset``, ``<video poster>``,
-``<video src>``, ``<audio src>``, ``<track src>``, ``<body background>``, ``<base href>``
-(``external base``), ``<meta http-equiv="refresh">`` (``external refresh``), ``<iframe>``,
-``<frame>``, ``<embed>``, ``<object>``, ``<image>``, ``<feImage>``, ``<use>`` and
-``<font-face-uri>``, and refuse any ``<iframe srcdoc>`` attribute
-(``iframe srcdoc is not checked``). Element names are compared without their XML namespace
-prefix, and ``href`` with any prefix counts as ``xlink:href``. Fails closed when an element exceeds ``MAX_ATTRS``
-attributes, a ``srcset`` exceeds ``MAX_SRCSET_PARTS`` candidates, or a ``<style>`` block
-exceeds ``MAX_STYLE_CHUNKS`` segments. Plain ``<a href>`` and ``<area href>`` anchors and
-``<link>`` tags whose ``rel`` tokens lie strictly within ``canonical`` and ``sitemap``
-(with no ``as`` attribute) are permitted unless they carry an external ``imagesrcset`` or
-CSS attribute.
+``<image>`` (including HTML ``src`` and ``srcset`` alongside ``href`` and prefixed
+``:href``), ``<source>``, ``<input>``, ``srcset``, ``imagesrcset``, ``<video poster>``,
+``<video src>``, ``<audio src>``, ``<track src>``, ``background`` on ``<body>``,
+``<table>``, ``<thead>``, ``<tbody>``, ``<tfoot>``, ``<tr>``, ``<td>``, ``<th>``,
+``<col>`` and ``<colgroup>``, ``<base href>`` (``external base``),
+``<meta http-equiv="refresh">`` (``external refresh``), ``<iframe>``, ``<frame>``,
+``<embed>``, ``<object>``, ``<feImage>``, ``<use>``, ``<font-face-uri>`` and SVG
+``<set>`` and ``<animate>`` (checking ``to``, ``from``, ``by`` and each ``;``-separated
+part of ``values`` within ``MAX_VALUES_PARTS`` as ``external image`` when
+``attributeName`` is ``href`` or ends in ``:href``, and with ``scan_css`` otherwise).
+Other SVG animation tags (such as ``<animateMotion>``, ``<mpath>`` and
+``<animateTransform>``) stay unread beyond their CSS presentation attributes. Embedded
+documents that are not recursively parsed fail closed: ``<iframe srcdoc>`` faults as
+``iframe srcdoc is not checked``, ``src`` on ``<iframe>``, ``<frame>`` and ``<embed>`` or
+``data`` on ``<object>`` starting with ``data:`` or ``javascript:`` (under the same URL
+normalization, any case) faults as ``embedded document is not checked``, and any
+``<![CDATA[`` in ``.html`` or ``.htm`` faults as
+``CDATA section in HTML is not checked``. In ``.svg``, CDATA sections inside ``<style>``
+are unwrapped and scanned as CSS, while CDATA sections outside ``<style>`` stay plain XML
+character data, and any ``<!ENTITY`` faults as ``entity declaration in SVG is not checked``
+(an XML entity can hold an address). ``<style>`` text is scanned raw first, and when ``html.unescape`` changes
+it, the unescaped CSS is scanned too and only faults not already found are added.
+
+Element names are compared without their XML namespace prefix. Duplicate exact lowercase
+attribute names keep their first value, while every distinct prefixed ``:href`` attribute
+is checked. ``srcset`` and ``imagesrcset`` candidates are parsed per the HTML standard
+(skipping leading ASCII whitespace and commas, taking the non-whitespace URL run, ending
+the candidate on trailing commas, and otherwise skipping the descriptor up to the next
+comma outside parentheses). Fails closed when an element exceeds ``MAX_ATTRS`` attributes,
+a ``srcset`` exceeds ``MAX_SRCSET_PARTS`` candidates, an animation ``values`` list exceeds
+``MAX_VALUES_PARTS`` parts, or a ``<style>`` block exceeds ``MAX_STYLE_CHUNKS`` segments.
+Plain ``<a href>`` and ``<area href>`` anchors and ``<link>`` tags whose ``rel`` tokens
+lie strictly within ``canonical`` and ``sitemap`` (with no ``as`` attribute) are permitted
+unless they carry an external ``imagesrcset`` or CSS attribute.
 
 CSS scanning decodes backslash escapes outside strings (so escaped quotes do not open
 strings and escaped identifiers or ``@``-keywords such as ``u\\72l(``, ``@\\69mport`` and
 ``@font-f\\61 ce`` match their decoded lower-case names), terminates strings at unescaped
-``\\n``, ``\\r`` or ``\\f``, checks ``@import`` and ``url()`` targets, and faults external
-string URLs at any parenthesis depth inside ``image-set()``, ``-webkit-image-set()``,
-``image()``, ``cross-fade()``, ``-webkit-cross-fade()`` and ``src()`` as
-``external css url()`` while allowing strings outside those calls (such as ``content``)
-and non-URL strings inside them (such as ``type("image/png")``). Sanitizes control and
-non-printable characters in up to ``MAX_REPORTED_FAULTS`` emitted diagnostic lines and
-exits 1 on any fault or CLI usage error.
+``\\n``, ``\\r`` or ``\\f``, ignores ``@namespace`` declarations (optional prefix plus a
+quoted string or ``url()``, which load nothing) while scanning CSS after ``;``, checks
+``@import`` and ``url()`` targets, and faults external string URLs at any parenthesis
+depth inside ``image-set()``, ``-webkit-image-set()``, ``image()``, ``cross-fade()``,
+``-webkit-cross-fade()`` and ``src()`` as ``external css url()`` while allowing strings
+outside those calls (such as ``content``) and non-URL strings inside them (such as
+``type("image/png")``). Sanitizes control and non-printable characters in up to
+``MAX_REPORTED_FAULTS`` emitted diagnostic lines and exits 1 on any fault or CLI usage
+error.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 import dataclasses
+import html
 from html.parser import HTMLParser
 import itertools
 import os
@@ -63,6 +88,7 @@ MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_STYLE_CHUNKS = 65_536
 MAX_ATTRS = 256
 MAX_SRCSET_PARTS = 256
+MAX_VALUES_PARTS = 256
 MAX_DISPLAY_CHARS = 200
 MAX_REPORTED_FAULTS = 1_000
 
@@ -71,8 +97,14 @@ ALLOWED_LINK_RELS = frozenset({"canonical", "sitemap"})
 FONT_SUFFIXES = (".woff2", ".woff", ".ttf", ".otf", ".eot")
 HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+HTML_SPACE = " \t\n\r\f"
+HTML_SPACE_OR_COMMA = " \t\n\r\f,"
+CDATA_OPEN = "<![CDATA["
+CDATA_CLOSE = "]]>"
+ENTITY_OPEN = "<!entity"
+_BG_IMAGE_RULE: tuple[tuple[tuple[str, ...], str], ...] = ((("background",), "external image"),)
 TAG_ATTR_RULES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
-    "script": ((("src", "href", "xlink:href"), "external script"),),
+    "script": ((("src", "href", ":href"), "external script"),),
     "iframe": ((("src",), "external iframe"),),
     "frame": ((("src",), "external iframe"),),
     "embed": ((("src",), "external iframe"),),
@@ -80,12 +112,30 @@ TAG_ATTR_RULES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
     "video": ((("poster",), "external image"), (("src",), "external media")),
     "audio": ((("src",), "external media"),),
     "track": ((("src",), "external media"),),
-    "body": ((("background",), "external image"),),
+    "body": _BG_IMAGE_RULE,
+    "table": _BG_IMAGE_RULE,
+    "thead": _BG_IMAGE_RULE,
+    "tbody": _BG_IMAGE_RULE,
+    "tfoot": _BG_IMAGE_RULE,
+    "tr": _BG_IMAGE_RULE,
+    "td": _BG_IMAGE_RULE,
+    "th": _BG_IMAGE_RULE,
+    "col": _BG_IMAGE_RULE,
+    "colgroup": _BG_IMAGE_RULE,
     "base": ((("href",), "external base"),),
-    "image": ((("href", "xlink:href"), "external image"),),
-    "feimage": ((("href", "xlink:href"), "external image"),),
-    "use": ((("href", "xlink:href"), "external image"),),
-    "font-face-uri": ((("href", "xlink:href"), "external font"),),
+    "img": ((("src",), "external image"),),
+    "source": ((("src",), "external image"),),
+    "input": ((("src",), "external image"),),
+    "image": ((("href", ":href", "src"), "external image"),),
+    "feimage": ((("href", ":href"), "external image"),),
+    "use": ((("href", ":href"), "external image"),),
+    "font-face-uri": ((("href", ":href"), "external font"),),
+}
+EMBED_DOC_ATTRS: dict[str, str] = {
+    "iframe": "src",
+    "frame": "src",
+    "embed": "src",
+    "object": "data",
 }
 CSS_PRESENTATION_ATTRS = (
     "style",
@@ -108,7 +158,8 @@ URL_STRING_FUNCTIONS = frozenset({
     "-webkit-cross-fade",
     "src",
 })
-IMAGE_SRCSET_TAGS = frozenset({"img", "source", "input"})
+IMAGE_SRCSET_TAGS = frozenset({"img", "image", "source", "input"})
+ANIMATION_TAGS = frozenset({"set", "animate"})
 PI_HREF_RE = re.compile(r"""\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
 C0_AND_SPACE = "".join(chr(code) for code in range(0x21))  # bound: 33 ASCII C0 and space chars
 
@@ -130,10 +181,15 @@ def _local_tag(tag: str) -> str:
     return tag.lower().rpartition(":")[2]
 
 
-def _attr_name(key: str) -> str:
-    """Lower-case an attribute name and read any prefixed href, whatever its prefix, as xlink:href."""
-    lower = key.lower()
-    return "xlink:href" if lower.endswith(":href") else lower
+def _attr_matches(attr_key: str, patterns: tuple[str, ...]) -> bool:
+    """Return True when lower-case attr_key matches an exact name or ':href' suffix pattern."""
+    for pattern in patterns:  # bound: at most three attribute patterns per rule
+        if pattern == ":href":
+            if attr_key.endswith(":href"):
+                return True
+        elif attr_key == pattern:
+            return True
+    return False
 
 
 def _escape_char(ch: str) -> str:
@@ -166,11 +222,20 @@ def _format_fault(rel_path: str, kind: str, detail: str = "") -> str:
     return f"{safe_path}: {kind} ({_sanitize(detail)})"
 
 
+def _normalize_url(raw: str) -> str:
+    """Strip outer C0/space and inner tab/CR/LF, map \\ to /, and lower-case."""
+    trimmed = raw.strip(C0_AND_SPACE)
+    return trimmed.replace("\t", "").replace("\r", "").replace("\n", "").replace("\\", "/").lower()
+
+
 def is_external_url(raw: str) -> bool:
     """Strip outer C0/space and inner tab/CR/LF, map \\ to /, and test http:, https: or // prefixes."""
-    trimmed = raw.strip(C0_AND_SPACE)
-    collapsed = trimmed.replace("\t", "").replace("\r", "").replace("\n", "").replace("\\", "/").lower()
-    return collapsed.startswith(("http:", "https:", "//"))
+    return _normalize_url(raw).startswith(("http:", "https:", "//"))
+
+
+def _is_unchecked_embed_url(raw: str) -> bool:
+    """Return True when raw starts with data: or javascript: after is_external_url normalization."""
+    return _normalize_url(raw).startswith(("data:", "javascript:"))
 
 
 def _consume_hex_escape(raw: str, pos: int) -> tuple[str, int]:
@@ -304,24 +369,45 @@ def _css_url_kind(in_font_face: bool, url: str) -> str:
     return "external css url()"
 
 
-def _consume_css_import(css: str, state: _CssState, rel_path: str, faults: list[str]) -> None:
-    """Consume the target after @import at css[state.pos:] and append a fault when external."""
-    pos = _skip_css_trivia(css, state.pos)
-    target = ""
+def _consume_css_string_or_url(css: str, pos: int, state: _CssState) -> tuple[str, bool]:
+    """Consume a CSS string or url(...) starting at css[pos]; return (target, matched)."""
     if pos < len(css) and css[pos] in ("'", '"'):
         target, state.pos = _read_css_string(css, pos)
-    elif pos < len(css) and _is_ident_start(css, pos):
+        return target, True
+    if pos < len(css) and _is_ident_start(css, pos):
         ident, end_pos = _read_css_ident(css, pos)
         if ident.lower() == "url" and end_pos < len(css) and css[end_pos] == "(":
             target, state.pos, closed = _read_css_url_arg(css, end_pos + 1)
             if not closed:
                 state.paren_depth += 1
-    if is_external_url(target):
+            return target, True
+    return "", False
+
+
+def _consume_css_import(css: str, state: _CssState, rel_path: str, faults: list[str]) -> None:
+    """Consume the target after @import at css[state.pos:] and append a fault when external."""
+    pos = _skip_css_trivia(css, state.pos)
+    target, matched = _consume_css_string_or_url(css, pos, state)
+    if matched and is_external_url(target):
         faults.append(_format_fault(rel_path, "external css @import", target))
 
 
+def _consume_css_namespace(css: str, state: _CssState) -> None:
+    """Consume an optional namespace prefix and the non-loading string or url() of @namespace."""
+    pos = _skip_css_trivia(css, state.pos)
+    _target, matched = _consume_css_string_or_url(css, pos, state)
+    if matched or pos >= len(css) or not _is_ident_start(css, pos):
+        return
+    _prefix, after_prefix = _read_css_ident(css, pos)
+    if after_prefix < len(css) and css[after_prefix] == "(":
+        return
+    state.pos = after_prefix
+    next_pos = _skip_css_trivia(css, state.pos)
+    _consume_css_string_or_url(css, next_pos, state)
+
+
 def _step_css_at_rule(css: str, state: _CssState, rel_path: str, faults: list[str]) -> None:
-    """Decode the keyword after '@' and handle @import and @font-face directives."""
+    """Decode the keyword after '@' and handle @import, @font-face and @namespace directives."""
     if state.pos + 1 >= len(css) or not _is_ident_start(css, state.pos + 1):
         state.pos += 1
         return
@@ -331,6 +417,8 @@ def _step_css_at_rule(css: str, state: _CssState, rel_path: str, faults: list[st
         _consume_css_import(css, state, rel_path, faults)
     elif lower_at == "font-face":
         state.pending_font_face = True
+    elif lower_at == "namespace" and state.paren_depth == 0:
+        _consume_css_namespace(css, state)
 
 
 def _step_css_brace(ch: str, state: _CssState) -> None:
@@ -410,15 +498,66 @@ def scan_css(css: str, rel_path: str) -> list[str]:
     return faults
 
 
+def _skip_srcset_sep(value: str, pos: int) -> int:
+    """Advance pos past HTML ASCII whitespace and commas between srcset candidates."""
+    limit = len(value)
+    for _ in range(limit - pos + 1):  # bound: remaining srcset characters
+        if pos < limit and value[pos] in HTML_SPACE_OR_COMMA:
+            pos += 1
+        else:
+            break
+    return pos
+
+
+def _skip_srcset_descriptor(value: str, pos: int) -> int:
+    """Advance pos past a srcset descriptor up to and including the next comma outside parentheses."""
+    limit = len(value)
+    in_parens = False
+    for _ in range(limit - pos + 1):  # bound: remaining srcset characters
+        if pos >= limit:
+            break
+        ch = value[pos]
+        pos += 1
+        if in_parens:
+            if ch == ")":
+                in_parens = False
+        elif ch == "(":
+            in_parens = True
+        elif ch == ",":
+            break
+    return pos
+
+
+def _read_srcset_candidate(value: str, pos: int) -> tuple[str, int]:
+    """Read one non-whitespace srcset URL at value[pos] and advance pos past its descriptor."""
+    limit = len(value)
+    start = pos
+    for _ in range(limit - pos + 1):  # bound: remaining srcset characters
+        if pos < limit and value[pos] not in HTML_SPACE:
+            pos += 1
+        else:
+            break
+    raw_url = value[start:pos]
+    if raw_url.endswith(","):
+        return raw_url.rstrip(","), pos
+    return raw_url, _skip_srcset_descriptor(value, pos)
+
+
 def _check_srcset(value: str, rel_path: str, kind: str, faults: list[str]) -> None:
-    """Inspect comma-separated srcset candidates within MAX_SRCSET_PARTS and fault external URLs."""
-    parts = value.split(",", MAX_SRCSET_PARTS + 1)
-    if len(parts) > MAX_SRCSET_PARTS:
-        faults.append(_format_fault(rel_path, f"srcset exceeds {MAX_SRCSET_PARTS} candidates"))
-    for part in parts[:MAX_SRCSET_PARTS]:  # bound: MAX_SRCSET_PARTS candidates
-        tokens = part.strip().split(None, 1)
-        if tokens and is_external_url(tokens[0]):
-            faults.append(_format_fault(rel_path, kind, tokens[0]))
+    """Parse HTML srcset candidates within MAX_SRCSET_PARTS and fault external candidate URLs."""
+    pos = 0
+    seen = 0
+    for _ in range(MAX_SRCSET_PARTS + 1):  # bound: MAX_SRCSET_PARTS + 1 candidates
+        pos = _skip_srcset_sep(value, pos)
+        if pos >= len(value):
+            break
+        seen += 1
+        if seen > MAX_SRCSET_PARTS:
+            faults.append(_format_fault(rel_path, f"srcset exceeds {MAX_SRCSET_PARTS} candidates"))
+            break
+        candidate_url, pos = _read_srcset_candidate(value, pos)
+        if candidate_url and is_external_url(candidate_url):
+            faults.append(_format_fault(rel_path, kind, candidate_url))
 
 
 def _classify_link_fault(rels: set[str], as_hint: str) -> str:
@@ -484,6 +623,51 @@ def _check_meta_attrs(attr_map: dict[str, str], rel_path: str, faults: list[str]
         faults.append(_format_fault(rel_path, "external refresh", target))
 
 
+def _is_href_attr_name(name: str) -> bool:
+    """Return True when lower-case attribute name is 'href' or ends with ':href'."""
+    return name == "href" or name.endswith(":href")
+
+
+def _check_animation_single(value: str, is_href: bool, rel_path: str, faults: list[str]) -> None:
+    """Check one animation value as an image URL (for href targets) or CSS text (otherwise)."""
+    if not value:
+        return
+    if is_href:
+        if is_external_url(value):
+            faults.append(_format_fault(rel_path, "external image", value))
+    else:
+        faults.extend(scan_css(value, rel_path))
+
+
+def _check_animation_attrs(attr_map: dict[str, str], rel_path: str, faults: list[str]) -> None:
+    """Check SVG <set> and <animate> to, from, by and ;-separated values within MAX_VALUES_PARTS."""
+    target_attr = attr_map.get("attributename", "").strip(C0_AND_SPACE).lower()
+    is_href = _is_href_attr_name(target_attr)
+    for key in ("to", "from", "by"):  # bound: three single-value animation attributes
+        _check_animation_single(attr_map.get(key, ""), is_href, rel_path, faults)
+    if "values" not in attr_map:
+        return
+    parts = attr_map["values"].split(";", MAX_VALUES_PARTS + 1)
+    if len(parts) > MAX_VALUES_PARTS:
+        faults.append(_format_fault(rel_path, f"animation values exceeds {MAX_VALUES_PARTS} parts"))
+    for part in parts[:MAX_VALUES_PARTS]:  # bound: MAX_VALUES_PARTS animation value parts
+        trimmed = part.strip(C0_AND_SPACE) if is_href else part
+        _check_animation_single(trimmed, is_href, rel_path, faults)
+
+
+def _scan_style_css(css_body: str, rel_path: str) -> list[str]:
+    """Scan raw <style> CSS and, when html.unescape changes it, add new unescaped CSS faults."""
+    faults = scan_css(css_body, rel_path)
+    unescaped = html.unescape(css_body)
+    if unescaped != css_body:
+        seen = set(faults)
+        for fault in scan_css(unescaped, rel_path):  # bound: len(unescaped) + 1 CSS faults
+            if fault not in seen:
+                faults.append(fault)
+                seen.add(fault)
+    return faults
+
+
 class _SiteHTMLParser(HTMLParser):
     """Standard-library HTML and SVG parser recording external asset and CSS faults."""
 
@@ -491,16 +675,16 @@ class _SiteHTMLParser(HTMLParser):
         """Initialize parser state for rel_path with HTML character reference decoding on."""
         super().__init__(convert_charrefs=True)
         self.rel_path = rel_path
+        self._is_svg = Path(rel_path).suffix.lower() == ".svg"
         self.faults: list[str] = []
         self._in_style = False
         self._style_chunks: list[str] = []
         self._style_overflow = False
 
-    def _check_urls(self, attr_map: dict[str, str], names: tuple[str, ...], kind: str) -> None:
-        """Record a fault of kind for each listed attribute in attr_map holding an external URL."""
-        for name in names:  # bound: at most three attribute names per tag rule
-            val = attr_map.get(name, "")
-            if val and is_external_url(val):
+    def _check_urls(self, attr_map: dict[str, str], patterns: tuple[str, ...], kind: str) -> None:
+        """Record a fault of kind for each matching attribute in attr_map holding an external URL."""
+        for attr_key, val in attr_map.items():  # bound: MAX_ATTRS collected attributes
+            if val and _attr_matches(attr_key, patterns) and is_external_url(val):
                 self.faults.append(_format_fault(self.rel_path, kind, val))
 
     def _check_css_attrs(self, attr_map: dict[str, str]) -> None:
@@ -511,13 +695,29 @@ class _SiteHTMLParser(HTMLParser):
                 self.faults.extend(scan_css(css_val, self.rel_path))
 
     def _collect_attrs(self, lower_tag: str, attrs: list[tuple[str, str | None]]) -> dict[str, str]:
-        """Keep the first value of each lowercase attribute within MAX_ATTRS, faulting on overflow."""
+        """Keep the first value of each exact lowercase attribute within MAX_ATTRS, faulting on overflow."""
         if len(attrs) > MAX_ATTRS:
             self.faults.append(_format_fault(self.rel_path, f"element <{lower_tag}> exceeds {MAX_ATTRS} attributes"))
         attr_map: dict[str, str] = {}
         for key, val in attrs[:MAX_ATTRS]:  # bound: MAX_ATTRS attributes per element
-            attr_map.setdefault(_attr_name(key), "" if val is None else val)
+            attr_map.setdefault(key.lower(), "" if val is None else val)
         return attr_map
+
+    def _check_embed_doc(self, lower_tag: str, attr_map: dict[str, str]) -> None:
+        """Fault iframe/frame/embed src or object data starting with data: or javascript:."""
+        attr_name = EMBED_DOC_ATTRS.get(lower_tag)
+        if attr_name is None:
+            return
+        val = attr_map.get(attr_name, "")
+        if val and _is_unchecked_embed_url(val):
+            self.faults.append(_format_fault(self.rel_path, "embedded document is not checked", val))
+
+    def _append_style_chunk(self, chunk: str) -> None:
+        """Append one CSS text segment to the active <style> buffer within MAX_STYLE_CHUNKS."""
+        if len(self._style_chunks) < MAX_STYLE_CHUNKS:
+            self._style_chunks.append(chunk)
+        else:
+            self._style_overflow = True
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Check resource-loading attributes, inline CSS attributes and opening <style> blocks."""
@@ -525,34 +725,40 @@ class _SiteHTMLParser(HTMLParser):
         attr_map = self._collect_attrs(lower_tag, attrs)
         self._check_css_attrs(attr_map)
         if lower_tag == "style":
+            self._flush_style()
             self._in_style = True
             self._style_chunks = []
             self._style_overflow = False
-        elif lower_tag in TAG_ATTR_RULES:
+            return
+        if lower_tag in TAG_ATTR_RULES:
             for names, kind in TAG_ATTR_RULES[lower_tag]:  # bound: at most two rules per tag
                 self._check_urls(attr_map, names, kind)
-            if lower_tag == "iframe" and "srcdoc" in attr_map:
-                self.faults.append(_format_fault(self.rel_path, "iframe srcdoc is not checked"))
-        elif lower_tag in IMAGE_SRCSET_TAGS:
-            self._check_urls(attr_map, ("src",), "external image")
-            if "srcset" in attr_map:
-                _check_srcset(attr_map["srcset"], self.rel_path, "external image", self.faults)
+        if lower_tag in IMAGE_SRCSET_TAGS and "srcset" in attr_map:
+            _check_srcset(attr_map["srcset"], self.rel_path, "external image", self.faults)
+        if lower_tag == "iframe" and "srcdoc" in attr_map:
+            self.faults.append(_format_fault(self.rel_path, "iframe srcdoc is not checked"))
+        self._check_embed_doc(lower_tag, attr_map)
+        if lower_tag in ANIMATION_TAGS:
+            _check_animation_attrs(attr_map, self.rel_path, self.faults)
         elif lower_tag == "link":
             _check_link_attrs(attr_map, self.rel_path, self.faults)
         elif lower_tag == "meta":
             _check_meta_attrs(attr_map, self.rel_path, self.faults)
 
     def handle_data(self, data: str) -> None:
-        """Collect inline <style> text up to MAX_STYLE_CHUNKS segments."""
+        """Collect <style> text, without the CDATA markers in an SVG file."""
         if not self._in_style:
             return
-        if len(self._style_chunks) < MAX_STYLE_CHUNKS:
-            self._style_chunks.append(data)
-        else:
-            self._style_overflow = True
+        text = data.replace(CDATA_OPEN, "").replace(CDATA_CLOSE, "") if self._is_svg else data
+        self._append_style_chunk(text)
+
+    def unknown_decl(self, data: str) -> None:
+        """Collect SVG CDATA sections inside <style> (HTML CDATA is faulted in scan_markup)."""
+        if self._is_svg and self._in_style and data.startswith("CDATA["):
+            self._append_style_chunk(data[6:])
 
     def _flush_style(self) -> None:
-        """Scan accumulated <style> text and reset style state."""
+        """Scan accumulated <style> text (raw and unescaped when distinct) and reset style state."""
         if not self._in_style:
             return
         if self._style_overflow:
@@ -561,7 +767,7 @@ class _SiteHTMLParser(HTMLParser):
         self._in_style = False
         self._style_chunks = []
         self._style_overflow = False
-        self.faults.extend(scan_css(css_body, self.rel_path))
+        self.faults.extend(_scan_style_css(css_body, self.rel_path))
 
     def handle_endtag(self, tag: str) -> None:
         """Flush and scan CSS when a </style> closing tag is reached."""
@@ -586,6 +792,11 @@ class _SiteHTMLParser(HTMLParser):
 def scan_markup(text: str, rel_path: str) -> list[str]:
     """Parse HTML or SVG text with stdlib html.parser and return all external-resource faults."""
     parser = _SiteHTMLParser(rel_path)
+    if not parser._is_svg and CDATA_OPEN in text:
+        for _ in range(text.count(CDATA_OPEN)):  # bound: len(text) // 9 CDATA occurrences
+            parser.faults.append(_format_fault(rel_path, "CDATA section in HTML is not checked"))
+    if parser._is_svg and ENTITY_OPEN in text.lower():
+        parser.faults.append(_format_fault(rel_path, "entity declaration in SVG is not checked"))
     parser.feed(text)
     parser.close()
     return parser.faults

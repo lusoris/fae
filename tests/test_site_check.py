@@ -1,11 +1,31 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Unit tests for tools/site_check/check.py across positive, negative and boundary site trees."""
+"""Unit tests for tools/site_check/check.py across positive, negative and boundary site trees.
+
+Covers clean static sites and clean neighbours for every markup, SVG, CSS and filesystem rule;
+planted external loads for HTML ``<image>`` (``src``, ``srcset``), ``background`` on ``<body>`` and
+all nine HTML table elements (``table``, ``thead``, ``tbody``, ``tfoot``, ``tr``, ``td``, ``th``,
+``col``, ``colgroup``), HTML-standard ``srcset`` and ``imagesrcset`` candidate parsing (including
+``data:`` commas, trailing-comma candidates and parenthesized descriptors), multiple prefixed
+``:href`` attributes on one element, SVG ``<set>`` and ``<animate>`` (``to``, ``from``, ``by`` and
+``;``-separated ``values`` for ``href`` / ``:href`` and CSS attributes), ``<input src>``,
+``<source src>``, ``<use>``, ``<feImage>``, ``<link>`` ``as=script`` / ``as=image`` /
+``apple-touch-icon`` / ``imagesrcset``, font URLs detected by suffix outside ``@font-face``,
+upper-case ``HTTPS:``, ``.htm`` files, ``data:`` and ``javascript:`` embedded documents on
+``<iframe>``, ``<frame>``, ``<embed>`` and ``<object>``, CDATA refusal in ``.html`` / ``.htm`` and
+CDATA CSS scanning inside ``<style>`` in ``.svg``, ``<style>`` character-reference raw and
+``html.unescape`` deduplicated scanning, CSS ``@namespace`` non-loading strings and ``url()`` with
+scanning after ``;``, invalid UTF-8, named pipes as non-regular files, and exact at-cap / one-above
+boundaries for ``MAX_SITE_FILES``, ``MAX_DIRS``, ``MAX_DIR_ENTRIES``, ``MAX_FILE_BYTES``,
+``MAX_STYLE_CHUNKS``, ``MAX_ATTRS``, ``MAX_SRCSET_PARTS``, ``MAX_VALUES_PARTS`` and
+``MAX_REPORTED_FAULTS``.
+"""
 
 from __future__ import annotations
 
 import contextlib
 import io
+import os
 import pathlib
 import tempfile
 import unittest
@@ -75,6 +95,36 @@ def run_cli(args: list[str]) -> tuple[int, str, str]:
     with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
         code = site_check.main(args)
     return code, out_buf.getvalue(), err_buf.getvalue()
+
+
+def assert_exact_site_fault(
+    case: unittest.TestCase,
+    files: dict[str, str | bytes],
+    expected_fault: str,
+) -> None:
+    """Build a temporary site and assert check_site and main report only expected_fault."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        write_tree(root, files)
+        faults = site_check.check_site(root)
+        code, stdout, stderr = run_cli([str(root)])
+    case.assertEqual(faults, [expected_fault])
+    case.assertEqual(code, 1)
+    case.assertEqual(stdout, "")
+    case.assertEqual(stderr, f"{expected_fault}\n")
+
+
+def assert_clean_site(case: unittest.TestCase, files: dict[str, str | bytes]) -> None:
+    """Build a temporary site and assert check_site and main report zero faults."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        write_tree(root, files)
+        faults = site_check.check_site(root)
+        code, stdout, stderr = run_cli([str(root)])
+    case.assertEqual(faults, [])
+    case.assertEqual(code, 0, stderr)
+    case.assertEqual(stdout, "")
+    case.assertEqual(stderr, "")
 
 
 class PositiveTests(unittest.TestCase):
@@ -457,6 +507,352 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(code_root, 1)
         self.assertIn("symlink", err_root)
 
+    def test_html_image_tag_and_table_backgrounds_fault(self) -> None:
+        """HTML <image src/srcset> and background on every table tag fault with clean neighbours."""
+        assert_clean_site(self, {"index.html": '<image src="assets/a.png" srcset="assets/a.png 1x, assets/b.png 2x">'})
+        assert_exact_site_fault(
+            self,
+            {"index.html": '<image src="https://img.example.invalid/tag.png">'},
+            "index.html: external image (https://img.example.invalid/tag.png)",
+        )
+        assert_exact_site_fault(
+            self,
+            {"index.html": '<image srcset="assets/a.png 1x, https://img.example.invalid/tag-2x.png 2x">'},
+            "index.html: external image (https://img.example.invalid/tag-2x.png)",
+        )
+        table_tags = ("table", "thead", "tbody", "tfoot", "tr", "td", "th", "col", "colgroup")
+        for tag in table_tags:  # bound: nine HTML table background tags
+            with self.subTest(tag=tag):
+                assert_clean_site(self, {"index.html": f'<{tag} background="assets/{tag}.png">'})
+                url = f"https://img.example.invalid/{tag}.png"
+                assert_exact_site_fault(
+                    self,
+                    {"index.html": f'<{tag} background="{url}">'},
+                    f"index.html: external image ({url})",
+                )
+
+    def test_html_standard_srcset_candidates_and_data_uri(self) -> None:
+        """Data URIs with commas and parenthesized descriptors pass; external candidates after them fault."""
+        clean_cases = (
+            '<img srcset="data:image/png;base64,//8= 1x" alt="x">',
+            '<img srcset=" , , data:image/png;base64,//8=, assets/a.png (min-width: 1px, max-width: 9px) " alt="x">',
+            '<img srcset="assets/a.png ((1x), assets/b.png 2x" alt="x">',
+        )
+        for snippet in clean_cases:  # bound: three clean HTML-standard srcset shapes
+            with self.subTest(clean=snippet):
+                assert_clean_site(self, {"index.html": snippet})
+        planted_cases = (
+            (
+                '<img srcset="data:image/png;base64,//8=, https://img.example.invalid/after-data.png 2x" alt="x">',
+                "index.html: external image (https://img.example.invalid/after-data.png)",
+            ),
+            (
+                '<img srcset="assets/a.png (min-width: 1px, max-width: 9px), //img.example.invalid/p.png 2x" alt="x">',
+                "index.html: external image (//img.example.invalid/p.png)",
+            ),
+            (
+                '<img srcset="assets/a.png ((1x), https://img.example.invalid/two-state.png 2x" alt="x">',
+                "index.html: external image (https://img.example.invalid/two-state.png)",
+            ),
+        )
+        for snippet, expected in planted_cases:  # bound: three planted HTML-standard srcset shapes
+            with self.subTest(planted=snippet):
+                assert_exact_site_fault(self, {"index.html": snippet}, expected)
+
+    def test_multiple_prefixed_href_attributes_all_count(self) -> None:
+        """A clean x:href does not mask an external xlink:href on the same element."""
+        header = (
+            '<svg xmlns="http://www.w3.org/2000/svg" '
+            'xmlns:x="http://example.org/ns" xmlns:xlink="http://www.w3.org/1999/xlink">'
+        )
+        assert_clean_site(
+            self,
+            {"index.html": CLEAN_INDEX, "assets/p.svg": f'{header}<image x:href="a.png" xlink:href="b.png"/></svg>'},
+        )
+        assert_exact_site_fault(
+            self,
+            {
+                "index.html": CLEAN_INDEX,
+                "assets/p.svg": f'{header}<image x:href="a.png" xlink:href="https://img.example.invalid/2.png"/></svg>',
+            },
+            "assets/p.svg: external image (https://img.example.invalid/2.png)",
+        )
+
+    def test_svg_set_and_animate_href_and_css_values_fault(self) -> None:
+        """SVG <set> and <animate> check to, from, by and ;-split values for href/:href and CSS."""
+        clean_svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
+            '<set attributeName="href" to="local.png"/>'
+            '<animate attributeName="xlink:href" from="a.png" to="b.png" by="c.png" values="a.png; b.png"/>'
+            '<animate attributeName="fill" from="#000" to="url(#g)" by="#111" values="#000; url(#g); #fff"/>'
+            "</svg>"
+        )
+        assert_clean_site(self, {"index.html": CLEAN_INDEX, "assets/anim.svg": clean_svg})
+        cases = (
+            ('<set attributeName="href" to="https://img.example.invalid/set.png"/>', "external image (https://img.example.invalid/set.png)"),
+            ('<animate attributeName="xlink:href" from="https://img.example.invalid/from.png"/>', "external image (https://img.example.invalid/from.png)"),
+            ('<animate attributeName="x:href" by="//img.example.invalid/by.png"/>', "external image (//img.example.invalid/by.png)"),
+            ('<animate attributeName="href" values="a.png; https://img.example.invalid/v.png"/>', "external image (https://img.example.invalid/v.png)"),
+            ('<set attributeName="fill" to="url(https://cdn.example.invalid/p.svg#g)"/>', "external css url() (https://cdn.example.invalid/p.svg#g)"),
+            ('<animate attributeName="stroke" from="url(//cdn.example.invalid/s.svg#g)"/>', "external css url() (//cdn.example.invalid/s.svg#g)"),
+            ('<animate attributeName="filter" by="url(http://cdn.example.invalid/f.svg#f)"/>', "external css url() (http://cdn.example.invalid/f.svg#f)"),
+            ('<animate attributeName="fill" values="#000; url(https://cdn.example.invalid/v.svg#g)"/>', "external css url() (https://cdn.example.invalid/v.svg#g)"),
+        )
+        for body, expected_tail in cases:  # bound: eight planted SVG animation cases
+            with self.subTest(body=body):
+                svg = f'<svg xmlns="http://www.w3.org/2000/svg">{body}</svg>'
+                assert_exact_site_fault(
+                    self, {"index.html": CLEAN_INDEX, "assets/anim.svg": svg}, f"assets/anim.svg: {expected_tail}",
+                )
+
+    def test_embed_tags_with_data_or_javascript_urls_fault(self) -> None:
+        """iframe/frame/embed src and object data with data: or javascript: fault as unchecked embeds."""
+        clean_html = (
+            '<iframe src="assets/a.html"></iframe>'
+            '<frame src="data_local/b.html">'
+            '<embed src="javascript_local/c.svg">'
+            '<object data="assets/d.pdf"></object>'
+        )
+        assert_clean_site(self, {"index.html": clean_html})
+        cases = (
+            ('<iframe src="data:text/html,<p>x</p>"></iframe>', "data:text/html,<p>x</p>"),
+            ('<iframe src="javascript:void(0)"></iframe>', "javascript:void(0)"),
+            ('<frame src="  DATA:text/html,frame">', "  DATA:text/html,frame"),
+            ('<embed src="JaVa\tScRiPt:void(0)">', "JaVa\\x09ScRiPt:void(0)"),
+            ('<object data="data:text/html,obj"></object>', "data:text/html,obj"),
+            ('<object data="JAVASCRIPT:void(0)"></object>', "JAVASCRIPT:void(0)"),
+        )
+        for snippet, shown in cases:  # bound: six planted embedded-document scheme cases
+            with self.subTest(snippet=snippet):
+                assert_exact_site_fault(
+                    self, {"index.html": snippet}, f"index.html: embedded document is not checked ({shown})",
+                )
+
+    def test_svg_entity_declarations_fault_in_any_case(self) -> None:
+        """An address held in an XML entity faults, while predefined entities in SVG text pass."""
+        root = '<svg xmlns="http://www.w3.org/2000/svg">'
+        assert_clean_site(
+            self, {"index.html": CLEAN_INDEX, "assets/e.svg": f"{root}<title>&lt;!ENTITY&gt; &amp; text</title></svg>"},
+        )
+        for keyword in ("<!ENTITY", "<!entity"):  # bound: two keyword spellings
+            with self.subTest(keyword=keyword):
+                svg = f'<!DOCTYPE svg [{keyword} u "https://example.invalid/e.png">]>{root}<image href="&u;"/></svg>'
+                assert_exact_site_fault(
+                    self,
+                    {"index.html": CLEAN_INDEX, "assets/e.svg": svg},
+                    "assets/e.svg: entity declaration in SVG is not checked",
+                )
+
+    def test_cdata_refused_in_html_and_scanned_in_svg_style(self) -> None:
+        """CDATA faults in .html/.htm while SVG <style> CDATA is scanned as CSS and SVG text CDATA passes."""
+        assert_clean_site(
+            self,
+            {
+                "index.html": "<p><code>&lt;![CDATA[example]]&gt;</code></p>",
+                "page.htm": "<p>Clean .htm neighbour</p>",
+                "assets/c.svg": (
+                    '<svg xmlns="http://www.w3.org/2000/svg">'
+                    "<desc><![CDATA[https://example.invalid/plain-xml-text]]></desc>"
+                    '<style><![CDATA[.ok { background: url("local.png"); }]]></style>'
+                    "</svg>"
+                ),
+            },
+        )
+        html_cases = (
+            ({"index.html": "<div><![CDATA[text]]></div>"}, "index.html: CDATA section in HTML is not checked"),
+            (
+                {"index.html": "<style><![CDATA[body { color: red; }]]></style>"},
+                "index.html: CDATA section in HTML is not checked",
+            ),
+            (
+                {"index.html": CLEAN_INDEX, "page.htm": "<div><![CDATA[legacy]]></div>"},
+                "page.htm: CDATA section in HTML is not checked",
+            ),
+        )
+        for files, expected in html_cases:  # bound: three HTML/HTM CDATA refusal cases
+            with self.subTest(expected=expected, files=sorted(files)):
+                assert_exact_site_fault(self, files, expected)
+        svg_cases = (
+            (
+                '<svg xmlns="http://www.w3.org/2000/svg">'
+                '<style><![CDATA[@import "https://cdn.example.invalid/cdata.css";]]></style></svg>',
+                "assets/c.svg: external css @import (https://cdn.example.invalid/cdata.css)",
+            ),
+            (
+                '<svg:svg xmlns:svg="http://www.w3.org/2000/svg">'
+                "<svg:style><![CDATA[.x { background: url(https://cdn.example.invalid/cdata.png); }]]>"
+                "</svg:style></svg:svg>",
+                "assets/c.svg: external css url() (https://cdn.example.invalid/cdata.png)",
+            ),
+        )
+        for svg_text, expected in svg_cases:  # bound: two SVG <style> CDATA CSS cases
+            with self.subTest(expected=expected):
+                assert_exact_site_fault(self, {"index.html": CLEAN_INDEX, "assets/c.svg": svg_text}, expected)
+
+    def test_style_character_references_scan_raw_and_unescaped_once(self) -> None:
+        """<style> character references are scanned raw and unescaped without duplicating shared faults."""
+        assert_clean_site(
+            self,
+            {"index.html": '<style>.a { content: "&amp;"; } .b { background: &#x75;rl("local.png"); }</style>'},
+        )
+        cases = (
+            (
+                "<style>@import &#34;https://cdn.example.invalid/ent.css&#34;;</style>",
+                "index.html: external css @import (https://cdn.example.invalid/ent.css)",
+            ),
+            (
+                '<style>.a { content: "&amp;"; } .b { background: url("https://cdn.example.invalid/once.png"); }</style>',
+                "index.html: external css url() (https://cdn.example.invalid/once.png)",
+            ),
+            (
+                '<style>.a { content: "&#34;"; } @import "https://cdn.example.invalid/raw.css";</style>',
+                "index.html: external css @import (https://cdn.example.invalid/raw.css)",
+            ),
+        )
+        for snippet, expected in cases:  # bound: three <style> character-reference cases
+            with self.subTest(snippet=snippet):
+                assert_exact_site_fault(self, {"index.html": snippet}, expected)
+
+    def test_css_namespace_rule_is_clean_and_later_url_faults(self) -> None:
+        """CSS @namespace with string or url() loads nothing, while a url() after its semicolon faults."""
+        clean_ns = "\n".join((
+            '@namespace "http://www.w3.org/1999/xhtml";',
+            '@namespace url("http://www.w3.org/2000/svg");',
+            '@namespace svg "http://www.w3.org/2000/svg";',
+            "@namespace xlink url(http://www.w3.org/1999/xlink);",
+            '.local { background: url("local.png"); }',
+        ))
+        assert_clean_site(self, {"index.html": CLEAN_INDEX, "assets/ns.css": clean_ns})
+        planted_ns = (
+            '@namespace svg url("http://www.w3.org/2000/svg"); '
+            '.remote { background: url("https://cdn.example.invalid/after-ns.png"); }'
+        )
+        assert_exact_site_fault(
+            self,
+            {"index.html": CLEAN_INDEX, "assets/ns.css": planted_ns},
+            "assets/ns.css: external css url() (https://cdn.example.invalid/after-ns.png)",
+        )
+
+    def test_uncovered_input_source_svg_use_and_feimage_fault(self) -> None:
+        """Cover input src, source src, SVG <use> and SVG <feImage> with clean neighbours."""
+        clean_files: dict[str, str | bytes] = {
+            "index.html": '<input type="image" src="assets/go.png"><video><source src="assets/clip.webm"></video>',
+            "assets/icons.svg": (
+                '<svg xmlns="http://www.w3.org/2000/svg">'
+                '<use href="#sym"/><filter id="f"><feImage href="tex.png"/></filter></svg>'
+            ),
+        }
+        assert_clean_site(self, clean_files)
+        cases: tuple[tuple[dict[str, str | bytes], str], ...] = (
+            (
+                {"index.html": '<input type="image" src="https://img.example.invalid/in.png">'},
+                "index.html: external image (https://img.example.invalid/in.png)",
+            ),
+            (
+                {"index.html": '<video><source src="https://img.example.invalid/src.png"></video>'},
+                "index.html: external image (https://img.example.invalid/src.png)",
+            ),
+            (
+                {
+                    "index.html": CLEAN_INDEX,
+                    "assets/u.svg": '<svg xmlns="http://www.w3.org/2000/svg">'
+                    '<use href="https://img.example.invalid/s.svg#i"/></svg>',
+                },
+                "assets/u.svg: external image (https://img.example.invalid/s.svg#i)",
+            ),
+            (
+                {
+                    "index.html": CLEAN_INDEX,
+                    "assets/fe.svg": '<svg xmlns="http://www.w3.org/2000/svg">'
+                    '<feImage xlink:href="https://img.example.invalid/fe.png"/></svg>',
+                },
+                "assets/fe.svg: external image (https://img.example.invalid/fe.png)",
+            ),
+        )
+        for files, expected in cases:  # bound: four previously uncovered element cases
+            with self.subTest(expected=expected):
+                assert_exact_site_fault(self, files, expected)
+
+    def test_uncovered_link_font_suffix_uppercase_https_and_htm_fault(self) -> None:
+        """Cover link imagesrcset/as=script/as=image/apple-touch-icon, font suffix, HTTPS: and .htm."""
+        clean_files: dict[str, str | bytes] = {
+            "index.html": (
+                '<link rel="preload" as="script" href="assets/app.js">'
+                '<link rel="preload" as="image" href="assets/hero.png" imagesrcset="assets/h1.png 1x, assets/h2.png 2x">'
+                '<link rel="apple-touch-icon" href="assets/touch.png">'
+                '<img src="HTTPS_LOCAL/pic.png" alt="x">'
+            ),
+            "legacy.htm": '<script src="assets/legacy.js"></script>',
+            "assets/font.css": '.g { background: url("../fonts/sample.woff2?v=1#f"); }',
+        }
+        assert_clean_site(self, clean_files)
+        cases: tuple[tuple[dict[str, str | bytes], str], ...] = (
+            (
+                {"index.html": '<link rel="preload" as="image" imagesrcset="a.png 1x, https://img.example.invalid/2x.png 2x">'},
+                "index.html: external image (https://img.example.invalid/2x.png)",
+            ),
+            (
+                {"index.html": CLEAN_INDEX, "assets/f.css": '.g { background: url("https://fonts.example.invalid/a.woff2"); }'},
+                "assets/f.css: external font (https://fonts.example.invalid/a.woff2)",
+            ),
+            (
+                {"index.html": '<link rel="preload" as="script" href="https://cdn.example.invalid/p.js">'},
+                "index.html: external script (https://cdn.example.invalid/p.js)",
+            ),
+            (
+                {"index.html": '<link rel="preload" as="image" href="https://img.example.invalid/p.png">'},
+                "index.html: external image (https://img.example.invalid/p.png)",
+            ),
+            (
+                {"index.html": '<link rel="apple-touch-icon" href="https://img.example.invalid/apple.png">'},
+                "index.html: external image (https://img.example.invalid/apple.png)",
+            ),
+            (
+                {"index.html": '<img src="HTTPS://img.example.invalid/up.png" alt="x">'},
+                "index.html: external image (HTTPS://img.example.invalid/up.png)",
+            ),
+            (
+                {"index.html": CLEAN_INDEX, "legacy.htm": '<script src="https://cdn.example.invalid/htm.js"></script>'},
+                "legacy.htm: external script (https://cdn.example.invalid/htm.js)",
+            ),
+        )
+        for files, expected in cases:  # bound: seven previously uncovered link/CSS/.htm cases
+            with self.subTest(expected=expected):
+                assert_exact_site_fault(self, files, expected)
+
+    def test_invalid_utf8_and_named_pipe_fault(self) -> None:
+        """Invalid UTF-8 in a scanned file and a FIFO entry in the site tree each fault with exact text."""
+        assert_clean_site(self, {"index.html": "<h1>Ümlaut</h1>".encode("utf-8"), "assets/raw.bin": b"\xff\xfe"})
+        bad_bytes = b"\xff\xfe"
+        try:
+            bad_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            utf8_reason = str(exc)
+        else:  # pragma: no cover
+            self.fail("expected invalid UTF-8 bytes to fail decoding")
+        assert_exact_site_fault(
+            self,
+            {"index.html": CLEAN_INDEX, "bad.html": bad_bytes},
+            f"bad.html: invalid UTF-8: {utf8_reason}",
+        )
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("os.mkfifo is absent on this platform")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            write_tree(root, {"index.html": CLEAN_INDEX})
+            fifo_path = root / "fifo.html"
+            try:
+                os.mkfifo(fifo_path)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"os.mkfifo is unavailable in temporary directory: {exc}")
+            faults = site_check.check_site(root)
+            code, stdout, stderr = run_cli([str(root)])
+        expected_fifo = "fifo.html: unsupported non-regular filesystem entry"
+        self.assertEqual(faults, [expected_fifo])
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertEqual(stderr, f"{expected_fifo}\n")
+
 
 class BoundaryTests(unittest.TestCase):
     """Encoded schemes, unclosed <style>, control-character escaping, caps and CLI usage hold."""
@@ -499,13 +895,109 @@ class BoundaryTests(unittest.TestCase):
                 code, _, stderr = run_cli(bad_args)
                 self.assertEqual(code, 1)
                 self.assertTrue(stderr)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            write_tree(root, {"index.html": CLEAN_INDEX, "a.html": CLEAN_INDEX})
-            with mock.patch.object(site_check, "MAX_SITE_FILES", 1):
-                code, _, stderr = run_cli([str(root)])
-        self.assertEqual(code, 1)
-        self.assertIn("exceeds", stderr)
+        with mock.patch.object(site_check, "MAX_SITE_FILES", 2):
+            assert_clean_site(self, {"index.html": CLEAN_INDEX, "a.html": CLEAN_INDEX})
+            assert_exact_site_fault(
+                self,
+                {"index.html": CLEAN_INDEX, "a.html": CLEAN_INDEX, "z.html": CLEAN_INDEX},
+                "z.html: file count exceeds 2",
+            )
+
+    def test_markup_caps_pass_at_limit_and_fault_one_above(self) -> None:
+        """MAX_ATTRS, MAX_SRCSET_PARTS, MAX_VALUES_PARTS and MAX_STYLE_CHUNKS hold at cap and cap + 1."""
+        with mock.patch.object(site_check, "MAX_ATTRS", 2):
+            assert_clean_site(self, {"index.html": '<div id="a" class="b"></div>'})
+            assert_exact_site_fault(
+                self,
+                {"index.html": '<div id="a" class="b" title="c"></div>'},
+                "index.html: element <div> exceeds 2 attributes",
+            )
+        with mock.patch.object(site_check, "MAX_SRCSET_PARTS", 2):
+            assert_clean_site(self, {"index.html": '<img srcset="a.png 1x, b.png 2x" alt="">'})
+            assert_exact_site_fault(
+                self,
+                {"index.html": '<img srcset="a.png 1x, b.png 2x, c.png 3x" alt="">'},
+                "index.html: srcset exceeds 2 candidates",
+            )
+        with mock.patch.object(site_check, "MAX_VALUES_PARTS", 2):
+            assert_clean_site(
+                self,
+                {"index.html": CLEAN_INDEX, "a.svg": '<svg xmlns="http://www.w3.org/2000/svg"><animate attributeName="x" values="0; 1"/></svg>'},
+            )
+            assert_exact_site_fault(
+                self,
+                {"index.html": CLEAN_INDEX, "a.svg": '<svg xmlns="http://www.w3.org/2000/svg"><animate attributeName="x" values="0; 1; 2"/></svg>'},
+                "a.svg: animation values exceeds 2 parts",
+            )
+        svg_two_chunks = '<svg:svg xmlns:svg="http://www.w3.org/2000/svg"><svg:style>a{}<!--1-->b{}</svg:style></svg:svg>'
+        svg_three_chunks = (
+            '<svg:svg xmlns:svg="http://www.w3.org/2000/svg"><svg:style>a{}<!--1-->b{}<!--2-->c{}</svg:style></svg:svg>'
+        )
+        with mock.patch.object(site_check, "MAX_STYLE_CHUNKS", 2):
+            assert_clean_site(self, {"index.html": CLEAN_INDEX, "s.svg": svg_two_chunks})
+            assert_exact_site_fault(
+                self, {"index.html": CLEAN_INDEX, "s.svg": svg_three_chunks}, "s.svg: <style> exceeds 2 chunks",
+            )
+
+    def test_filesystem_caps_pass_at_limit_and_fault_one_above(self) -> None:
+        """MAX_DIRS, MAX_DIR_ENTRIES and MAX_FILE_BYTES hold at cap and fault at cap + 1."""
+        with mock.patch.object(site_check, "MAX_DIRS", 2):
+            assert_clean_site(self, {"index.html": CLEAN_INDEX, "sub/a.html": CLEAN_INDEX})
+            assert_exact_site_fault(
+                self,
+                {"index.html": CLEAN_INDEX, "sub1/a.html": CLEAN_INDEX, "sub2/a.html": CLEAN_INDEX},
+                ".: directory count exceeds 2",
+            )
+        with mock.patch.object(site_check, "MAX_DIR_ENTRIES", 2):
+            assert_clean_site(self, {"index.html": CLEAN_INDEX, "sub/a.html": CLEAN_INDEX, "sub/b.html": CLEAN_INDEX})
+            assert_exact_site_fault(
+                self,
+                {
+                    "index.html": CLEAN_INDEX,
+                    "sub/a.html": CLEAN_INDEX,
+                    "sub/b.html": CLEAN_INDEX,
+                    "sub/c.html": CLEAN_INDEX,
+                },
+                "sub: directory entry count exceeds 2",
+            )
+        exact_bytes = "<!doctype html><title>FAE</title>" + (" " * 31)
+        self.assertEqual(len(exact_bytes.encode("utf-8")), 64)
+        with mock.patch.object(site_check, "MAX_FILE_BYTES", 64):
+            assert_clean_site(self, {"index.html": exact_bytes})
+            assert_exact_site_fault(self, {"index.html": exact_bytes + " "}, "index.html: file exceeds 64 bytes")
+
+    def test_reported_faults_cap_passes_at_limit_and_omits_one_above(self) -> None:
+        """MAX_REPORTED_FAULTS prints all faults at cap and appends an omission count at cap + 1."""
+        two_faults_html = (
+            '<img src="https://img.example.invalid/1.png" alt="">'
+            '<img src="https://img.example.invalid/2.png" alt="">'
+        )
+        three_faults_html = two_faults_html + '<img src="https://img.example.invalid/3.png" alt="">'
+        with mock.patch.object(site_check, "MAX_REPORTED_FAULTS", 2):
+            assert_clean_site(self, {"index.html": CLEAN_INDEX})
+            with tempfile.TemporaryDirectory() as tmp_at, tempfile.TemporaryDirectory() as tmp_over:
+                root_at, root_over = pathlib.Path(tmp_at), pathlib.Path(tmp_over)
+                write_tree(root_at, {"index.html": two_faults_html})
+                write_tree(root_over, {"index.html": three_faults_html})
+                code_at, _, err_at = run_cli([str(root_at)])
+                code_over, _, err_over = run_cli([str(root_over)])
+        self.assertEqual(code_at, 1)
+        self.assertEqual(
+            err_at.splitlines(),
+            [
+                "index.html: external image (https://img.example.invalid/1.png)",
+                "index.html: external image (https://img.example.invalid/2.png)",
+            ],
+        )
+        self.assertEqual(code_over, 1)
+        self.assertEqual(
+            err_over.splitlines(),
+            [
+                "index.html: external image (https://img.example.invalid/1.png)",
+                "index.html: external image (https://img.example.invalid/2.png)",
+                "(1 further faults omitted)",
+            ],
+        )
 
 
 if __name__ == "__main__":

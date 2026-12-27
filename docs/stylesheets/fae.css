@@ -79,3 +79,9 @@
     margin-bottom: var(--vx-space-2);
   }
 }
+
+/* Keep names such as FAE_BOARD_TOGGLE whole in narrow tables; the table scrolls sideways instead. */
+.md-typeset table:not([class]) td code {
+  overflow-wrap: normal;
+  word-break: normal;
+}

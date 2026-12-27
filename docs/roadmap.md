@@ -21,8 +21,8 @@ and the [issue list](https://github.com/lusoris/fae/issues).
 
 ## 0.1.0
 
-First version: the manual single-player job board proven in Farming Simulator
-25 ([release notes](releases/0.1.0.md)).
+Goal for the first version: prove the manual single-player job board inside
+Farming Simulator 25 ([release notes](releases/0.1.0.md)).
 
 ## 0.2.0
 
