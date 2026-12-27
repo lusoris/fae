@@ -680,15 +680,16 @@ class _SiteHTMLParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.rel_path = rel_path
         self._is_svg = Path(rel_path).suffix.lower() == ".svg"
-        if self._is_svg:
-            # In XML a style element contains parsed text and CDATA sections.
-            # Let the parser distinguish comments and CDATA before scanning CSS.
-            self.CDATA_CONTENT_ELEMENTS = ()
-            self.RCDATA_CONTENT_ELEMENTS = ()
+        self._svg_depth = 0
         self.faults: list[str] = []
         self._in_style = False
         self._style_chunks: list[str] = []
         self._style_overflow = False
+
+    def set_cdata_mode(self, elem: str, **options: bool) -> None:
+        """Keep SVG text parsed even for style, title and the special HTML plaintext tag."""
+        if not self._is_svg and not self._svg_depth:
+            super().set_cdata_mode(elem, **options)
 
     def _check_urls(self, attr_map: dict[str, str], patterns: tuple[str, ...], kind: str) -> None:
         """Record a fault of kind for each matching attribute in attr_map holding an external URL."""
@@ -731,6 +732,8 @@ class _SiteHTMLParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Check resource-loading attributes, inline CSS attributes and opening <style> blocks."""
         lower_tag = _local_tag(tag)
+        if lower_tag == "svg":
+            self._svg_depth += 1
         attr_map = self._collect_attrs(lower_tag, attrs)
         self._check_css_attrs(attr_map)
         if lower_tag == "style":
@@ -779,6 +782,8 @@ class _SiteHTMLParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         """Flush and scan CSS when a </style> closing tag is reached."""
+        if _local_tag(tag) == "svg" and self._svg_depth:
+            self._svg_depth -= 1
         if _local_tag(tag) == "style":
             self._flush_style()
 

@@ -663,6 +663,23 @@ class NegativeTests(unittest.TestCase):
         svg = '<svg><!-- <![CDATA[ --><image href="https://cdn.example.invalid/p.png"/><!-- ]]> --></svg>'
         self.assertTrue(any("cdn.example.invalid" in item for item in site_check.scan_markup(svg, "a.svg")))
 
+    def test_svg_text_modes(self) -> None:
+        """Check inline and standalone SVG in parsed text mode, then restore HTML raw text."""
+        cases = (
+            '<style>@import <!-- </style> --> "https://cdn.example.invalid/x.css";</style>',
+            '<style>@im<!-- -->port "https://cdn.example.invalid/x.css";</style>',
+            '<style><plaintext xmlns="urn:extension"></plaintext></style><image href="https://cdn.example.invalid/p.png"/>',
+        )
+        for path in ("index.html", "page.htm", "a.svg"):
+            for body in cases:
+                with self.subTest(path=path, body=body):
+                    markup = f'<svg xmlns="http://www.w3.org/2000/svg">{body}</svg>'
+                    faults = site_check.scan_markup(markup, path)
+                    self.assertTrue(any("cdn.example.invalid" in fault for fault in faults))
+        script = '<script>const text = "<img src=https://cdn.example.invalid/ignored>";</script>'
+        for prefix in ("", "<svg/>", "<svg><svg></svg></svg>"):
+            self.assertEqual([], site_check.scan_markup(prefix + script, "index.html"))
+
     def test_unchecked_css_imports(self) -> None:
         """Refuse nested stylesheets that cannot be checked without interpreting a URL."""
         for css in ('@import "data:text/css,a{}";', '@import url("javascript:void(0)");'):
