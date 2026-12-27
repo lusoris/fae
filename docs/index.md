@@ -96,7 +96,7 @@ python3 tools/release_pack/pack.py --out dist
 - [Release notes](releases/0.1.0.md): what 0.1.0 contains.
 - [Issue list on GitHub](https://github.com/lusoris/fae/issues): [input and recovery checks](https://github.com/lusoris/fae/issues/253) and bug reports.
 - [Source repository on GitHub](https://github.com/lusoris/fae) with the [Lua](https://www.lua.org/) mod code, packer and tests under EUPL-1.2.
-- [GIANTS scripting reference for FS25](https://gdn.giants-software.com/documentation_scripting_fs25.php) for the game APIs the mod uses.
+- The [GIANTS scripting reference for FS25](https://gdn.giants-software.com/documentation_scripting_fs25.php) describes script version 1.20.0.0. We tested the mod on game version 1.26.0.0. Check version-specific behavior against the SDK bundled with your game. See the [runtime checks in FaeMod.lua](https://github.com/lusoris/fae/blob/main/lua/fae/FaeMod.lua) for calls the reference omits.
 
 ## The name
 

@@ -42,7 +42,7 @@ transport and construction.
 
 ## Contribute
 
-The job board runs in [Lua](https://www.lua.org/). The [GIANTS scripting reference for FS25](https://gdn.giants-software.com/documentation_scripting_fs25.php) covers the game APIs it uses.
+The job board runs in [Lua](https://www.lua.org/). The [GIANTS scripting reference for FS25](https://gdn.giants-software.com/documentation_scripting_fs25.php) describes script version 1.20.0.0. We tested the mod on game version 1.26.0.0. Check version-specific behavior against the SDK bundled with your game. For calls missing from the public reference, see the runtime checks in [FaeMod.lua](lua/fae/FaeMod.lua).
 
 See the [contributor guide](CONTRIBUTING.md), [security policy](SECURITY.md) and [development handoff](handoff/README.md). Run `make verify-all` before submitting changes.
 
