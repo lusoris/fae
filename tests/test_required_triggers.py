@@ -97,8 +97,10 @@ which must not be `true`, so a sibling group cannot match and cancel a required
 run's group), string or mapped `environment` (`name`, `url`), job permissions
 `id-token` and `pages`, and step string `id`, except that the required Pages build
 also accepts a step ID and a string output named `revision`. Only siblings
-with an environment and explicit `pages: write` may use job concurrency. A sibling that declares `environment`, has effective write access, or omits
-permissions at both job and workflow level must carry
+with an environment and explicit `pages: write` may use job concurrency.
+A sibling that declares `environment`, has effective write access, or omits
+permissions at both job and workflow level requires the workflow's
+`on.push` to equal `{"branches": ["main"]}`. The sibling must carry
 `if` equal to the exact string `github.event_name == 'push'` or
 `github.event_name == 'push' && needs.newest.outputs.current == 'true'`.
 
@@ -1702,6 +1704,12 @@ def _decoded_key_repr_faults(filename: str, text: str) -> list[str]:
     raise AssertionError(f"{filename}: source AST exceeds the inspection bound")
 
 
+requires_pages_replay = unittest.skipUnless(
+    os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "git", "timeout")),
+    "Pages script replay requires POSIX bash, git and timeout",
+)
+
+
 class RequiredTriggerTest(unittest.TestCase):
     """Replay workflow grammar, group isolation and required trigger coverage."""
 
@@ -1849,11 +1857,49 @@ class RequiredTriggerTest(unittest.TestCase):
     def test_pages_deploy_requires_only_main(self) -> None:
         """A push-only job with write authority needs an exact main branch filter."""
         text = _read_workflow_text(WORKFLOWS / "pages.yml")
-        for rule in ("{}", "branches: ['**']", "branches: ['main', 'topic']"):
-            modified = text.replace("branches: ['main']", rule, 1)
-            faults = required_workflow_faults({"pages.yml": modified}, ["main"], ["Site build"])
-            self.assertTrue(any("jobs.deploy: deployment requires" in f for f in faults), faults)
+        push = "  push:\n    branches: ['main']\n"
+        for rule in (
+            "", "  push: {}\n", "  push:\n    branches: ['**']\n", "  push:\n    branches: ['main', 'topic']\n",
+        ):
+            with self.subTest(rule=rule):
+                modified = text.replace(push, rule, 1)
+                line = modified.splitlines().index("    name: Deploy to GitHub Pages") + 1
+                self.assertEqual(required_workflow_faults({"pages.yml": modified}, ["main"], ["Site build"]), [
+                    f"pages.yml:{line}: jobs.deploy: deployment requires a push filter for main alone",
+                    "required checks no workflow holds: Site build",
+                ])
 
+    def test_sibling_main_filter_follows_effective_permissions(self) -> None:
+        """Each trigger needs main independently. A read-only sibling does not."""
+        read = {"contents": "read"}
+        write = {"pages": "write"}
+        for job, workflow in (
+            ({"environment": "github-pages"}, {"permissions": read}),
+            ({"permissions": write}, {"permissions": read}),
+            ({}, {"permissions": write}),
+            ({}, {}),
+        ):
+            with self.subTest(job=job, workflow=workflow):
+                guarded = {**job, "if": PUSH_ONLY_IF}
+                self.assertEqual(_sibling_policy(guarded, workflow), "deployment requires a push filter for main alone")
+                self.assertIsNone(_sibling_policy(guarded, {**workflow, "on": {"push": {"branches": ["main"]}}}))
+        self.assertIsNone(_sibling_policy({}, {"permissions": read}))
+        self.assertIsNone(_sibling_policy({"permissions": read}, {"permissions": write}))
+
+    def test_pages_build_uses_selected_revision_before_upload(self) -> None:
+        """A delayed push must select the revision before building the artifact it names."""
+        doc = load_unique_yaml(_read_workflow_text(WORKFLOWS / "pages.yml"))
+        steps = doc["jobs"]["build"]["steps"]
+        keys = (("id", "source"), ("id", "publish_source"), ("name", "Build and check the site"),
+                ("name", "Upload Pages artifact"))
+        previous = -1
+        for key, value in keys:
+            matches = [i for i, step in enumerate(steps) if step.get(key) == value]
+            self.assertEqual(len(matches), 1, value)
+            self.assertGreater(matches[0], previous, value)
+            previous = matches[0]
+
+    @requires_pages_replay
     def test_pages_delayed_push_builds_newest_compatible_tree(self) -> None:
         """A delayed push must publish the latest main with the same workflow or fail visibly."""
         doc = load_unique_yaml(_read_workflow_text(WORKFLOWS / "pages.yml"))
@@ -1875,11 +1921,13 @@ class RequiredTriggerTest(unittest.TestCase):
                     workflow = repo / ".github/workflows/pages.yml"
                     workflow.parent.mkdir(parents=True)
                     workflow.write_text("changed", encoding="utf-8")
-                    for args in (["add", "."], ["commit", "-qm", "workflow change"]):
+                    for args in (["add", "."], ["commit", "--no-gpg-sign", "-qm", "workflow change"]):
                         subprocess.run(["git", *args], cwd=repo, env=env, timeout=30, check=True, capture_output=True)
                 out.write_text("", encoding="utf-8")
                 run = subprocess.run(["bash", "-c", step["run"]], cwd=work, env=env, timeout=30, capture_output=True)
                 self.assertEqual(run.returncode == 0, not changed, run.stderr)
+                if changed:
+                    self.assertIn(b"::error::", run.stdout)
                 self.assertEqual(read_config(out), "" if changed else f"revision={new}\n")
                 self.assertEqual(read_config(work / "index.md"), "v1\n" if changed else "v2\n")
 
@@ -2069,10 +2117,7 @@ class RequiredTriggerTest(unittest.TestCase):
         if not ok:
             self.assertIn("::error::", proc.stdout)
 
-    @unittest.skipUnless(
-        all(shutil.which(tool) for tool in ("bash", "git", "timeout")),
-        "bash, git and timeout are required to replay the pages.yml newest-merge script",
-    )
+    @requires_pages_replay
     def test_pages_newest_merge_script_matches_deploy_and_checks_main_head(self) -> None:
         """Extract newest run text from pages.yml, assert deploy matches, and replay head/old/missing cases."""
         doc = load_unique_yaml(_read_workflow_text(WORKFLOWS / "pages.yml"))
