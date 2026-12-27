@@ -22,7 +22,19 @@ the repository's lock conventions:
   trailing-zero-padded numeric comparison; entries with `enabled` `false` or any extra or
   missing key do not count as the cap rule, missing/duplicate/empty-description/mismatched
   rules each produce one fault naming `renovate.json`, the `.in` path, and the range line,
-  and exact `name==version` pins need no cap rule. `renovate.json` also sets
+  and once that cap rule passes, no later `packageRules` dict entry behind it may hold
+  `allowedVersions` or `extends` unless `matchManagers`, `matchFileNames`, or
+  `matchPackageNames` is a non-empty list (at most `MAX_TRACKED_FILES` entries) of plain
+  `[A-Za-z0-9._/-]+` literal strings (not starting with `/`) containing none of
+  `"pip-compile"`, that `.in` path or a path in `EXPECTED_LOCKS` (Renovate also matches
+  `matchFileNames` against the lock files), or the PEP 503 normalized package name under
+  `normalize_name`; letter case is ignored, as Renovate does (entries before the cap rule,
+  non-dict entries, and entries holding neither `allowedVersions` nor `extends` are ignored;
+  globs, `/regex/` strings, leading `!`, non-list or empty selectors, lists over
+  `MAX_TRACKED_FILES` entries, and non-string entries prove nothing, and the first later
+  overriding entry produces one fault naming `renovate.json`, its 0-based entry index, the
+  range line, and the `.in` path). Exact
+  `name==version` pins need no cap rule. `renovate.json` also sets
   `pip-compile.managerFilePatterns` (at most `MAX_PATTERNS` entries) to
   `/<regex>/` strings matching `.config/semgrep/requirements.txt`,
   `requirements-test.txt`, and `tools/ge_mcp/requirements.txt` and no other tracked path
@@ -128,6 +140,7 @@ UV_VALUE_OPTIONS: frozenset[str] = frozenset(
     {"--python-version", "--exclude-newer", "--override", "--output-file"}
 )
 RENOVATE_REGEX_RE = re.compile(r"/(?P<body>.+)/")
+PLAIN_LITERAL_RE = re.compile(r"[A-Za-z0-9._/-]+")
 HEADER_RE = re.compile(r"\A(?:#.*?\r?\n)+# {4}(?P<command>\S*)(?P<arguments> .*?)?\r?\n")
 NAME_SPEC = (
     r"(?P<name>[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)"
@@ -791,17 +804,76 @@ def _is_cap_rule_candidate(
     )
 
 
-def check_range_cap_rule(
-    config: Mapping[str, object], source: str, req: VersionRange
-) -> list[str]:
-    """Check that config holds one exact pip-compile allowedVersions cap rule for req in source.
+def _is_plain_literal(value: object) -> TypeGuard[str]:
+    """Return True when value is a non-empty [A-Za-z0-9._/-]+ string not starting with '/'.
+
+    Renovate reads both `/regex/` and `/regex/i` as a regular expression.
+    """
+    return (
+        isinstance(value, str)
+        and PLAIN_LITERAL_RE.fullmatch(value) is not None
+        and not value.startswith("/")
+    )
+
+
+def _selector_excludes(
+    raw: object, targets: frozenset[str], normalize: Callable[[str], str] = str.lower
+) -> bool:
+    """Return True when raw is a bounded non-empty plain-literal list omitting all targets.
+
+    Returns False (proving nothing) when raw is not a list, is empty, exceeds
+    MAX_TRACKED_FILES entries, contains any element rejected by _is_plain_literal, or
+    contains an element whose normalize result is in targets; otherwise returns True.
+    The caller passes targets that are already normalized.
+    """
+    if not isinstance(raw, list) or not raw or len(raw) > MAX_TRACKED_FILES:
+        return False
+    for entry in raw[:MAX_TRACKED_FILES]:  # bound: MAX_TRACKED_FILES selector entries
+        if not _is_plain_literal(entry):
+            return False
+        if normalize(entry) in targets:
+            return False
+    return True
+
+
+def _can_override_cap(rule: object, source: str, normalized_name: str) -> bool:
+    """Return True when a later packageRules entry could override the pip-compile cap rule.
+
+    Returns False when rule is not a dict, holds neither key 'allowedVersions' nor key
+    'extends', or proves non-match because matchManagers, matchFileNames, or
+    matchPackageNames is a non-empty list (at most MAX_TRACKED_FILES entries) of plain
+    [A-Za-z0-9._/-]+ literals (not starting with '/') containing none of 'pip-compile',
+    source or an EXPECTED_LOCKS path (Renovate matches lock files too), or normalized_name
+    (compared through normalize_name; the others ignore letter case). Returns
+    True for every other dict holding 'allowedVersions' or 'extends' (globs, /regex/
+    strings, leading '!', non-list or empty selectors, lists over MAX_TRACKED_FILES entries,
+    and non-string entries prove nothing).
+    """
+    if not isinstance(rule, dict):
+        return False
+    if "allowedVersions" not in rule and "extends" not in rule:
+        return False
+    own_files = frozenset(path.lower() for path in (source, *EXPECTED_LOCKS))
+    return not (
+        _selector_excludes(rule.get("matchManagers"), frozenset({"pip-compile"}))
+        or _selector_excludes(rule.get("matchFileNames"), own_files)
+        or _selector_excludes(rule.get("matchPackageNames"), frozenset({normalized_name}), normalize_name)
+    )
+
+
+def check_range_cap_rule(config: Mapping[str, object], source: str, req: VersionRange) -> list[str]:
+    """Check that config holds one exact pip-compile cap rule for req in source and no later override.
 
     A missing or non-list packageRules counts as empty; more than MAX_PACKAGE_RULES entries
     returns one fault without scanning entries. Scans up to MAX_PACKAGE_RULES entries via
     _is_cap_rule_candidate (so rules with enabled false or extra/missing keys do not count).
     Returns one fault naming renovate.json, source, and req.raw_line when zero or multiple
     candidates match, when description is not a non-empty string, or when allowedVersions is
-    not '<B' with parse_numeric_version(B) equal to req.upper; otherwise returns [].
+    not '<B' with parse_numeric_version(B) equal to req.upper. Once that candidate passes,
+    scans only entries behind it via _can_override_cap (ignoring earlier entries because
+    later rules win in Renovate, plus non-dict entries, entries holding neither
+    'allowedVersions' nor 'extends', and entries excluded by a plain-literal selector list)
+    and returns one fault naming the 0-based entry index on the first hit; else returns [].
     """
     raw_rules = config.get("packageRules")
     rules = raw_rules if isinstance(raw_rules, list) else []
@@ -809,21 +881,15 @@ def check_range_cap_rule(
         return [f"renovate.json: more than {MAX_PACKAGE_RULES} packageRules entries"]
     normalized = normalize_name(req.raw_name)
     candidates = [
-        rule
-        for rule in rules[:MAX_PACKAGE_RULES]  # bound: MAX_PACKAGE_RULES packageRules entries
+        (index, rule)
+        for index, rule in enumerate(rules[:MAX_PACKAGE_RULES])  # bound: MAX_PACKAGE_RULES packageRules entries
         if _is_cap_rule_candidate(rule, source, normalized)
     ]
     if not candidates:
-        return [
-            f"renovate.json: missing pip-compile allowedVersions cap rule for "
-            f"{req.raw_line} in {source}"
-        ]
+        return [f"renovate.json: missing pip-compile allowedVersions cap rule for {req.raw_line} in {source}"]
     if len(candidates) > 1:
-        return [
-            f"renovate.json: duplicate pip-compile allowedVersions cap rule for "
-            f"{req.raw_line} in {source}"
-        ]
-    rule = candidates[0]
+        return [f"renovate.json: duplicate pip-compile allowedVersions cap rule for {req.raw_line} in {source}"]
+    cap_index, rule = candidates[0]
     description = rule["description"]
     if not isinstance(description, str) or not description:
         return [
@@ -831,16 +897,19 @@ def check_range_cap_rule(
             "requires a non-empty description"
         ]
     allowed = rule["allowedVersions"]
-    cap_upper = (
-        parse_numeric_version(allowed[1:])
-        if isinstance(allowed, str) and allowed.startswith("<")
-        else None
-    )
+    cap_upper = parse_numeric_version(allowed[1:]) if isinstance(allowed, str) and allowed.startswith("<") else None
     if cap_upper != req.upper:
         return [
             f"renovate.json: pip-compile cap rule allowedVersions {allowed!r} "
             f"does not match {req.raw_line} in {source}"
         ]
+    after = rules[cap_index + 1 :]
+    for offset, entry in enumerate(after[:MAX_PACKAGE_RULES], start=1):  # bound: MAX_PACKAGE_RULES rules
+        if _can_override_cap(entry, source, normalized):
+            return [
+                f"renovate.json: packageRules entry {cap_index + offset} can override the "
+                f"pip-compile cap rule for {req.raw_line} in {source}"
+            ]
     return []
 
 
@@ -1538,6 +1607,48 @@ class Negative(unittest.TestCase):
                 assert_single_fault(self, faults, "renovate.json", "mcp>=1.30.0,<2")
                 self.assertIn("tools/ge_mcp/requirements.in", faults[0])
 
+    def test_later_package_rule_overriding_cap_faults(self) -> None:
+        """A later packageRules entry behind the cap rule that can override allowedVersions faults."""
+        no_selectors = fixture_cap_rule(allowedVersions="<3")
+        no_selectors.pop("matchManagers")
+        no_selectors.pop("matchFileNames")
+        no_selectors.pop("matchPackageNames")
+        extends_only = fixture_cap_rule(extends=["github>plurano/horistes"])
+        extends_only.pop("allowedVersions")
+        cases = (
+            ("automerge extra key with <3", fixture_cap_rule(allowedVersions="<3", automerge=True)),
+            ("enabled false with <3", fixture_cap_rule(allowedVersions="<3", enabled=False)),
+            ("no selectors with <3", no_selectors),
+            ("glob file name", fixture_cap_rule(matchFileNames=["**/requirements.in"], allowedVersions="<3")),
+            ("regex package slash-only chars", fixture_cap_rule(matchPackageNames=["/anyio/"], allowedVersions="<3")),
+            ("regex package with i flag", fixture_cap_rule(matchPackageNames=["/mcp/i"], allowedVersions="<3")),
+            ("lock file name", fixture_cap_rule(matchFileNames=[GE_MCP_LOCK], allowedVersions="<3")),
+            (
+                "file name in other letter case",
+                fixture_cap_rule(matchFileNames=["Tools/GE_MCP/requirements.in"], allowedVersions="<3"),
+            ),
+            ("manager in other letter case", fixture_cap_rule(matchManagers=["PIP-Compile"], allowedVersions="<3")),
+            ("regex package anchored", fixture_cap_rule(matchPackageNames=["/^mcp/"], allowedVersions="<3")),
+            ("negated package !anyio", fixture_cap_rule(matchPackageNames=["!anyio"], allowedVersions="<3")),
+            ("string selector", fixture_cap_rule(matchPackageNames="anyio", allowedVersions="<3")),
+            ("empty list", fixture_cap_rule(matchPackageNames=[], allowedVersions="<3")),
+            ("non-string selector entry", fixture_cap_rule(matchPackageNames=["anyio", 7], allowedVersions="<3")),
+            ("package MCP", fixture_cap_rule(matchPackageNames=["MCP"], allowedVersions="<3")),
+            ("two packages with mcp", fixture_cap_rule(matchPackageNames=["anyio", "mcp"], allowedVersions="<3")),
+            ("matchUpdateTypes extra key", fixture_cap_rule(allowedVersions="<3", matchUpdateTypes=["major"])),
+            ("extends without allowedVersions", extends_only),
+        )
+        expected = (
+            "renovate.json: packageRules entry 2 can override the pip-compile cap rule "
+            "for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in"
+        )
+        for label, later_rule in cases:  # bound: eighteen later overriding packageRules cases
+            with self.subTest(case=label):
+                faults = plant_config_edit(
+                    {"packageRules": [fixture_pip_rule(), fixture_cap_rule(), later_rule]}
+                )
+                self.assertEqual(faults, [expected])
+
     def test_range_with_one_entry_below_lower_bound_faults(self) -> None:
         """Two lock entries for a range package fault on the one entry below the lower bound."""
         files, tracked, _config = fixture_tree()
@@ -1780,6 +1891,89 @@ class Boundary(unittest.TestCase):
             fixture_cap_rule(),
         ]
         self.assertEqual(plant_config_edit({"packageRules": rules}), [])
+
+    def test_cap_override_at_last_allowed_index_and_first_hit_faults(self) -> None:
+        """An overriding rule at index MAX_PACKAGE_RULES - 1 faults; two overriding rules fault on the first."""
+        filler = [{"matchPackageNames": ["anyio"], "enabled": False}] * (MAX_PACKAGE_RULES - 3)
+        override = fixture_cap_rule(allowedVersions="<3", automerge=True)
+        last_index = MAX_PACKAGE_RULES - 1
+        at_last = plant_config_edit(
+            {"packageRules": [fixture_pip_rule(), fixture_cap_rule(), *filler, override]}
+        )
+        self.assertEqual(
+            at_last,
+            [
+                f"renovate.json: packageRules entry {last_index} can override the "
+                "pip-compile cap rule for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in"
+            ],
+        )
+        first_hit = plant_config_edit(
+            {
+                "packageRules": [
+                    fixture_pip_rule(),
+                    fixture_cap_rule(),
+                    fixture_cap_rule(matchPackageNames=["anyio"], allowedVersions="<3"),
+                    override,
+                    fixture_cap_rule(allowedVersions="<4", enabled=False),
+                ]
+            }
+        )
+        self.assertEqual(
+            first_hit,
+            [
+                "renovate.json: packageRules entry 3 can override the "
+                "pip-compile cap rule for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in"
+            ],
+        )
+        at_selector_cap = fixture_cap_rule(
+            matchPackageNames=["anyio"] * MAX_TRACKED_FILES, allowedVersions="<3"
+        )
+        over_selector_cap = fixture_cap_rule(
+            matchPackageNames=["anyio"] * (MAX_TRACKED_FILES + 1), allowedVersions="<3"
+        )
+        self.assertFalse(_can_override_cap(at_selector_cap, "tools/ge_mcp/requirements.in", "mcp"))
+        self.assertTrue(_can_override_cap(over_selector_cap, "tools/ge_mcp/requirements.in", "mcp"))
+
+    def test_non_overriding_rules_around_cap_rule_pass(self) -> None:
+        """Earlier overriding rules and later non-matching, cap-free or non-dict entries pass."""
+        no_cap_keys = fixture_cap_rule(automerge=False)
+        no_cap_keys.pop("allowedVersions")
+        override = fixture_cap_rule(allowedVersions="<3", automerge=True)
+        cases: tuple[tuple[str, list[object]], ...] = (
+            ("same overriding rule before cap rule", [fixture_pip_rule(), override, fixture_cap_rule()]),
+            (
+                "other package literal behind cap rule",
+                [
+                    fixture_pip_rule(),
+                    fixture_cap_rule(),
+                    fixture_cap_rule(matchPackageNames=["anyio"], allowedVersions="<3"),
+                ],
+            ),
+            (
+                "other file literal behind cap rule",
+                [
+                    fixture_pip_rule(),
+                    fixture_cap_rule(),
+                    fixture_cap_rule(matchFileNames=["requirements-test.in"], allowedVersions="<3"),
+                ],
+            ),
+            (
+                "other manager literal behind cap rule",
+                [
+                    fixture_pip_rule(),
+                    fixture_cap_rule(),
+                    fixture_cap_rule(matchManagers=["pep621"], allowedVersions="<3"),
+                ],
+            ),
+            (
+                "extra-key rule without allowedVersions or extends",
+                [fixture_pip_rule(), fixture_cap_rule(), no_cap_keys],
+            ),
+            ("non-dict entry behind cap rule", [fixture_pip_rule(), fixture_cap_rule(), "not a dict"]),
+        )
+        for label, rules in cases:  # bound: six non-overriding packageRules layouts
+            with self.subTest(case=label):
+                self.assertEqual(plant_config_edit({"packageRules": rules}), [])
 
     def test_exact_pins_only_and_multi_range_cap_rule_boundaries(self) -> None:
         """Sources with only exact pins need no cap rule; multiple ranges each need one; duplicate sources check once."""
