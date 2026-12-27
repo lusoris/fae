@@ -6,7 +6,7 @@ little cost. Real operations are the later direction. FAE cannot do that today:
 it sends no command to a real machine, and values from the game are not
 measurements of real work.
 
-No release date is set for anything on this page. Open work
+Open work
 is tracked on the [GitHub milestones page](https://github.com/lusoris/fae/milestones)
 and the [issue list](https://github.com/lusoris/fae/issues).
 
@@ -20,13 +20,13 @@ and the [issue list](https://github.com/lusoris/fae/issues).
   accepted the mod’s descriptor version 104 and logged `FAE: job board ready, 0 jobs`.
   After adding a job, saving and returning to the menu, the same career
   reloaded with one job. The board file stayed unchanged during reload.
-  [Issue 237](https://github.com/lusoris/fae/issues/237) tracks the remaining checks.
-- The first release is still in preparation.
+  [Issue 237](https://github.com/lusoris/fae/issues/237) records the test results.
 
 ## 0.1.0
 
-Goal for the first version: prove the manual single-player job board inside
-Farming Simulator 25 ([release notes](releases/0.1.0.md)).
+The first version covers the manual single-player job board. See the
+[release notes](releases/0.1.0.md) for features and the
+[releases page](https://github.com/lusoris/fae/releases) for downloads.
 
 ## 0.2.0
 
