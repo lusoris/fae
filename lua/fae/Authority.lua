@@ -36,15 +36,15 @@
 -- Saving keeps each chain's epoch and nothing else. Loading restores no holder
 -- ("On server restart, no lease is restored from save"), and every list made
 -- by `toRecords` loads cleanly. Loading gives each chain its saved epoch plus
--- one, or MAX_EPOCH when that is reached, so every command from before that
--- save is refused after loading it. Epochs do not repeat as long as each load
--- uses the save of the latest state. Loading an older save, or the same save
--- twice, can give an epoch out again, also on a chain that had reached
--- MAX_EPOCH. A chain missing from the loaded list starts at epoch 1. The
--- save-session check of issue 146 is to close this gap; it is not built yet.
--- A damaged saved list (a gap, a named key, an invalid or duplicate record) is
--- refused whole: a chain dropped in silence would start again at epoch 1 and
--- let an old command match.
+-- one, or MAX_EPOCH when that is reached. As long as each load uses the save
+-- of the latest state, epochs do not repeat and a command from before a load
+-- stays refused. After loading an older save, or the same save twice, an epoch
+-- can be given out again, also on a chain that had reached MAX_EPOCH, and an
+-- old command with that epoch can match. A chain missing from the loaded list
+-- starts at epoch 1. The save-session check of issue 146 is to close this gap;
+-- it is not built yet. A damaged saved list (a gap, a named key, an invalid or
+-- duplicate record) is refused whole: a chain dropped in silence would start
+-- again at epoch 1 and let an old command match.
 --
 -- This slice fences commands on chain, holder, epoch, sequence, operation and
 -- deadline. The save session, entity generation and expected world revision
@@ -388,13 +388,12 @@ end
 
 --- Make a registry from saved `{ chain, epoch }` records, accepting every list made by `toRecords` (`{}` included).
 -- Restores no holder or lease, stores whole-number float epochs as integers on Lua 5.4, raises each `epoch` below
--- MAX_EPOCH by 1, and keeps MAX_EPOCH at MAX_EPOCH without a holder. Every command from before that save is refused
--- after loading it. On a used-up chain (at MAX_EPOCH after load, from MAX_EPOCH - 1 or MAX_EPOCH), `grant` refuses it,
--- and `accept` and `actuate` refuse commands below MAX_EPOCH as stale and commands at MAX_EPOCH for lack of a holder.
--- Epochs can repeat after loading an older save: see the module header. Returns the registry, or nil and the reason
--- (refusing the whole list): `records` or a record with a metatable, `records` not a plain list indexed 1 to n without
--- gaps or extra keys, a record not a table or with `chain` not a non-empty string, a `chain` saved twice, or `epoch`
--- outside whole numbers 1 to MAX_EPOCH.
+-- MAX_EPOCH by 1, and keeps MAX_EPOCH at MAX_EPOCH without a holder. On a used-up chain (at MAX_EPOCH after load, from
+-- MAX_EPOCH - 1 or MAX_EPOCH), `grant` refuses it, and `accept` and `actuate` refuse commands below MAX_EPOCH as stale
+-- and commands at MAX_EPOCH for lack of a holder. Epochs can repeat after loading an older save: see the module header.
+-- Returns the registry, or nil and the reason (refusing the whole list): `records` or a record with a metatable,
+-- `records` not a plain list indexed 1 to n without gaps or extra keys, a record not a table or with `chain` not a
+-- non-empty string, a `chain` saved twice, or `epoch` outside whole numbers 1 to MAX_EPOCH.
 function Authority.fromRecords(records)
     local protected = metatableProblem(records, "records")
     if protected ~= nil then
