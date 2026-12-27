@@ -13,9 +13,11 @@ Haul wheat from the silo to the mill, save halfway through the trip and pick up 
 
 ## Play on PC
 
+You need [Farming Simulator 25 for PC](https://www.farming-simulator.com/about.php?platform=pc&game=fs25). Start with a new single-player career or back up your save.
+
 **[Download FAE 0.1.0 for single player](https://github.com/lusoris/fae/releases/download/v0.1.0/FS25_FAE.zip)** · [Release notes](docs/releases/0.1.0.md) · [Build from source](docs/install.md#build-from-source)
 
-1. Put `FS25_FAE.zip` in your [mods folder](docs/install.md). Leave it zipped. Start a new career or back up your save first.
+1. Put `FS25_FAE.zip` in your [mods folder](docs/install.md). Leave it zipped.
 2. Select **FAE Job Board** (**FAE Auftragstafel** in German) when you open the career.
 3. Press **Left Ctrl + J** to open the board. Press **Left Ctrl + N** to add cargo, quantity, pickup and destination.
 
@@ -39,6 +41,8 @@ name was [Farm Autonomy Engine](docs/research/v048-import.md). “Field” also 
 transport and construction.
 
 ## Contribute
+
+The job board runs in [Lua](https://www.lua.org/). The [GIANTS scripting reference for FS25](https://gdn.giants-software.com/documentation_scripting_fs25.php) covers the game APIs it uses.
 
 See the [contributor guide](CONTRIBUTING.md), [security policy](SECURITY.md) and [development handoff](handoff/README.md). Run `make verify-all` before submitting changes.
 
