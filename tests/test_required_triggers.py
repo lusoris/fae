@@ -23,7 +23,14 @@ recognizes exact patterns, a slash-free star and a double star. Filter
 entries must decode as strings. The loader can reject ambiguous plain
 scalars before that check.
 
-Workflow concurrency is required. The group policy reads scalar declarations
+Workflow concurrency is required, except that a workflow whose sole trigger
+is `workflow_call` (`on: workflow_call`, `on: [workflow_call]` or a one-key
+`on: {workflow_call: ...}` mapping with a null or mapping value) may omit
+top-level `concurrency` because it runs inside its caller's group. When a
+`workflow_call`-only workflow declares `concurrency`, it is checked against
+the same group template and collision policy; omitting `concurrency` registers
+no group owner while still checking workflow `name` and refusing job-level
+`concurrency`. The group policy reads scalar declarations
 and mappings and requires one exact template after YAML decoding, built from
 the group keys by `group_template`: the workflow span, then each extra key,
 then the pull request number, draft state and head commit, with the run ID as
@@ -107,20 +114,26 @@ on pull requests to the branches it includes. A workflow that holds such a
 check but filters its pull_request trigger to fewer branches, by changed paths
 or to fewer event types never starts for some of those pull requests, and they
 wait for the check forever. `_trigger_faults` reads the parsed top-level `on:`
-mapping of the watched event: a `pull_request_target` trigger outside `TARGET_WORKFLOWS`, a `pull_request` trigger
-inside `TARGET_WORKFLOWS`, a watched event that is missing or neither null nor a mapping, any filter other than
-`branches` or `types`, a non-string filter entry, a negated branch pattern, a branch list that misses a ruleset
-branch, a missing type list or a type list that misses one of opened, synchronize, reopened, ready_for_review and
-edited is a fault, named with the watched event. A pull request marked ready for review must
-start the check that its draft run stopped, and a base change must check the new base, so the list names those two
+mapping of the watched event: a `pull_request_target` trigger outside `TARGET_WORKFLOWS` and
+`ADVISORY_TARGET_WORKFLOWS`, a `pull_request` trigger inside either set, a watched event that is missing or neither null
+nor a mapping, any filter other than `branches` or `types`, a non-string filter entry, a negated branch pattern, a
+branch list that misses a ruleset branch, a missing type list or a type list that misses one of opened, synchronize,
+reopened, ready_for_review and edited is a fault, named with the watched event. A pull request marked ready for review
+must start the check that its draft run stopped, and a base change must check the new base, so the list names those two
 types beside the three default types. Planted texts show each refusal.
 
-One workflow starts on `pull_request_target` only: secrets.yml (TARGET_WORKFLOWS). The scanner behind its required
-check must not be supplied by the head it judges, and GitHub runs the workflow file of the default branch on
-`pull_request_target`, whereas `pull_request` takes the workflow file and configs from the head. In TARGET_WORKFLOWS
-`pull_request` is a fault, a missing `pull_request_target` trigger is a fault, and `pull_request_target` takes the
-same filter and type-list rules as `pull_request`. Every other workflow refuses `pull_request_target` and requires
-`pull_request`.
+Two workflows start on `pull_request_target` only: secrets.yml (TARGET_WORKFLOWS) and branch-policy.yml
+(ADVISORY_TARGET_WORKFLOWS). The code that judges a head must not be supplied by that head, and GitHub runs the
+workflow file of the default branch on `pull_request_target`, whereas `pull_request` takes the workflow file and
+configs from the head. In both sets `pull_request` is a fault, a missing `pull_request_target` trigger is a fault, and
+`pull_request_target` takes the same filter and type-list rules as `pull_request`. In trigger coverage every other
+workflow refuses `pull_request_target` and requires `pull_request`.
+
+The check of an advisory workflow is not required. `advisory_check_faults` returns `[]` outside
+`ADVISORY_TARGET_WORKFLOWS`, the line-bound or loader fault for a text it cannot read, and otherwise one fault per job
+check name (the job id for an unnamed job) that holds `${{`, or per list (`.github/rulesets/main.json`,
+`.standards.yaml` `overrides.branch_protection.status_contexts`) that names it, saying to move the file to
+TARGET_WORKFLOWS when the check becomes required.
 
 On `pull_request_target`, `actions/checkout` at `3d3c42e5aac5ba805825da76410c181273ba90b1` (v7.0.1,
 `input-helper.ts` and `unsafe-pr-checkout-helper.ts`) runs `assertSafePrCheckout` whenever a step is not the default
@@ -223,6 +236,8 @@ HEAD_CONTROLLED_PR = (
     "so this workflow starts on pull_request_target only"
 )
 TARGET_WORKFLOWS = frozenset({"secrets.yml"})
+# Start on pull_request_target like TARGET_WORKFLOWS, but no ruleset may require their checks.
+ADVISORY_TARGET_WORKFLOWS = frozenset({"branch-policy.yml"})
 MAX_RULES = 64
 READ_DEADLINE_S = 10.0
 _TYPE_NAMES = {dict: "mapping", list: "sequence", str: "string", int: "integer",
@@ -609,12 +624,12 @@ def _filter_faults(key: object, items: object, branches: list[str], name: str, e
 def _trigger_faults(document: object, branches: list[str], name: str) -> list[str]:
     """Check the parsed on mapping and the filters of the workflow's watched pull-request event.
 
-    A workflow in TARGET_WORKFLOWS watches pull_request_target and refuses pull_request; every other workflow
-    watches pull_request and refuses pull_request_target."""
+    A workflow in TARGET_WORKFLOWS or ADVISORY_TARGET_WORKFLOWS watches pull_request_target and refuses pull_request;
+    every other workflow watches pull_request and refuses pull_request_target."""
     triggers = document.get("on") if isinstance(document, dict) else None
     if not isinstance(triggers, dict):
         return [f"{name}: write the triggers as a mapping under on:"]
-    event = "pull_request_target" if name in TARGET_WORKFLOWS else "pull_request"
+    event = "pull_request_target" if name in TARGET_WORKFLOWS | ADVISORY_TARGET_WORKFLOWS else "pull_request"
     faults = []
     if event == "pull_request" and "pull_request_target" in triggers:
         faults.append(f"{name}: pull_request_target is not pull_request; required checks need pull_request")
@@ -694,15 +709,31 @@ def _concurrency_faults(concurrency: object, name: str, keys: tuple[str, ...] = 
     return group_expression_faults(group, name, keys)
 
 
+def _is_workflow_call_only(document: dict) -> bool:
+    """Return whether top-level `on` names `workflow_call` as the workflow's sole trigger.
+
+    Accepts `on: workflow_call`, `on: [workflow_call]` and a one-key `on: {workflow_call: ...}` mapping whose value
+    is null or a mapping."""
+    triggers = document.get("on")
+    if triggers == "workflow_call":
+        return True
+    if isinstance(triggers, list):
+        return len(triggers) == 1 and triggers[0] == "workflow_call"
+    if isinstance(triggers, dict) and len(triggers) == 1 and "workflow_call" in triggers:
+        config = triggers["workflow_call"]
+        return config is None or isinstance(config, dict)
+    return False
+
+
 def _top_level_group_faults(document: dict, name: str, keys: tuple[str, ...] = GROUP_KEYS) -> list[str]:
-    """Require a concurrency declaration and validate it."""
+    """Require and validate top-level concurrency, allowing workflow_call-only workflows to omit it."""
     if "concurrency" not in document:
-        return [f"{name}: missing top-level concurrency"]
+        return [] if _is_workflow_call_only(document) else [f"{name}: missing top-level concurrency"]
     return _concurrency_faults(document["concurrency"], name, keys)
 
 
 def _group_faults(document: object, name: str, keys: tuple[str, ...] = GROUP_KEYS) -> list[str]:
-    """Require workflow concurrency and refuse a concurrency key on any job."""
+    """Check top-level concurrency policy and refuse a concurrency key on any job."""
     if not isinstance(document, dict):
         return [f"{name}: missing top-level concurrency"]
     faults = _top_level_group_faults(document, name, keys)
@@ -729,7 +760,7 @@ def trigger_and_group_faults(
 
 
 def _workflow_group_policy(document: dict, filename: str) -> tuple[list[str], str | None]:
-    """Check workflow concurrency and derive its casefolded group owner."""
+    """Check top-level workflow concurrency and name, returning faults and the casefolded group owner if declared."""
     fallback = (WORKFLOWS.relative_to(ROOT) / filename).as_posix()
     name = document.get("name", fallback)
     faults = _top_level_group_faults(document, filename, GROUP_KEYS_BY_WORKFLOW.get(filename, GROUP_KEYS))
@@ -1288,6 +1319,35 @@ def target_check_faults(
     return faults
 
 
+def advisory_check_faults(name: str, workflow_text: str, contexts: list[str], declared: list[str]) -> list[str]:
+    """Return faults for an `ADVISORY_TARGET_WORKFLOWS` job whose check name is, or could render to, a required one.
+
+    Other workflows return `[]`; a text above `MAX_LINES` or refused by the loader returns that fault. An unnamed job
+    is judged by its id, which its check carries. `contexts` are the ruleset's checks and `declared` those of
+    `.standards.yaml`."""
+    if name not in ADVISORY_TARGET_WORKFLOWS:
+        return []
+    lines = workflow_text.splitlines()
+    if len(lines) > MAX_LINES:
+        return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
+    try:
+        checks = job_names(lines, include_ids=False) + unnamed_jobs(lines)
+    except ValueError as error:
+        return [f"{name}: {error}"]
+    faults = []
+    for check in checks:  # bound: MAX_NODES jobs
+        if "${{" in check:
+            faults.append(f'{name}: advisory job name "{check}" contains ${{{{; write a literal name')
+            continue
+        for names, place in ((contexts, ".github/rulesets/main.json"), (declared, ".standards.yaml")):  # bound: two
+            if check in names:
+                faults.append(
+                    f'{name}: advisory job "{check}" is in {place}; '
+                    f"move {name} to TARGET_WORKFLOWS when the check becomes required"
+                )
+    return faults
+
+
 TYPES = "    types: [opened, synchronize, reopened, ready_for_review, edited]"
 K = GROUP_TEMPLATE
 GOOD = """'on':
@@ -1588,8 +1648,9 @@ class RequiredTriggerTest(unittest.TestCase):
         baseline = REUSE_FIXTURE
         contexts = ["REUSE lint"]
         self.assertEqual(required_workflow_faults({"fixture.yml": baseline}, [], contexts), [])
-        for key, value in (("if", "github.event_name == 'push'"), ("continue-on-error", "true")):
-            with self.subTest(key=key):
+        for key, value in (("if", "github.event_name == 'push'"), ("if", "github.event.pull_request.draft != true"),
+                           ("continue-on-error", "true")):
+            with self.subTest(key=key, value=value):
                 text = baseline.replace("    runs-on:", f"    {key}: {value}\n    runs-on:", 1)
                 self.assertEqual(required_workflow_faults({"fixture.yml": text}, [], contexts), [
                     f"fixture.yml:10: jobs.reuse.{key}: key is outside the required-workflow allow-list",
@@ -1766,20 +1827,67 @@ class RequiredTriggerTest(unittest.TestCase):
         ])
 
     def test_optional_workflows_must_follow_the_concurrency_policy(self) -> None:
-        """Check groups even when no job name holds a required context."""
+        """Check groups even when no job name holds a required context, allowing workflow_call-only to omit it."""
+        job_tail = "jobs: {build: {runs-on: ubuntu-latest, steps: [{run: echo ok}]}}"
         cases = (
-            (_workflow_source(concurrency=f"{K}-extra"), GROUP_TEMPLATE_FAULT),
-            (_workflow_source(concurrency={"group": None}), "concurrency group is not a string"),
-            ("on: push\njobs: {build: {runs-on: ubuntu-latest, steps: [{run: echo ok}]}}",
-             "missing top-level concurrency"),
+            ("push", _workflow_source(concurrency=f"{K}-extra"), GROUP_TEMPLATE_FAULT),
+            ("null_group", _workflow_source(concurrency={"group": None}), "concurrency group is not a string"),
+            ("push_no_group", f"on: push\n{job_tail}", "missing top-level concurrency"),
+            ("pr_no_group", f"on: pull_request\n{job_tail}", "missing top-level concurrency"),
         )
-        for source, fault in cases:
-            with self.subTest(fault=fault):
+        for label, source, fault in cases:
+            with self.subTest(case=label):
                 self.assertEqual(required_workflow_faults({"optional.yml": source}, [], []), [f"optional.yml: {fault}"])
+        self.assertEqual(required_workflow_faults({"called.yml": f"on: workflow_call\n{job_tail}"}, [], []), [])
         source = _workflow_source(concurrency="invalid")
         self.assertEqual(required_workflow_faults({"required.yml": source}, [], ["build"]), [
             f"required.yml: {GROUP_TEMPLATE_FAULT}", "required checks no workflow holds: build",
         ])
+
+    def test_workflow_call_only_may_omit_concurrency(self) -> None:
+        """Allow omitting top-level concurrency only when workflow_call is the sole trigger; check it when present."""
+        job_tail = "jobs: {build: {runs-on: ubuntu-latest, steps: [{run: echo ok}]}}\n"
+        release_build = _read_workflow_text(WORKFLOWS / "release-build.yml")
+        accepted = (
+            f"on: workflow_call\n{job_tail}",
+            f"on: [workflow_call]\n{job_tail}",
+            f"'on':\n  workflow_call:\n{job_tail}",
+            f"on:\n  workflow_call:\n    inputs:\n      tag:\n        type: string\n{job_tail}",
+            release_build,
+        )
+        refused = (
+            f"on: push\n{job_tail}",
+            f"on:\n  pull_request:\n{TYPES}\n{job_tail}",
+            f"on: [workflow_call, push]\n{job_tail}",
+            f"on:\n  workflow_call:\n  push:\n{job_tail}",
+            f"on:\n  workflow_call: invalid\n{job_tail}",
+        )
+        with mock.patch(f"{__name__}._staged_workflow_findings", return_value={}):
+            for source in accepted:  # bound: five workflow_call-only layouts
+                with self.subTest(accepted=source[:24]):
+                    self.assertEqual(group_faults(source, "called.yml"), [])
+                    self.assertEqual(required_workflow_faults({"called.yml": source}, [], []), [])
+            for source in refused:  # bound: five non-workflow_call-only or malformed layouts
+                with self.subTest(refused=source[:24]):
+                    want = ["other.yml: missing top-level concurrency"]
+                    self.assertEqual(group_faults(source, "other.yml"), want)
+                    self.assertEqual(required_workflow_faults({"other.yml": source}, [], []), want)
+            declared_ok = f"name: Shared\non: workflow_call\nconcurrency: '{K}'\n{job_tail}"
+            declared_bad = f"on: workflow_call\nconcurrency: invalid\n{job_tail}"
+            job_level = (
+                "on: workflow_call\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
+                "    concurrency: build-only\n    steps: [{run: echo ok}]\n"
+            )
+            self.assertEqual(group_faults(declared_ok, "called.yml"), [])
+            self.assertEqual(required_workflow_faults({
+                "a.yml": declared_ok, "b.yml": _workflow_source(name="shared"),
+            }, [], []), ["a.yml and b.yml: concurrency groups collide for github.workflow 'shared'"])
+            self.assertEqual(group_faults(declared_bad, "called.yml"), [f"called.yml: {GROUP_TEMPLATE_FAULT}"])
+            self.assertEqual(required_workflow_faults({"called.yml": declared_bad}, [], []),
+                             [f"called.yml: {GROUP_TEMPLATE_FAULT}"])
+            job_fault = ["called.yml: jobs.build: job-level concurrency is not allowed; use the workflow-level group"]
+            self.assertEqual(group_faults(job_level, "called.yml"), job_fault)
+            self.assertEqual(required_workflow_faults({"called.yml": job_level}, [], []), job_fault)
 
     def test_optional_workflows_report_job_rendering_errors(self) -> None:
         """Report unsupported expressions and overflow beside an already-held required check."""
@@ -2867,7 +2975,7 @@ class RenderedNameLimitTest(unittest.TestCase):
         self.assertEqual(found, {"CI", "CI (linux)"})
 
     def test_pull_request_target_workflows_opt_in_non_default_checkouts(self) -> None:
-        """Every repository workflow passes target_checkout_faults, and secrets.yml exercises pull_request_target."""
+        """Every workflow passes target_checkout_faults; secrets.yml and branch-policy.yml use pull_request_target."""
         target_names: list[str] = []
         faults: list[str] = []
         for path in workflow_files():  # bound: MAX_FILES workflows
@@ -2875,7 +2983,7 @@ class RenderedNameLimitTest(unittest.TestCase):
             if starts_on_pull_request_target(text.splitlines(), path.name):
                 target_names.append(path.name)
             faults.extend(target_checkout_faults(text, path.name))
-        self.assertEqual(target_names, ["secrets.yml"])
+        self.assertEqual(target_names, ["branch-policy.yml", "secrets.yml"])
         self.assertEqual(faults, [])
 
     def test_secrets_workflow_requires_unsafe_flag_on_data_checkout(self) -> None:
@@ -3137,6 +3245,45 @@ class RenderedNameLimitTest(unittest.TestCase):
                 faults.extend(target_check_faults(path.name, _read_workflow_text(path), contexts, declared))
         self.assertEqual(seen, TARGET_WORKFLOWS)
         self.assertEqual(faults, [])
+
+    def test_advisory_target_workflows_stay_advisory(self) -> None:
+        """Every advisory file passes the target trigger and checkout rules and no required list names its jobs."""
+        branches, contexts = ruleset_targets(json.loads(_read_workflow_text(RULESET)))
+        declared = declared_status_contexts(_read_workflow_text(STANDARDS).splitlines())
+        self.assertEqual(ADVISORY_TARGET_WORKFLOWS & TARGET_WORKFLOWS, frozenset())
+        seen: set[str] = set()
+        faults: list[str] = []
+        for path in workflow_files():  # bound: MAX_FILES workflows
+            if path.name in ADVISORY_TARGET_WORKFLOWS:
+                seen.add(path.name)
+                text = _read_workflow_text(path)
+                faults.extend(trigger_faults(text, branches, path.name))
+                faults.extend(target_checkout_faults(text, path.name))
+                faults.extend(advisory_check_faults(path.name, text, contexts, declared))
+        self.assertEqual(seen, ADVISORY_TARGET_WORKFLOWS)
+        self.assertEqual(faults, [])
+
+    def test_advisory_check_faults_refuse_required_and_dynamic_names(self) -> None:
+        """A listed name, an unnamed job's listed id and an expression name fault; other workflows are not judged."""
+        name = "branch-policy.yml"
+        move = f"move {name} to TARGET_WORKFLOWS when the check becomes required"
+        named = "jobs:\n  a:\n    name: Branch policy\n"
+        self.assertEqual(advisory_check_faults(name, named, ["Secret scan"], []), [])
+        self.assertEqual(advisory_check_faults("other.yml", named, ["Branch policy"], ["Branch policy"]), [])
+        self.assertEqual(
+            advisory_check_faults(name, named, ["Branch policy"], ["Branch policy"]),
+            [f'{name}: advisory job "Branch policy" is in .github/rulesets/main.json; {move}',
+             f'{name}: advisory job "Branch policy" is in .standards.yaml; {move}'],
+        )
+        self.assertEqual(advisory_check_faults(name, "jobs:\n  lint:\n    runs-on: x\n", ["lint"], []),
+                         [f'{name}: advisory job "lint" is in .github/rulesets/main.json; {move}'])
+        dynamic = "jobs:\n  a:\n    name: Policy ${{ matrix.x }}\n"
+        self.assertEqual(
+            advisory_check_faults(name, dynamic, [], []),
+            [f'{name}: advisory job name "Policy ${{{{ matrix.x }}}}" contains ${{{{; write a literal name'],
+        )
+        both = f"'on':\n  pull_request:\n{TYPES}\n  pull_request_target:\n{TYPES}\n"
+        self.assertEqual(trigger_faults(both, ["main"], name), [f"{name}: {HEAD_CONTROLLED_PR}"])
 
     def test_target_check_faults_missing_declarations_and_ruleset_entries(self) -> None:
         """Planted .standards.yaml texts and ruleset contexts without Secret scan give exact ordered faults."""

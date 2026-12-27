@@ -1,0 +1,219 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!--
+SPDX-FileCopyrightText: 2026 Lusoris
+SPDX-License-Identifier: EUPL-1.2
+-->
+<modDesc descVersion="104">
+    <author>Lusoris</author>
+    <version>0.1.0.0</version>
+    <title>
+        <en>FAE Job Board</en>
+        <de>FAE Auftragstafel</de>
+    </title>
+    <description>
+        <en><![CDATA[A manual job board for single player.
+Add jobs, then claim, start, finish or hand back each one yourself.
+The board is saved with the savegame.
+
+Keys (hold left Ctrl): J open or close, Up and Down select, Return next step,
+Backspace hand back, N add a job, Delete remove finished jobs.]]></en>
+        <de><![CDATA[Eine Auftragstafel von Hand für den Einzelspieler. Lege Aufträge an und übernimm,
+starte, beende oder gib jeden selbst zurück. Die Tafel wird mit dem Spielstand gespeichert.
+
+Tasten (linke Strg halten): J öffnen oder schließen, Pfeil hoch und runter auswählen,
+Eingabe nächster Schritt, Rücktaste zurückgeben, N Auftrag anlegen, Entf erledigte Aufträge entfernen.]]></de>
+    </description>
+    <iconFilename>icon_fae.dds</iconFilename>
+    <multiplayer supported="false"/>
+
+    <extraSourceFiles>
+        <sourceFile filename="lua/fae/Clocks.lua"/>
+        <sourceFile filename="lua/fae/Units.lua"/>
+        <sourceFile filename="lua/fae/JobLifecycle.lua"/>
+        <sourceFile filename="lua/fae/JobBoard.lua"/>
+        <sourceFile filename="lua/fae/BoardSave.lua"/>
+        <sourceFile filename="lua/fae/BoardView.lua"/>
+        <sourceFile filename="lua/fae/FaeMod.lua"/>
+    </extraSourceFiles>
+
+    <actions>
+        <action name="FAE_BOARD_TOGGLE" category="ONFOOT VEHICLE"/>
+        <action name="FAE_BOARD_UP" category="ONFOOT VEHICLE"/>
+        <action name="FAE_BOARD_DOWN" category="ONFOOT VEHICLE"/>
+        <action name="FAE_BOARD_ACT" category="ONFOOT VEHICLE"/>
+        <action name="FAE_BOARD_RELEASE" category="ONFOOT VEHICLE"/>
+        <action name="FAE_BOARD_ADD" category="ONFOOT VEHICLE"/>
+        <action name="FAE_BOARD_CLEAR" category="ONFOOT VEHICLE"/>
+    </actions>
+
+    <inputBinding>
+        <actionBinding action="FAE_BOARD_TOGGLE">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_j"/>
+        </actionBinding>
+        <actionBinding action="FAE_BOARD_UP">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_up"/>
+        </actionBinding>
+        <actionBinding action="FAE_BOARD_DOWN">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_down"/>
+        </actionBinding>
+        <actionBinding action="FAE_BOARD_ACT">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_return"/>
+        </actionBinding>
+        <actionBinding action="FAE_BOARD_RELEASE">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_backspace"/>
+        </actionBinding>
+        <actionBinding action="FAE_BOARD_ADD">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_n"/>
+        </actionBinding>
+        <actionBinding action="FAE_BOARD_CLEAR">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_delete"/>
+        </actionBinding>
+    </inputBinding>
+
+    <l10n>
+        <text name="input_FAE_BOARD_TOGGLE">
+            <en>Job board: open or close</en>
+            <de>Auftragstafel: öffnen oder schließen</de>
+        </text>
+        <text name="input_FAE_BOARD_UP">
+            <en>Job board: job above</en>
+            <de>Auftragstafel: Auftrag darüber</de>
+        </text>
+        <text name="input_FAE_BOARD_DOWN">
+            <en>Job board: job below</en>
+            <de>Auftragstafel: Auftrag darunter</de>
+        </text>
+        <text name="input_FAE_BOARD_ACT">
+            <en>Job board: next step of the job</en>
+            <de>Auftragstafel: nächster Schritt des Auftrags</de>
+        </text>
+        <text name="input_FAE_BOARD_RELEASE">
+            <en>Job board: hand the job back</en>
+            <de>Auftragstafel: Auftrag zurückgeben</de>
+        </text>
+        <text name="input_FAE_BOARD_ADD">
+            <en>Job board: add a job</en>
+            <de>Auftragstafel: Auftrag anlegen</de>
+        </text>
+        <text name="input_FAE_BOARD_CLEAR">
+            <en>Job board: remove finished jobs</en>
+            <de>Auftragstafel: erledigte Aufträge entfernen</de>
+        </text>
+        <text name="fae_title">
+            <en>Job board</en>
+            <de>Auftragstafel</de>
+        </text>
+        <text name="fae_jobs">
+            <en>jobs</en>
+            <de>Aufträge</de>
+        </text>
+        <text name="fae_hint">
+            <en>Ctrl+Up/Down select, Return next step, Backspace hand back, N add, Delete clear</en>
+            <de>Strg+Hoch/Runter wählen, Eingabe weiter, Rücktaste zurückgeben, N anlegen, Entf aufräumen</de>
+        </text>
+        <text name="fae_state_open">
+            <en>open</en>
+            <de>offen</de>
+        </text>
+        <text name="fae_state_claimed">
+            <en>claimed</en>
+            <de>übernommen</de>
+        </text>
+        <text name="fae_state_active">
+            <en>active</en>
+            <de>in Arbeit</de>
+        </text>
+        <text name="fae_state_finished">
+            <en>finished</en>
+            <de>erledigt</de>
+        </text>
+        <text name="fae_claimant_player">
+            <en>you</en>
+            <de>du</de>
+        </text>
+        <text name="fae_field_cargo">
+            <en>Cargo</en>
+            <de>Ladung</de>
+        </text>
+        <text name="fae_field_quantity">
+            <en>Quantity (no thousands separator)</en>
+            <de>Menge (ohne Tausendertrennzeichen)</de>
+        </text>
+        <text name="fae_field_source">
+            <en>Source</en>
+            <de>Von</de>
+        </text>
+        <text name="fae_field_destination">
+            <en>Destination</en>
+            <de>Nach</de>
+        </text>
+        <text name="fae_confirm">
+            <en>OK</en>
+            <de>OK</de>
+        </text>
+        <text name="fae_reason_view">
+            <en>The job board view is not usable</en>
+            <de>Die Ansicht der Auftragstafel ist nicht nutzbar</de>
+        </text>
+        <text name="fae_reason_step">
+            <en>The selection cannot move like that</en>
+            <de>So kann die Auswahl nicht verschoben werden</de>
+        </text>
+        <text name="fae_reason_translate">
+            <en>No translation is available</en>
+            <de>Keine Übersetzung verfügbar</de>
+        </text>
+        <text name="fae_reason_no_job">
+            <en>There is no job</en>
+            <de>Es gibt keinen Auftrag</de>
+        </text>
+        <text name="fae_reason_finished">
+            <en>This job is already finished</en>
+            <de>Dieser Auftrag ist schon erledigt</de>
+        </text>
+        <text name="fae_reason_not_held">
+            <en>Only a claimed or active job can be handed back</en>
+            <de>Nur ein übernommener oder laufender Auftrag kann zurückgegeben werden</de>
+        </text>
+        <text name="fae_reason_not_adding">
+            <en>No job is being added</en>
+            <de>Es wird kein Auftrag angelegt</de>
+        </text>
+        <text name="fae_reason_blank">
+            <en>Please enter a text</en>
+            <de>Bitte einen Text eingeben</de>
+        </text>
+        <text name="fae_reason_quantity">
+            <en>Please enter a number above zero</en>
+            <de>Bitte eine Zahl größer als null eingeben</de>
+        </text>
+        <text name="fae_reason_ids_used_up">
+            <en>No job number is left</en>
+            <de>Es ist keine Auftragsnummer mehr frei</de>
+        </text>
+        <text name="fae_reason_no_dialog">
+            <en>Adding jobs is not available in this game version</en>
+            <de>Aufträge anlegen ist in dieser Spielversion nicht verfügbar</de>
+        </text>
+        <text name="fae_reason_full">
+            <en>The board is full: 256 jobs. Finish jobs and remove them first.</en>
+            <de>Die Auftragstafel ist voll: 256 Aufträge. Erst erledigte Aufträge entfernen.</de>
+        </text>
+        <text name="fae_notice_not_saved">
+            <en>FAE: job board NOT saved. Save again or into another slot; see log.txt.</en>
+            <de>FAE: Auftragstafel NICHT gespeichert. Erneut oder in anderen Spielstand speichern; siehe log.txt.</de>
+        </text>
+        <text name="fae_notice_save_off">
+            <en>FAE: the job board cannot be saved in this session; log.txt names the reason.</en>
+            <de>FAE: Die Auftragstafel kann in dieser Sitzung nicht gespeichert werden; Grund in log.txt.</de>
+        </text>
+        <text name="fae_notice_not_loaded">
+            <en>FAE: board not read. Before saving, back up faeJobBoard.xml and faeJobBoardPrevious.xml (log.txt).</en>
+            <de>FAE: Tafel nicht gelesen. Erst faeJobBoard.xml und faeJobBoardPrevious.xml sichern (log.txt).</de>
+        </text>
+        <text name="fae_notice_previous">
+            <en>FAE: saved board missing or damaged, loaded the board of the save before; see log.txt.</en>
+            <de>FAE: Gespeicherte Tafel fehlt oder ist beschädigt, Stand davor geladen; siehe log.txt.</de>
+        </text>
+    </l10n>
+</modDesc>

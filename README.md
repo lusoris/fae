@@ -6,11 +6,11 @@ not only automate it: a manual job board, guided work, mixed human and
 automated work, and full delegation where the game's own state shows the
 vehicle can do the job.
 
-Status: founding. This repository holds the project handoff pack, the gates
-and a first read-only census of the installed game; no mod code has landed
-yet. The next steps are a reuse audit of existing libraries (work package
-P00), the runtime probes that finish the game census (P01), and then a first
-mod slice for a manual job board (P05).
+Status: first mod slice, not released. The manual job board (work package P05)
+is in `lua/fae/` and `mod/`: add a job, claim it, start it, finish it or hand
+it back, and keep the board in the savegame. Its tests run outside the game
+against stubbed game calls. The game itself has not loaded the packaged mod
+yet; [issue 237](https://github.com/lusoris/fae/issues/237) tracks that proof.
 
 ## The name
 
@@ -22,6 +22,10 @@ state them then.
 
 ## Start here
 
+- [docs/install.md](docs/install.md): for players, how to install, use, update
+  and remove the mod.
+- [docs/releases/0.1.0.md](docs/releases/0.1.0.md): what the first version
+  does and does not do.
 - [handoff/README.md](handoff/README.md): what the handoff pack is and what it
   is missing.
 - [handoff/AGENTS.md](handoff/AGENTS.md): mission and operating rules for

@@ -1,0 +1,243 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Run the mod shell spec and its planted defects on the installed Lua 5.1 runtimes."""
+
+from __future__ import annotations
+
+import unittest
+
+import lua_spec
+
+SOURCE = lua_spec.ROOT / "lua" / "fae"
+LIFECYCLE = SOURCE / "JobLifecycle.lua"
+BOARD = SOURCE / "JobBoard.lua"
+SAVE = SOURCE / "BoardSave.lua"
+VIEW = SOURCE / "BoardView.lua"
+MOD = SOURCE / "FaeMod.lua"
+
+# Each mutant plants one defect in FaeMod.lua the spec must catch: (name, original text, replacement).
+MOD_MUTANTS = (
+    ("document not released", "    delete(id)\n", ""),
+    ("refused load starts empty", 'leave without saving to keep it")\n        return\n',
+     'leave without saving to keep it")\n        ready(JobBoard.new(), true, false)\n        return\n'),
+    ("refused load gives no hint", '"copy the file before the game saves, then leave without saving to keep it"',
+     '""'),
+    ("key flags changed", "callback, false, true, false, true)", "callback, false, true, true, true)"),
+    ("refused key unreported", "if registered == false then", "if false then"),
+    ("unknown result reported as refusal", "if registered == false then", "if registered ~= true then"),
+    ("refused key reported every time", "        Mod.reported[seen] = true\n", ""),
+    ("own context opened", "    for _, action in ipairs(ACTIONS) do -- bound: seven actions\n",
+     "    binding:beginActionEventsModification(nil)\n"
+     "    for _, action in ipairs(ACTIONS) do -- bound: seven actions\n"),
+    ("registration context closed", '    for _, action in ipairs(ACTIONS) do -- bound: seven actions\n',
+     '    binding:endActionEventsModification()\n'
+     '    for _, action in ipairs(ACTIONS) do -- bound: seven actions\n'),
+    ("events outlive the game's removal", "registerActionEvent(name, component,", "registerActionEvent(name, Mod,"),
+    ("absent input binding raises", "    if binding == nil then\n", "    if false then\n"),
+    ("absent registration call unguarded",
+     'if not present(binding.registerActionEvent, "g_inputBinding.registerActionEvent", what) then', "if false then"),
+    ("unread board overwritten", "if held then", "if false then"),
+    ("second file not guarded", " or fileExists(previous) and previous or nil", " or nil"),
+    ("mark ignored", "if not state.marked[path] then", "if true then"),
+    ("mark never cleared", "state.marked[path] = not written or nil",
+     "state.marked[path] = state.marked[path] or not written or nil"),
+    ("failed write unmarked", "state.marked[path] = not written or nil",
+     'state.marked[path] = not written and reason ~= "the XML document could not be saved" or nil'),
+    ("mark kept without a file", "        state.marked[path] = there and state.marked[path] or nil\n", ""),
+    ("raising probe stops the save", "local ran, there = pcall(fileExists, path)",
+     "local ran, there = true, fileExists(path)"),
+    ("raising probe ends the mark", "    if ran then\n        state.wrote[path] = there\n",
+     "    if not ran then\n        state.marked[path] = nil\n    end\n"
+     "    if ran then\n        state.wrote[path] = there\n"),
+    ("passed write marked until the probe answers", "state.marked[path] = not written or nil",
+     "state.marked[path] = true"),
+    ("control characters printed", 'string.gsub(line, "%c",', 'string.gsub(line, "$^",'),
+    ("raising write unmarked", "local function writeAndCheck(board, path)\n",
+     "local function writeAndCheck(board, path)\n    local function pcall(fn) return true, fn() end\n"),
+    ("written file not checked", "written, reason = checkWritten(board, path)", "written = true"),
+    ("absent written file not named", "if not fileExists(path) then\n        return nil,",
+     "if false then\n        return nil,"),
+    ("unreadable written file accepted", 'return nil, "the written file cannot be read: " .. tostring(reason)',
+     "return true"),
+    ("own bad file blocks the retry", "        state.wrote[path] = there\n", ""),
+    ("ownership taken without a file", "state.wrote[path] = there", "state.wrote[path] = true"),
+    ("earlier board not kept", "local kept, why, tried = keepPrevious(path, previous)",
+     "local kept, why, tried = true, nil, nil"),
+    ("failed second file ignored", "    if not kept then\n", "    if false then\n"),
+    ("second file not checked", "local kept, why = writeAndCheck(earlier, previous)",
+     "local kept, why = writeBoard(earlier, previous)"),
+    ("raising second file read stops the save", "local function olderBoard(previous)\n",
+     "local function olderBoard(previous)\n    local function pcall(fn) return true, fn() end\n"),
+    ("no put-back after a failed copy", "            putBack(tried, path, previous)\n", ""),
+    ("no put-back after an unchanged board file", "            recover(state, copied, path, previous)\n", ""),
+    ("put-back without the match check", "if not holds(copied.board, path) then", "if false then"),
+    ("mark not cleared after the put-back", "    state.marked[path] = nil\n", ""),
+    ("failed put-back unsaid",
+     '        log("FAE: the older board was not put back into " .. previous .. ": " .. tostring(why))\n', ""),
+    ("no second write after a failed put-back", "        writeAndCheck(copied.board, previous)\n", ""),
+    ("second write over a readable second file",
+     "if failed and not holds(copied.board, previous) and not holds(copied.older, previous) then",
+     "if failed then"),
+    ("written file not compared", "return BoardSave.matches(board, stored)", "return true"),
+    ("second file never loaded", "local board, why = readBoard(previous)", "local board, why = nil, nil"),
+    ("unreadable second file unsaid",
+     '            log("FAE: " .. previous .. " was not read: " .. tostring(why))\n', ""),
+    ("unreadable second file gives way to an empty board",
+     "            path, reason, found = previous, why, true\n", ""),
+    ("missing board file skips the second file", "if board == nil and not otherFormat",
+     "if found and board == nil and not otherFormat"),
+    ("other format gives way", "board == nil and not otherFormat", "board == nil"),
+    ("second file unsaid", "    Mod.state.notice = Mod.state.notice or FROM_PREVIOUS\n", ""),
+    ("second file hides save off", "Mod.state.notice or FROM_PREVIOUS", "FROM_PREVIOUS"),
+    ("save after a refused load unsaid", "        state.notice = NOT_LOADED\n        return\n",
+     "        return\n"),
+    ("any written file opens every path", "or state.wrote[path] then", "or next(state.wrote) then"),
+    ("hooks installed twice", "    if Mod.installed then\n        return\n    end\n", ""),
+    ("keys act on a closed board", 'if view == nil or (name ~= "FAE_BOARD_TOGGLE" and not view.open) then',
+     "if view == nil then"),
+    ("refusal not shown", "    BoardView.say(view, reason)\nend", "end"),
+    ("state kept after deleteMap", "function Mod.deleteMap()\n    Mod.state = nil\n",
+     "function Mod.deleteMap()\n"),
+    ("failed save ignored", "if not saveXMLFile(id) then", "saveXMLFile(id)\n        if false then"),
+    ("missing name printed each time", "        Mod.reported[name] = true\n", ""),
+    ("cancel ignored", "    if not clickOk then\n", "    if false then\n"),
+    ("closed board drawn", "    if not state.view.open then\n        return\n    end\n", ""),
+    ("draw errors reach the game", "    guarded(DRAWING, draw)\n", "    draw()\n"),
+    ("new savegame reported as missing name", "if info ~= nil and info.savegameDirectory == nil then",
+     "if false then"),
+    ("closed board hides the notice", "if state.notice ~= nil then",
+     "if state.notice ~= nil and state.view ~= nil and state.view.open then"),
+    ("notice over the title", "y = TEXT_Y + TEXT_STEP,", "y = TEXT_Y,"),
+    ("save without directory unsaid", '"saving the board")\n        state.notice = NOT_SAVED\n',
+     '"saving the board")\n'),
+    ("unread file unsaid", 'was not read")\n        state.notice = NOT_SAVED\n', 'was not read")\n'),
+    ("refused write unsaid", "tostring(reason))\n        state.notice = NOT_SAVED\n", "tostring(reason))\n"),
+    ("raising save unsaid", "        Mod.state.notice = NOT_SAVED\n", ""),
+    ("good save keeps the notice", "    state.notice = nil\nend", "end"),
+    ("toggle keeps the notice", "        Mod.state.notice = nil\n", ""),
+    ("toggle without a board keeps the notice", 'if name == "FAE_BOARD_TOGGLE" and Mod.state ~= nil then',
+     'if name == "FAE_BOARD_TOGGLE" and Mod.state ~= nil and Mod.state.view ~= nil then'),
+    ("unsavable session unsaid", "if not canSave or not Mod.saveHooked then", "if not Mod.saveHooked then"),
+    ("missing save hook unsaid", "if not canSave or not Mod.saveHooked then", "if not canSave then"),
+    ("unsavable save says not saved", "        state.notice = SAVE_OFF\n        return\n",
+     "        state.notice = NOT_SAVED\n        return\n"),
+    ("refused read unsaid", '        Mod.state.notice = NOT_LOADED\n        log(', "        log("),
+    ("raising load unsaid", "        Mod.state.notice = NOT_LOADED\n    end\n", "    end\n"),
+    ("raising draw keeps the style", "local drawn, problem = pcall(renderRows, rows)",
+     "local drawn, problem = true, renderRows(rows)"),
+    ("reset error hides the first", "    if not drawn then\n        error(problem, 0)\n    end\n    if not plain",
+     "    if not plain"),
+    ("missing savegame name unsaid", "            Mod.state.notice = NOT_LOADED\n        end\n", "        end\n"),
+    ("new savegame noticed as unread", "if nameMissing and Mod.state.notice == nil then",
+     "if Mod.state.notice == nil then"),
+    ("missing name hides save off", "if nameMissing and Mod.state.notice == nil then", "if nameMissing then"),
+)
+
+# The spec case each mutant must fail, by mutant name.
+MOD_CASES = {
+    "document not released": "a job added by hand survives save and load",
+    "refused load starts empty": "a refused load keeps the board closed and saving off",
+    "refused load gives no hint": "a refused load keeps the board closed and saving off",
+    "key flags changed": "every key triggers on key down only and starts active",
+    "refused key unreported": "a key the game refuses prints one line per action however often it registers",
+    "unknown result reported as refusal": "an unknown or successful registration result prints no key line",
+    "refused key reported every time": "a key the game refuses prints one line per action however often it registers",
+    "own context opened": "key events go into the context the game has open",
+    "registration context closed": "a caller with another open context and an argument gets the events there",
+    "events outlive the game's removal": "the game's removal takes the key events, so none doubles",
+    "absent input binding raises": "each missing name prints one line and never raises",
+    "absent registration call unguarded": "each missing name prints one line and never raises",
+    "unread board overwritten": "a savegame without a directory never overwrites an unread board",
+    "second file not guarded": "a savegame without a directory never overwrites an unread second file",
+    "mark ignored": "a retry after a bad board file leaves the second file untouched and then saves",
+    "mark never cleared": "a retry after a bad board file leaves the second file untouched and then saves",
+    "failed write unmarked": "a failed write that leaves a well formed wrong file never reaches the second file",
+    "raising write unmarked": "a raise after a wrong board file was written never lets it reach the second file",
+    "mark kept without a file": "a board file put back after a marked path lost its file is kept in the second file",
+    "raising probe stops the save":
+        "a probe that raises after a failed write keeps a wrong board file out of the second file",
+    "raising probe ends the mark":
+        "a probe that raises after a failed write keeps a wrong board file out of the second file",
+    "passed write marked until the probe answers":
+        "a probe that raises after a passed write ends the mark of the board file",
+    "control characters printed": "control characters of saved text never start a new log line",
+    "written file not checked":
+        "a file that does not read back as the board is not saved, and a later good save replaces it",
+    "absent written file not named":
+        "a file that does not read back as the board is not saved, and a later good save replaces it",
+    "unreadable written file accepted": "a written file that cannot be opened is not saved",
+    "own bad file blocks the retry":
+        "a file this session wrote badly is written again although the board counts as not read",
+    "any written file opens every path": "a bad write does not open another savegame's unread board to overwriting",
+    "ownership taken without a file": "a board file put back after a write that left none is not written over",
+    "earlier board not kept": "a later save keeps the board of the save before in the second file",
+    "failed second file ignored": "the board file is not touched when the earlier board cannot be kept",
+    "second file not checked": "the board file is not touched when the earlier board cannot be kept",
+    "raising second file read stops the save": "a second file whose read raises is written over and the save goes on",
+    "no put-back after a failed copy": "a failed copy puts the older board back into the second file",
+    "no put-back after an unchanged board file":
+        "a board write that leaves the board file alone puts the older board back",
+    "put-back without the match check":
+        "a board write that damages or replaces the board file keeps the copy in the second file",
+    "mark not cleared after the put-back": "a board write that leaves the board file alone puts the older board back",
+    "failed put-back unsaid": "a put-back that fails after a failed copy says so once and leaves the board file whole",
+    "no second write after a failed put-back":
+        "a put-back that fails after a failed board write writes the copy once more when nothing reads",
+    "second write over a readable second file":
+        "a put-back that fails after a failed board write writes the copy once more when nothing reads",
+    "written file not compared":
+        "a file that does not read back as the board is not saved, and a later good save replaces it",
+    "second file never loaded": "a missing board file loads the second file",
+    "unreadable second file unsaid": "a second file that does not read refuses the load as a board file would",
+    "unreadable second file gives way to an empty board":
+        "a second file that does not read refuses the load as a board file would",
+    "missing board file skips the second file": "a missing board file loads the second file",
+    "other format gives way": "a board file of another format never gives way to the second file",
+    "second file unsaid": "a missing board file loads the second file",
+    "second file hides save off": "a session that cannot save says that before the second file's notice",
+    "save after a refused load unsaid":
+        "a save after a refused or a raising load says again that the board was not read",
+    "hooks installed twice": "hooks are installed once when the file is loaded twice",
+    "keys act on a closed board": "the board is drawn only while open and other keys wait for it",
+    "refusal not shown": "a refusal shows on the board's message line until the next success",
+    "state kept after deleteMap": "deleteMap drops the state",
+    "failed save ignored": "a good save clears the notice and a later failed one sets it again",
+    "missing name printed each time": "each missing name prints one line and never raises",
+    "cancel ignored": "a refused quantity is asked again and a cancelled dialog ends the form",
+    "closed board drawn": "the board is drawn only while open and other keys wait for it",
+    "draw errors reach the game": "an error inside the game's calls never reaches the game",
+    "new savegame reported as missing name": "a new savegame without a folder starts empty and reports no missing name",
+    "closed board hides the notice": "a save that leaves the board out says so while the board is closed",
+    "notice over the title": "the notice is one line above the board",
+    "save without directory unsaid": "a save that leaves the board out says so while the board is closed",
+    "unread file unsaid": "a save that leaves the board out says so while the board is closed",
+    "refused write unsaid": "a save that leaves the board out says so while the board is closed",
+    "raising save unsaid": "a save that leaves the board out says so while the board is closed",
+    "good save keeps the notice": "a good save clears the notice and a later failed one sets it again",
+    "toggle keeps the notice": "the toggle hides a notice and still toggles the board",
+    "toggle without a board keeps the notice": "a refused read says so without a board until the toggle",
+    "unsavable session unsaid": "a session without the file calls says from load that it cannot save",
+    "missing save hook unsaid": "a session without the save hook says from load that it cannot save",
+    "unsavable save says not saved": "a session without the file calls says from load that it cannot save",
+    "refused read unsaid": "a refused read says so without a board until the toggle",
+    "raising load unsaid": "a load that raises says that the board was not read",
+    "raising draw keeps the style": "a draw that raises still resets bold and colour and prints its error",
+    "reset error hides the first": "a reset that raises does not hide the first error",
+    "missing savegame name unsaid": "an absent missionInfo is a missing name",
+    "new savegame noticed as unread": "a new savegame without a folder starts empty and reports no missing name",
+    "missing name hides save off": "a session that cannot save says that before a missing savegame name",
+}
+
+
+class FaeModSpecTest(lua_spec.LuaSpecCase):
+    """The shell spec passes on the module and fails on every planted defect."""
+
+    SPEC = lua_spec.ROOT / "tests" / "lua" / "fae_mod_spec.lua"
+    MODULES = (LIFECYCLE, BOARD, SAVE, VIEW, MOD)
+    MUTATED = MOD
+    MUTANTS = MOD_MUTANTS
+    MUTANT_CASES = MOD_CASES
+
+
+if __name__ == "__main__":
+    unittest.main()
