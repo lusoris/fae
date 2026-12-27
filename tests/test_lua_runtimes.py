@@ -171,6 +171,7 @@ LUA54_SPEC_CLASSES = (
     "UnitsSpecTest",
     "JobBoardSpecTest",
     "JobLifecycleSpecTest",
+    "AuthoritySpecTest",
 )
 LUA51_SPEC_CLASSES = (
     "FaeModSpecTest",
