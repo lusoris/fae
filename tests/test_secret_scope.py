@@ -69,9 +69,11 @@ import sys
 import tempfile
 import tomllib
 import unittest
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from unittest import mock
 
+from draft_stop_step import DRAFT_STOP_STEP_LINES
+from scope_helpers import ROOT_VALUE_RULE, SCAN_ROOT_ENV, scan_root
 from test_required_triggers import (
     EVENT_NAME_KEY,
     GROUP_KEYS,
@@ -86,33 +88,14 @@ from test_required_triggers import (
     with_lines,
     workflow_steps,
 )
-from test_workflow_pins import MAX_LINES, pin_faults
+from test_workflow_pins import MAX_LINES, inspect_workflow
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 GITLEAKS_NAME = ".gitleaks.toml"
 STANDARDS_NAME = ".standards.yaml"
 GITLEAKSIGNORE_NAME = ".gitleaksignore"
-SCAN_ROOT_ENV = "FAE_SECRET_SCAN_ROOT"
-SCAN_ROOT_FAULT = "FAE_SECRET_SCAN_ROOT must name an absolute directory that is not a symbolic link"
+SCAN_ROOT_FAULT = f"{SCAN_ROOT_ENV} {ROOT_VALUE_RULE}"
 MAX_SCAN_FILE_BYTES = 1_000_000
-
-
-def scan_root(environ: Mapping[str, str]) -> pathlib.Path:
-    """Return the directory that holds the files read as data: FAE_SECRET_SCAN_ROOT, else the repository root.
-
-    A set value must be a non-empty absolute path whose own entry is a directory and not a symbolic link (a trailing
-    slash is dropped first, so it cannot make a link look like a directory); anything else raises ValueError."""
-    value = environ.get(SCAN_ROOT_ENV)
-    if value is None:
-        return ROOT
-    path = pathlib.Path(value)
-    try:
-        mode = os.lstat(path).st_mode if value and path.is_absolute() else 0
-    except (OSError, ValueError) as error:
-        raise ValueError(SCAN_ROOT_FAULT) from error
-    if not stat.S_ISDIR(mode):
-        raise ValueError(SCAN_ROOT_FAULT)
-    return path
 
 
 def read_scan_file(path: pathlib.Path, limit: int) -> str:
@@ -198,7 +181,6 @@ ROOT_SCOPES = frozenset(
         "ROOT",
         "SECRETS_WORKFLOW_PATH",
         "TESTS_DIR",
-        "scan_root",
         "trusted_data_paths",
         "run_audit_child",
         "test_absent_value_gives_repository_root",
@@ -376,20 +358,6 @@ UNSAFE_CHECKOUT_FAULT = (
 CHECKOUT_USES = "uses: actions/checkout@"
 CANCEL_LINE = "  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}"
 CANCEL_FAULT = "secrets.yml: cancel-in-progress must name pull_request_target only"
-DRAFT_STOP_STEP_LINES = (
-    "      - name: Stop on a draft pull request",
-    "        if: github.event.pull_request.draft == true",
-    "        shell: bash",
-    "        env:",
-    "          TITLE: Gate not run on a draft",
-    "          MESSAGE: >-",
-    "            The gate did not run because the pull request is a draft.",
-    "            It runs when the pull request is marked ready for review.",
-    "        run: |",
-    "          echo \"::error title=$TITLE::$MESSAGE\"",
-    "          echo \"$MESSAGE\" >> \"$GITHUB_STEP_SUMMARY\"",
-    "          exit 1",
-)
 INSTALL_STEP_LINES = (
     "      - name: Install gitleaks v8.30.1",
     "        if: github.event.pull_request.draft != true",
@@ -580,6 +548,13 @@ DELETED_HISS12_ENTRY = (
     '    expires: "2027-03-30"\n'
     "    category: D\n"
 )
+# The pin reader composes secrets.yml itself, so a plant PyYAML cannot compose also gives its fault at the plant line.
+PIN_TAB_REASON = "YAML error: found character '\\t' that cannot start any token"
+
+
+def pin_yaml_fault(line: int, reason: str) -> str:
+    """Return the pin reader's fault for YAML it cannot compose at a one-based line of secrets.yml."""
+    return f".github/workflows/secrets.yml:{line}: {reason}"
 
 
 def is_rule_id(value: str) -> bool:
@@ -1423,9 +1398,10 @@ def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
         return [f"secrets.yml: {len(lines)} lines exceed bound of {MAX_LINES}"]
     # GROUP_KEYS already names the draft state (DRAFT_KEY); only the event name is extra here.
     faults = trigger_and_group_faults(text, branches, "secrets.yml", GROUP_KEYS + (EVENT_NAME_KEY,))
-    pins, pin_count = pin_faults(text, ".github/workflows/secrets.yml")
+    pins, pin_count, roots = inspect_workflow(text, ".github/workflows/secrets.yml")
     faults.extend(pins)
-    if pin_count < 1:
+    # The pin reader reports YAML it cannot compose; only a composed file is read for its uses: lines.
+    if roots is not None and pin_count < 1:
         faults.append("secrets.yml: holds no pinned uses: line")
     for required in ("permissions: {}", "    runs-on: ubuntu-26.04", "      contents: read"):
         if required not in lines:
@@ -2169,11 +2145,12 @@ class ScanInputSourceTests(unittest.TestCase):
         )
 
     def test_trusted_root_reads_allows_the_constants_and_the_allow_listed_scopes(self) -> None:
-        """The two name constants, the ROOT assignments and scan_root give no offence; a swapped constant does."""
+        """The two name constants, the ROOT assignments and an allow-listed function give no offence; a swapped
+        constant does."""
         allowed = (
             f'{"GITLEAKS_NAME"} = "{GITLEAKS_NAME}"\n{"STANDARDS_NAME"} = "{STANDARDS_NAME}"\n',
             "import pathlib\nROOT = pathlib.Path(__file__).resolve().parent.parent\n"
-            'SECRETS_WORKFLOW_PATH = ROOT / "a"\n\ndef scan_root():\n    return ROOT\n',
+            'SECRETS_WORKFLOW_PATH = ROOT / "a"\n\ndef trusted_data_paths():\n    return ROOT\n',
             "def other():\n    return 1\n",
         )
         for source in allowed:
@@ -2195,6 +2172,7 @@ class ScanInputSourceTests(unittest.TestCase):
             "copyfile": f"import shutil\nshutil.copyfile(ROOT / {gitleaks}, dst)\n",
             "literal_only": f"import shutil\nshutil.copyfile(other / {gitleaks}, dst)\n",
             "name_constant": "x = ROOT / GITLEAKS_NAME\n",
+            "unlisted_function": "def scan_root():\n    return ROOT\n",
             "parent_only": (
                 "import pathlib\nROOT = pathlib.Path(__file__).resolve()\n"
                 'SECRETS_WORKFLOW_PATH = ROOT / "a"\n\ndef f():\n    return SECRETS_WORKFLOW_PATH.parent.parent\n'
@@ -2481,7 +2459,7 @@ class SecretsWorkflowTests(unittest.TestCase):
 
         Comment lines before the group are optional (boundary: none passes), but a comment inside the folded value is
         part of the value and fails the block and the template; a tab-led line inside the 'on' block fails the block
-        and is invalid YAML."""
+        and is invalid YAML, which the pin reader reports at the tab's line too."""
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertEqual(secrets_workflow_faults(base, ["main", "lts-*"]), [])
         self.assertEqual(header_block_faults(base.splitlines()), [])
@@ -2505,7 +2483,8 @@ class SecretsWorkflowTests(unittest.TestCase):
             ("extra_event", base.replace("  merge_group:\n", "  merge_group:\n  workflow_dispatch:\n", 1),
              [ON_FAULT]),
             ("tab_in_on_block", base.replace("  push:\n", "\t\n  push:\n", 1),
-             [TAB_YAML_FAULT, *STEPS_UNREAD_FAULTS, TOP_LEVEL_FAULT, UNSAFE_CHECKOUT_FAULT, ON_FAULT]),
+             [TAB_YAML_FAULT, pin_yaml_fault(base.splitlines().index("  push:") + 1, PIN_TAB_REASON),
+              *STEPS_UNREAD_FAULTS, TOP_LEVEL_FAULT, UNSAFE_CHECKOUT_FAULT, ON_FAULT]),
             ("collapsed_event_value",
              base.replace("${{ github.event_name }}", "${{ github.event_name == 'push' }}", 1),
              [SECRETS_GROUP_FAULT, CONCURRENCY_FAULT]),
@@ -2550,6 +2529,8 @@ class SecretsWorkflowTests(unittest.TestCase):
              [step_block_fault(4), "secrets.yml: an expression reads secrets or the token"]),
             ("allow_unsafe_checkout", base.replace(data_tail, data_tail + "          allow-unsafe-pr-checkout: true\n"),
              [f"secrets.yml: {WORKFLOW_LAYOUT}: found duplicate key 'allow-unsafe-pr-checkout'",
+              pin_yaml_fault(base.splitlines().index("          allow-unsafe-pr-checkout: true") + 2,
+                             "YAML error: found duplicate key 'allow-unsafe-pr-checkout'"),
               step_block_fault(2), DATA_CHECKOUT_FAULT, UNSAFE_CHECKOUT_FAULT]),
             ("second_job_permission",
              base.replace("      contents: read\n", "      contents: read\n      pull-requests: write\n"),
@@ -2680,10 +2661,12 @@ class SecretsWorkflowTests(unittest.TestCase):
         self._assert_planted_faults(base, branches, cases)
 
     def test_secrets_workflow_refuses_inverted_or_bypassed_draft_conditions(self) -> None:
-        """An inverted `draft != true` stop condition, empty/excess steps or duplicate/commented tokens fail.
+        """Reject an inverted draft stop guard, duplicate `if:` keys, a commented exit and empty or excess steps.
 
-        A duplicate `if:` on the trusted scan step also differs from its exact block, so it gives a second fault; a
-        change to the draft stop also gives the step-block fault (step block exact)."""
+        The inverted guard and commented exit each give the exact draft stop block fault followed by its guard fault.
+        Each duplicate gives a layout fault and a pin fault on the repeated key's line. The stop step then gives
+        its block and guard faults, in that order. The trusted scan step then gives its guard and block faults,
+        in that order. Empty steps give only the missing stop step fault and excess steps raise ValueError."""
         branches = ["main", "lts-*"]
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         inverted = base.replace(
@@ -2692,11 +2675,15 @@ class SecretsWorkflowTests(unittest.TestCase):
             "        if: github.event.pull_request.draft != true\n",
             1,
         )
-        self.assertNotEqual(inverted, base)
-        inverted_faults = secrets_workflow_faults(inverted, branches)
-        self.assertEqual(len(inverted_faults), 2, inverted_faults)
-        self.assertEqual(inverted_faults[0], step_block_fault(0))
-        self.assertIn("steps[0]", inverted_faults[1])
+        commented_exit = base.replace("          exit 1\n", "          # exit 1\n", 1)
+        stop_guard_fault = (
+            "secrets.yml: steps[0] must be 'Stop on a draft pull request' with "
+            "`if: github.event.pull_request.draft == true` and `exit 1`"
+        )
+        for case, planted in (("inverted_guard", inverted), ("commented_exit", commented_exit)):
+            with self.subTest(case=case):
+                self.assertNotEqual(planted, base)
+                self.assertEqual(secrets_workflow_faults(planted, branches), [step_block_fault(0), stop_guard_fault])
 
         dup_stop_if = base.replace("        shell: bash\n", "        if: false\n        shell: bash\n", 1)
         dup_later_if = base.replace(
@@ -2707,16 +2694,21 @@ class SecretsWorkflowTests(unittest.TestCase):
             "        if: always()\n",
             1,
         )
-        commented_exit = base.replace("          exit 1\n", "          # exit 1\n", 1)
-        stop_token = "steps[0] must be 'Stop on a draft pull request'"
-        cases = (
-            # A repeated `if:` key is also a workflow layout fault: GitHub refuses a
-            # workflow that defines a key twice in one mapping.
-            ("dup_stop_if", dup_stop_if, (WORKFLOW_LAYOUT, stop_token, step_block_fault(0))),
-            ("dup_later_if", dup_later_if, (WORKFLOW_LAYOUT, "steps[5] must carry", "trusted scan step must hold only")),
-            ("commented_exit", commented_exit, (stop_token, step_block_fault(0))),
-        )
-        self._assert_planted_faults(base, branches, cases)
+        stop_line = dup_stop_if.splitlines().index("        if: false") + 1
+        later_line = dup_later_if.splitlines().index("        if: always()") + 1
+        duplicate = "found duplicate key 'if'"
+        layout_fault = f"secrets.yml: {WORKFLOW_LAYOUT}: {duplicate}"
+        pin_reason = f"YAML error: {duplicate}"
+        self._assert_exact_faults(base, [
+            ("dup_stop_if", dup_stop_if, [
+                layout_fault, pin_yaml_fault(stop_line, pin_reason), step_block_fault(0), stop_guard_fault,
+            ]),
+            ("dup_later_if", dup_later_if, [
+                layout_fault, pin_yaml_fault(later_line, pin_reason),
+                "secrets.yml: steps[5] must carry `if: github.event.pull_request.draft != true` after `- name:`",
+                TRUSTED_BLOCK_FAULT,
+            ]),
+        ])
         self.assertEqual(draft_step_faults([]), ["secrets.yml: missing draft pull request stop step at steps[0]"])
         with self.assertRaises(ValueError):
             draft_step_faults(["      - name: x"] * (MAX_KEYS + 1))
@@ -2797,7 +2789,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         A comment line before the key does not hide it. Each plant gives only the tail fault; a tab-led key also
         gives the top-level fault, since both checks count only spaces as indentation. A line holding only a tab, or
         a tab before a comment, fails both checks too although YAML reads it as blank (fails closed); a line of
-        spaces only is blank."""
+        spaces only is blank. The pin reader cannot compose a file with a tab-led line and reports it at that line."""
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         tails = {
             "if_key": "    if: false\n",
@@ -2808,7 +2800,9 @@ class SecretsWorkflowTests(unittest.TestCase):
         cases = [(label, base.rstrip("\n") + "\n" + tail, [JOB_TAIL_FAULT]) for label, tail in tails.items()]
         # The comment joins the final step block (workflow_steps), so that step's block differs as well.
         cases[-1] = ("comment_then_if", cases[-1][1], [step_block_fault(ERROR_CHECK_INDEX), JOB_TAIL_FAULT])
-        unread = [TAB_YAML_FAULT, *STEPS_UNREAD_FAULTS, TOP_LEVEL_FAULT, JOB_TAIL_FAULT, UNSAFE_CHECKOUT_FAULT]
+        tab_line = len(base.rstrip("\n").splitlines()) + 1
+        unread = [TAB_YAML_FAULT, pin_yaml_fault(tab_line, PIN_TAB_REASON),
+                  *STEPS_UNREAD_FAULTS, TOP_LEVEL_FAULT, JOB_TAIL_FAULT, UNSAFE_CHECKOUT_FAULT]
         cases.append(("tab_led_if", base.rstrip("\n") + "\n\tif: false\n", unread))
         cases.append(("tab_only_line", base.rstrip("\n") + "\n\t\n", unread))
         self._assert_exact_faults(base, cases)

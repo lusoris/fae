@@ -10,7 +10,26 @@
             "timeout": 15000
           }
         ]
+      },
+      {
+        "matcher": "^ask_user$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "praetorctl hook gemini pre-tool",
+            "timeout": 15000
+          }
+        ]
       }
     ]
+  },
+  "mcpServers": {
+    "asdecided": {
+      "args": [
+        "decisions",
+        "serve"
+      ],
+      "command": "praetorctl"
+    }
   }
 }

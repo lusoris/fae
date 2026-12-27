@@ -185,11 +185,22 @@ DIAGNOSTIC_VALUES = {
         "proton_path": ("PROTON_NOT_FOUND", "ignored"),
         "query_budget": ("preparation_wait",),
         "require_systemd": ("LAUNCHER", "rc", "MIN_SYSTEMD"),  # Fixed launcher name, exit status, minimum version.
+        "scene_folder": ("rel", "pinlib.error_kind(exc)"),  # A SCENE_DIR prefix and the checked OS failure.
+        "scene_stem": ("stem",),  # Matched SCENE_STEM: 1 to 64 ASCII letters, digits, _ and -.
         "stop_unit": ("rc", "UNIT"),
         "systemctl": ("fetch.command_label(argv)",),  # Fixed program/subcommand labels.
         "unit_argv": ("key",),  # Literal host-path field name.
         "unit_state": ("rc",),
         "wait_armed": ("ARMED", "wait_s", "UNIT", "LOG_NAME"),
+        # SCENE_STEM-checked name plus .i3d and the checked OS failure kind.
+        "_link_scene_output": ("name", "pinlib.error_kind(exc)"),
+        # Fixed folder-check texts (module constants, no input) and the checked OS failure kind.
+        "_check_scene_folder": (
+            "UNCHECKED_AFTER", "UNCHECKED_BEFORE", "pinlib.error_kind(exc)", "MOVED_AFTER_LINK", "MOVED_FOLDER",
+        ),
+        # SCENE_STEM-checked name plus .i3d, the checked OS failure kind, and fixed NO_TMPFILE and
+        # CLOSE_AFTER_LINK texts (module constants, no input).
+        "write_new": ("name", "pinlib.error_kind(exc)", "NO_TMPFILE", "CLOSE_AFTER_LINK"),
     },
     "launch.py": {
         "SnapshotFinder.__init__": ("rel",),  # Validated pin key.
@@ -264,7 +275,7 @@ DIAGNOSTIC_CLASSES = {
     "LaunchError", "LockBusy", "ProbeError", "ToolFailure",
 }
 DIAGNOSTIC_CONSTANTS = {
-    "editor.py": {"PROTON_NOT_FOUND"},
+    "editor.py": {"PROTON_NOT_FOUND", "MOVED_FOLDER", "MOVED_AFTER_LINK"},
     "launch.py": {"TOOL_BUSY", "VENV_REQUIRED"},
     "probe.py": {"NONFINITE_ERR"},
 }
@@ -2052,17 +2063,26 @@ class Negative(Fixture):
                         self.assertEqual(probe.main(["--call", "get_events", "--args", raw]), 2)
 
     def test_parse_call_refuses_deeply_nested_args(self) -> None:
-        """Deeply nested --args raises ProbeError and exits 2 without starting a client; 50 levels stay valid."""
-        deep = '{"a":' + "[" * 100_000 + "]" * 100_000 + "}"
-        with self.assertRaises(probe.ProbeError) as caught:
-            probe.parse_call("get_events", deep, probe.launch.ALLOW)
+        """A RecursionError from the JSON decoder raises ProbeError and exits 2 without starting a client.
+
+        The error is injected: the depth that triggers it depends on the stack limit of the host. The 50-level case
+        runs the real decoder and stays valid.
+        """
+        raw = '{"a": []}'
+        too_deep = RecursionError("injected")
+        with mock.patch.object(probe.json, "loads", side_effect=too_deep) as loads, \
+                self.assertRaises(probe.ProbeError) as caught:
+            probe.parse_call("get_events", raw, probe.launch.ALLOW)
+        loads.assert_called_once()
         self.assertEqual(str(caught.exception), "--args is nested too deeply")
-        self.assertIsInstance(caught.exception.__cause__, RecursionError)
+        self.assertIs(caught.exception.__cause__, too_deep)
         err = io.StringIO()
         with mock.patch.object(probe, "run_probe", side_effect=AssertionError("started")), \
                 mock.patch.object(probe, "_mcp_client", side_effect=AssertionError("client")), \
+                mock.patch.object(probe.json, "loads", side_effect=too_deep) as loads, \
                 contextlib.redirect_stderr(err):
-            rc = probe.main(["--call", "get_events", "--args", deep])
+            rc = probe.main(["--call", "get_events", "--args", raw])
+        loads.assert_called_once()
         self.assertEqual(rc, 2)
         self.assertEqual(err.getvalue(), "ge-mcp probe: --args is nested too deeply\n")
         shallow = '{"a":' + "[" * 50 + "]" * 50 + "}"
@@ -2140,10 +2160,12 @@ class Boundary(Fixture):
                 self.assertEqual(fetch.tree_state(self.checkout, run), (COMMIT, want))
 
     def test_mcp_json_shape(self) -> None:
-        """The committed .mcp.json registers only the launcher under -I with the two editor variables."""
+        """The committed .mcp.json registers the launcher under -I with the two editor variables and the decision server."""
         config = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
         self.assertEqual(list(config), ["mcpServers"])
-        self.assertEqual(list(config["mcpServers"]), ["ge-mcp"])
+        self.assertEqual(sorted(config["mcpServers"]), ["asdecided", "ge-mcp"])
+        self.assertEqual(config["mcpServers"]["asdecided"],
+                         {"type": "stdio", "command": "praetorctl", "args": ["decisions", "serve"]})
         server = config["mcpServers"]["ge-mcp"]
         self.assertEqual(server["type"], "stdio")
         self.assertEqual(server["command"], ".cache/ge-mcp/venv/bin/python")

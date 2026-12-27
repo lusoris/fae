@@ -27,6 +27,11 @@ DATA_WRITES = {
     ("editor.py", "_copy", "dst"): "Write the captured Lua bytes to a temporary regular file.",
     ("fetch.py", "_publish", "handle"): "Write bounded pin or receipt bytes before atomic replacement.",
 }
+# os.write is output unless its (file, enclosing function, first argument) is listed here.
+DATA_FD_WRITES = {
+    ("editor.py", "write_new", "fd"): "Write scene bytes to the unnamed O_TMPFILE descriptor before linking it; "
+    "an unbuffered write leaves no flush at close that could hide a write error.",
+}
 UPSTREAM_SITES = {
     ("server.py", "main"): ast.parse(
         '''print(f"[ge-mcp] {total} tools in {len(registered)} group(s): "
@@ -59,6 +64,9 @@ def call_sink(node: ast.Call, file: str, parents: dict) -> str | None:
         return None
     target = ast.unparse(fn.value)
     qualified = f"{target}.{fn.attr}"
+    if qualified == "os.write" and node.args:
+        if (file, owner(node, parents), ast.unparse(node.args[0])) in DATA_FD_WRITES:
+            return None
     if fn.attr in LOG_METHODS or qualified in {"os.write", "json.dump", "builtins.print"}:
         return qualified + "()"
     if target == "traceback" and fn.attr.startswith(("print_", "format_")):
@@ -129,7 +137,11 @@ class Census(unittest.TestCase):
     """Make new output sites and changes to the pinned contract explicit."""
 
     def test_only_emitter_writes_output(self) -> None:
-        """Check every Python source beside the emitter."""
+        """Check every Python source beside the emitter.
+
+        File-data writes pass only through DATA_WRITES and DATA_FD_WRITES; the one os.write exemption is
+        write_new writing scene bytes to its unnamed O_TMPFILE descriptor ``fd``.
+        """
         findings = []
         for path in sorted(TOOLS.glob("*.py")):
             if path.name != "emit.py":
@@ -153,6 +165,27 @@ class Census(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(sink_findings(source, "editor.py"),
                                  [f"editor.py:1: output outside emit.py: {item}" for item in expected])
+
+    def test_census_allows_only_the_recorded_descriptor_write(self) -> None:
+        """Allow positional os.write only on write_new's fd in editor.py; report non-positional or other writes."""
+        allowed = "def write_new(fd, data):\n    os.write(fd, data)\n"
+        self.assertEqual(sink_findings(allowed, "editor.py"), [])
+        cases = (
+            ("editor.py", "def write_new(fd, data):\n    os.write(2, data)\n", ("os.write()",)),
+            ("editor.py", "def write_new(fd, data):\n    os.write(1, data)\n", ("os.write()",)),
+            ("editor.py", "def write_new(fd, data):\n    os.write(sys.stdout.fileno(), data)\n",
+             ("os.write()", "sys.stdout")),
+            ("editor.py", "def write_new(fd, data):\n    os.write()\n", ("os.write()",)),
+            ("editor.py", "def write_new(fd, data):\n    os.write(fd=2, data=data)\n", ("os.write()",)),
+            ("editor.py", "def _copy(fd, data):\n    os.write(fd, data)\n", ("os.write()",)),
+            ("fetch.py", "def write_new(fd, data):\n    os.write(fd, data)\n", ("os.write()",)),
+            ("editor.py", "def write_new(handle, data):\n    handle.write(data)\n", ("handle.write()",)),
+        )
+        # bound: eight planted writes.
+        for file, source, expected in cases:
+            with self.subTest(file=file, source=source):
+                self.assertEqual(sink_findings(source, file),
+                                 [f"{file}:2: output outside emit.py: {item}" for item in expected])
 
     def test_lua_output_is_literal(self) -> None:
         """Refuse path interpolation in every editor-side Lua print."""
