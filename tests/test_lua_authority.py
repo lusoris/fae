@@ -225,6 +225,34 @@ AUTHORITY_MUTANTS = (
         '    return string.format("%.0f", value)\n',
         "    return tostring(value)\n",
     ),
+    (
+        "command epoch above the bound accepted",
+        "    if not isCount(command.epoch, Authority.MAX_EPOCH) then\n",
+        "    if not isCount(command.epoch, math.huge) then\n",
+    ),
+    (
+        "command sequence above the bound accepted",
+        "    if not isCount(command.sequence, Authority.MAX_SEQUENCE) then\n",
+        "    if not isCount(command.sequence, math.huge) then\n",
+    ),
+    (
+        "command epoch reason omits the upper bound",
+        '        return "command epoch must be a whole number from 1 to " .. wholeText(Authority.MAX_EPOCH)\n',
+        '        return "command epoch must be a whole number from 1"\n',
+    ),
+    (
+        "command sequence reason omits the upper bound",
+        '        return "command sequence must be a whole number from 1 to " .. wholeText(Authority.MAX_SEQUENCE)\n',
+        '        return "command sequence must be a whole number from 1"\n',
+    ),
+    (
+        "record epoch reason omits the upper bound",
+        (
+            '        return "record " .. index .. ": epoch must be a whole number from 1 to "'
+            " .. wholeText(Authority.MAX_EPOCH)\n"
+        ),
+        '        return "record " .. index .. ": epoch must be a whole number from 1"\n',
+    ),
 )
 
 # Defects only a runtime with an integer subtype shows, so only Lua 5.4 can fail on them.
@@ -306,6 +334,12 @@ AUTHORITY_CASES = {
         "a refused grant or accept changes nothing: the holder and its last command go on",
     "large epoch or sequence formatted in scientific notation":
         "refusal reasons print large epochs and sequences as whole numbers",
+    "command epoch above the bound accepted": "accept and actuate refuse a malformed command, now or registry",
+    "command sequence above the bound accepted": "accept and actuate refuse a malformed command, now or registry",
+    "command epoch reason omits the upper bound": "accept and actuate refuse a malformed command, now or registry",
+    "command sequence reason omits the upper bound": "accept and actuate refuse a malformed command, now or registry",
+    "record epoch reason omits the upper bound":
+        "fromRecords refuses malformed, duplicate and out-of-range records and keeps MAX_EPOCH stable",
     "accepted deadline kept as an integer": "actuate takes the accepted deadline as an integer or a float",
     "loaded epoch kept as a float": "a saved epoch given as a float is stored and printed as a whole number",
 }

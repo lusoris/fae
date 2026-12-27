@@ -186,21 +186,29 @@ end)
 case("accept and actuate refuse a malformed command, now or registry", function()
     local registry, token = held("fae")
     expectRefused("command must be a table", Authority.accept(registry, "drive", mono(1)))
+    local epochRange = "command epoch must be a whole number from 1 to 9007199254740991"
+    local sequenceRange = "command sequence must be a whole number from 1 to 9007199254740991"
     local malformed = {
         { "holder", "", "command holder must be a non-empty string" },
-        { "epoch", 0, "command epoch must be a whole number from 1" },
-        { "epoch", 1.5, "command epoch must be a whole number from 1" },
-        { "sequence", 0, "command sequence must be a whole number from 1" },
-        { "sequence", Authority.MAX_SEQUENCE + 2, "command sequence must be a whole number from 1" },
+        { "epoch", 0, epochRange },
+        { "epoch", 1.5, epochRange },
+        { "epoch", Authority.MAX_EPOCH + 1, epochRange },
+        { "sequence", 0, sequenceRange },
+        { "sequence", Authority.MAX_SEQUENCE + 1, sequenceRange },
         { "operation", "", "command operation must be a non-empty string" },
-        { "deadline", gameStamp(50), "command deadline must be a monotonic stamp" },
+        { "deadline", gameStamp(50),
+            "command deadline must be a monotonic stamp, so a game pause or time acceleration cannot move it" },
         { "chain", "", "chain must be a non-empty string" },
     }
-    for _, entry in ipairs(malformed) do -- bound: eight malformed fields
+    for _, entry in ipairs(malformed) do -- bound: nine malformed fields
         local bad = command(token, 1)
         bad[entry[1]] = entry[2]
-        expectRefused(entry[3], Authority.accept(registry, bad, mono(1)))
-        expectRefused(entry[3], Authority.actuate(registry, bad, mono(1)))
+        local ok, reason = Authority.accept(registry, bad, mono(1))
+        expectEqual(ok, nil, "accept " .. entry[1])
+        expectEqual(reason, entry[3], "accept " .. entry[1] .. " reason")
+        ok, reason = Authority.actuate(registry, bad, mono(1))
+        expectEqual(ok, nil, "actuate " .. entry[1])
+        expectEqual(reason, entry[3], "actuate " .. entry[1] .. " reason")
     end
     expectRefused("now must be a monotonic stamp", Authority.accept(registry, command(token, 1), gameStamp(1)))
     expectRefused("not an authority registry", Authority.accept({}, command(token, 1), mono(1)))
@@ -285,12 +293,13 @@ case("fromRecords restores no holder and raises each epoch, so a command from be
 end)
 
 case("loading an older saved list gives a later epoch out again until save-session checks land", function()
-    -- Today's known limit of epoch-only saves: the save-session check in issue 146 closes it across loads.
     local registry, beforeSave = held("fae")
     local olderSave = assert(Authority.toRecords(registry))
     expectEqual(Authority.revoke(registry, CHAIN), 2, "revoked after the save")
     local afterSave = assert(Authority.grant(registry, CHAIN, "fae", mono(100), mono(1)))
     expectEqual(afterSave.epoch, 3, "epoch 3 issued after the save")
+    expectEqual(assert(Authority.grant(registry, "tractor-8", "fae", mono(100), mono(1))).epoch, 1,
+        "tractor-8 granted after the save")
     local loaded = assert(Authority.fromRecords(olderSave))
     expectRefused("stale epoch 1: chain tractor-7 is at epoch 2", accept(loaded, beforeSave, 1, mono(2)))
     local reissued = assert(Authority.grant(loaded, CHAIN, "fae", mono(100), mono(2)))
@@ -298,7 +307,29 @@ case("loading an older saved list gives a later epoch out again until save-sessi
     expectEqual(accept(loaded, afterSave, 1, mono(2)), true, "post-save command passes without save-session check")
     local secondLoad = assert(Authority.fromRecords(olderSave))
     expectEqual(assert(Authority.grant(secondLoad, CHAIN, "fae", mono(100), mono(2))).epoch, 3, "second load matches")
-    expectEqual(assert(Authority.grant(loaded, "tractor-8", "fae", mono(100), mono(2))).epoch, 1, "missing chain")
+    expectEqual(assert(Authority.grant(loaded, "tractor-8", "fae", mono(100), mono(2))).epoch, 1,
+        "tractor-8 missing from older save repeats epoch 1")
+end)
+
+case("loading an older save reopens a chain that later reached MAX_EPOCH", function()
+    -- Loading an older save reissues epochs on a chain that had reached MAX_EPOCH until issue 146 lands.
+    local registry = assert(Authority.fromRecords({ { chain = CHAIN, epoch = Authority.MAX_EPOCH - 4 } }))
+    local olderSave = assert(Authority.toRecords(registry))
+    expectEqual(olderSave[1].epoch, Authority.MAX_EPOCH - 3, "saved at MAX_EPOCH - 3")
+    expectEqual(Authority.revoke(registry, CHAIN), Authority.MAX_EPOCH - 2, "raised to MAX_EPOCH - 2")
+    expectEqual(Authority.revoke(registry, CHAIN), Authority.MAX_EPOCH - 1, "raised to MAX_EPOCH - 1")
+    expectEqual(assert(Authority.grant(registry, CHAIN, "fae", mono(10), mono(0))).epoch, Authority.MAX_EPOCH,
+        "reached MAX_EPOCH")
+    expectRefused("epochs of chain tractor-7 are used up; a grant would reuse an old epoch",
+        Authority.grant(registry, CHAIN, "fae", mono(20), mono(10)))
+    local fromOlder = assert(Authority.fromRecords(olderSave))
+    expectEqual(assert(Authority.grant(fromOlder, CHAIN, "fae", mono(20), mono(10))).epoch, Authority.MAX_EPOCH - 1,
+        "older save grants again")
+    local latestSave = assert(Authority.toRecords(registry))
+    expectEqual(latestSave[1].epoch, Authority.MAX_EPOCH, "saved at MAX_EPOCH")
+    local fromLatest = assert(Authority.fromRecords(latestSave))
+    expectRefused("epochs of chain tractor-7 are used up; a grant would reuse an old epoch",
+        Authority.grant(fromLatest, CHAIN, "fae", mono(20), mono(10)))
 end)
 
 case("fromRecords refuses malformed, duplicate and out-of-range records and keeps MAX_EPOCH stable", function()
@@ -307,9 +338,11 @@ case("fromRecords refuses malformed, duplicate and out-of-range records and keep
     expectRefused("record 2: chain tractor-7 is saved twice",
         Authority.fromRecords({ { chain = CHAIN, epoch = 1 }, { chain = CHAIN, epoch = 3 } }))
     local badEpochs = { Authority.MAX_EPOCH + 1, 0, -1, 1.5, 0 / 0, math.huge, "2" }
+    local recordRange = "record 1: epoch must be a whole number from 1 to 9007199254740991"
     for index = 1, 7 do -- bound: seven invalid epochs
-        expectRefused("record 1: epoch must be a whole number from 1",
-            Authority.fromRecords({ { chain = CHAIN, epoch = badEpochs[index] } }))
+        local ok, reason = Authority.fromRecords({ { chain = CHAIN, epoch = badEpochs[index] } })
+        expectEqual(ok, nil, "bad epoch " .. index)
+        expectEqual(reason, recordRange, "bad epoch reason " .. index)
     end
     local used = assert(Authority.fromRecords({ { chain = CHAIN, epoch = Authority.MAX_EPOCH } }))
     expectEqual(Authority.holder(used, CHAIN, mono(1)), false, "used-up chain has no holder")

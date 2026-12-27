@@ -10,8 +10,7 @@
 --   grant     gives a free chain to one holder until a monotonic deadline and
 --             raises the chain's epoch; a chain whose lease still runs is
 --             refused, so no chain has two owners at once, and a chain at
---             MAX_EPOCH is refused by grant in this registry and every
---             registry loaded from its saves
+--             MAX_EPOCH is refused
 --   revoke    ends the holder's authority at once and raises the epoch (or
 --             keeps it at MAX_EPOCH once reached, clearing the holder there
 --             too), as a local override must before anyone else writes (VS06)
@@ -35,16 +34,15 @@
 -- actors, which the caller reconciles from observation.
 --
 -- Saving keeps each chain's epoch and nothing else. Loading restores no holder
--- ("On server restart, no lease is restored from save"). It raises each saved
--- epoch below MAX_EPOCH by one and keeps MAX_EPOCH without a holder, so every
--- list made by `toRecords` loads cleanly and every command from before that
--- save is refused after loading it. A chain at MAX_EPOCH stays refused by
--- `grant` in this registry and in every registry loaded from its saves. Epochs
--- never repeat along one registry and saves taken from its latest state.
--- Loading an older save can give a later epoch out again, two loads of one
--- save give the same epochs, and a chain absent from the loaded list starts at
--- epoch 1. Save-session checking in issue 146 closes that gap across loads. A
--- damaged saved list (a gap, a named key, an invalid or duplicate record) is
+-- ("On server restart, no lease is restored from save"), and every list made
+-- by `toRecords` loads cleanly. Loading gives each chain its saved epoch plus
+-- one, or MAX_EPOCH when that is reached, so every command from before that
+-- save is refused after loading it. Epochs do not repeat as long as each load
+-- uses the save of the latest state. Loading an older save, or the same save
+-- twice, can give an epoch out again, also on a chain that had reached
+-- MAX_EPOCH. A chain missing from the loaded list starts at epoch 1. The
+-- save-session check of issue 146 is to close this gap; it is not built yet.
+-- A damaged saved list (a gap, a named key, an invalid or duplicate record) is
 -- refused whole: a chain dropped in silence would start again at epoch 1 and
 -- let an old command match.
 --
@@ -133,8 +131,8 @@ local function monotonicProblem(stamp, what)
 end
 
 --- Return a copy of a validated monotonic stamp: a lease or accepted deadline must not follow later changes to the
--- caller's table. Its numbers are kept as floats: Lua 5.4 also has integers, and a large integer never equals the
--- float nearest to it.
+-- caller's table. Its numbers are kept as floats: Lua 5.4 also has integers, and an integer above 2^53 can differ from
+-- its nearest float.
 local function copyStamp(stamp)
     return { domain = stamp.domain, segment = stamp.segment + 0.0, seconds = stamp.seconds + 0.0 }
 end
@@ -189,14 +187,11 @@ end
 --- Give `chain` to `holder` until `deadline`, raise its epoch by 1 and clear any accepted command (sequence 0). Both
 -- `deadline` and `now` must be plain monotonic stamps of one segment with `deadline` after `now`, and the registry
 -- stores a float copy of `deadline`. An ended lease (at or past its deadline, or from another segment than `now`) is
--- replaced, so `now` must be the current stamp. A chain at MAX_EPOCH is refused here and in every registry loaded
--- from saves of this registry. Epochs do not repeat along one registry and saves of its latest state. Loading an
--- older save, loading one save twice, or omitting `chain` from a save (so it starts at epoch 1) can issue an epoch
--- again until save-session checks land (issue 146). Returns `{ chain = chain, holder = holder, epoch = epoch }`. On
--- refusal, leaves the registry unchanged and returns nil and the reason: `registry` not a plain table from `new` or
--- `fromRecords`, `chain` or `holder` not a non-empty string, `now` or `deadline` not a plain valid monotonic stamp,
--- stamps from two segments, `deadline` not after `now`, an active lease on `chain` (the same `holder` included;
--- revoke first), or `chain` at MAX_EPOCH.
+-- replaced, so `now` must be the current stamp. Epochs can repeat after loading an older save: see the module header.
+-- Returns `{ chain = chain, holder = holder, epoch = epoch }`. On refusal, leaves the registry unchanged and returns
+-- nil and the reason: `registry` not a plain table from `new` or `fromRecords`, `chain` or `holder` not a non-empty
+-- string, `now` or `deadline` not a plain valid monotonic stamp, stamps from two segments, `deadline` not after `now`,
+-- an active lease on `chain` (the same `holder` included; revoke first), or `chain` at MAX_EPOCH.
 function Authority.grant(registry, chain, holder, deadline, now)
     local state, problem = lookup(registry, chain)
     if state ~= nil and not isText(holder) then
@@ -265,10 +260,10 @@ local function commandProblem(command)
         return "command holder must be a non-empty string"
     end
     if not isCount(command.epoch, Authority.MAX_EPOCH) then
-        return "command epoch must be a whole number from 1"
+        return "command epoch must be a whole number from 1 to " .. wholeText(Authority.MAX_EPOCH)
     end
     if not isCount(command.sequence, Authority.MAX_SEQUENCE) then
-        return "command sequence must be a whole number from 1"
+        return "command sequence must be a whole number from 1 to " .. wholeText(Authority.MAX_SEQUENCE)
     end
     if not isText(command.operation) then
         return "command operation must be a non-empty string"
@@ -386,7 +381,7 @@ local function recordProblem(record, index, chains)
         return "record " .. index .. ": chain " .. record.chain .. " is saved twice"
     end
     if not isCount(record.epoch, Authority.MAX_EPOCH) then
-        return "record " .. index .. ": epoch must be a whole number from 1"
+        return "record " .. index .. ": epoch must be a whole number from 1 to " .. wholeText(Authority.MAX_EPOCH)
     end
     return nil
 end
@@ -394,14 +389,12 @@ end
 --- Make a registry from saved `{ chain, epoch }` records, accepting every list made by `toRecords` (`{}` included).
 -- Restores no holder or lease, stores whole-number float epochs as integers on Lua 5.4, raises each `epoch` below
 -- MAX_EPOCH by 1, and keeps MAX_EPOCH at MAX_EPOCH without a holder. Every command from before that save is refused
--- after loading it. On a used-up chain (at MAX_EPOCH after load, from MAX_EPOCH - 1 or MAX_EPOCH), `grant` refuses it
--- here and in every registry loaded from later saves, `accept` and `actuate` refuse commands below MAX_EPOCH as stale
--- and commands at MAX_EPOCH for lack of a holder, and later saves and loads keep MAX_EPOCH. Epochs do not repeat
--- along one registry and saves of its latest state. Loading an older save can give a later epoch out again, two loads
--- of one save give the same epochs, and a chain missing from `records` starts at epoch 1. Save-session checks (issue
--- 146) close this across loads. Returns the registry, or nil and the reason (refusing the whole list): `records` or a
--- record with a metatable, `records` not a plain list indexed 1 to n without gaps or extra keys, a record not a table
--- or with `chain` not a non-empty string, a `chain` saved twice, or `epoch` outside whole numbers 1 to MAX_EPOCH.
+-- after loading it. On a used-up chain (at MAX_EPOCH after load, from MAX_EPOCH - 1 or MAX_EPOCH), `grant` refuses it,
+-- and `accept` and `actuate` refuse commands below MAX_EPOCH as stale and commands at MAX_EPOCH for lack of a holder.
+-- Epochs can repeat after loading an older save: see the module header. Returns the registry, or nil and the reason
+-- (refusing the whole list): `records` or a record with a metatable, `records` not a plain list indexed 1 to n without
+-- gaps or extra keys, a record not a table or with `chain` not a non-empty string, a `chain` saved twice, or `epoch`
+-- outside whole numbers 1 to MAX_EPOCH.
 function Authority.fromRecords(records)
     local protected = metatableProblem(records, "records")
     if protected ~= nil then
