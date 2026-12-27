@@ -682,6 +682,7 @@ class TrivyScopeTests(unittest.TestCase):
                     self.assertNotIn("outside-cap", annotation)
 
     def test_secret_scans_include_svg_and_other_default_skips(self):
+        """Use identical path coverage for inventory and findings."""
         for coverage in (True, False):
             with self.subTest(coverage=coverage):
                 self.assertIn("skip-patterns: []", scan.secret_config(coverage=coverage).splitlines())
@@ -892,6 +893,7 @@ class TrivyLiveTests(unittest.TestCase):
         self.assertEqual(lines, ["Trivy scope: 4 tracked paths, 2 coverage targets, 2 exempt paths"])
 
     def test_default_skips_are_scanned_for_real_findings(self):
+        """Prove that Trivy reports planted secrets in normally skipped paths."""
         paths = ("node_modules/a.py", "sub/node_modules/a.py", "docs/diagram.svg")
         self.stage({path: planted_token() for path in paths})
         status, lines = self.module_run()
