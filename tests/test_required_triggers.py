@@ -85,9 +85,9 @@ allow string `build-mode`, `category`, `languages`, `path`, `ref` and
 `repository`, integer `fetch-depth` and boolean `allow-unsafe-pr-checkout`
 and `persist-credentials`. Step environment keys allow string
 `ARCHIVE_SHA256`, `FAE_LUA_REQUIRED`, `FAE_REQUIRE_GITLEAKS`,
-`FAE_REQUIRE_SEMGREP`, `FAE_REQUIRE_TRIVY`, `FAE_SECRET_SCAN_ROOT`,
-`FAE_TRIVY_CACHE`, `MESSAGE`, `RULES_COMMIT`, `RULES_SHA256`, `SCAN_REFS`
-and `TITLE`.
+`FAE_REQUIRE_SEMGREP`, `FAE_REQUIRE_TRIVY`, `FAE_SCOPE_BASE`,
+`FAE_SECRET_SCAN_ROOT`, `FAE_TRIVY_CACHE`, `MESSAGE`, `RULES_COMMIT`,
+`RULES_SHA256`, `SCAN_REFS` and `TITLE`.
 
 The schema compares decoded types exactly. Its diagnostics are
 `key is outside the required-workflow allow-list`,
@@ -901,9 +901,9 @@ REQUIRED_WORKFLOW_SCHEMA = _Schema((dict,), keys={
             "env": _Schema((dict,), keys={
                 "ARCHIVE_SHA256": _STRING, "FAE_LUA_REQUIRED": _STRING,
                 "FAE_REQUIRE_GITLEAKS": _STRING, "FAE_REQUIRE_SEMGREP": _STRING,
-                "FAE_REQUIRE_TRIVY": _STRING, "FAE_SECRET_SCAN_ROOT": _STRING, "FAE_TRIVY_CACHE": _STRING,
-                "MESSAGE": _STRING, "RULES_COMMIT": _STRING, "RULES_SHA256": _STRING, "SCAN_REFS": _STRING,
-                "TITLE": _STRING,
+                "FAE_REQUIRE_TRIVY": _STRING, "FAE_SCOPE_BASE": _STRING, "FAE_SECRET_SCAN_ROOT": _STRING,
+                "FAE_TRIVY_CACHE": _STRING, "MESSAGE": _STRING, "RULES_COMMIT": _STRING, "RULES_SHA256": _STRING,
+                "SCAN_REFS": _STRING, "TITLE": _STRING,
             }),
         })),
         "strategy": _Schema((dict,), keys={

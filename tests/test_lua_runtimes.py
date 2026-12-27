@@ -5,10 +5,12 @@
 LuaRuntimeTests check FAE_LUA_REQUIRED="1" against unset and seven non-"1" strings in Lua54SpecCase, plus
 isolated test_lua_units.py discovery with lua5.4 hidden from PATH.
 CiRuleTests check the main ruleset entry for the lua job, Make dry-run FAE_LUA_REQUIRED forwarding,
-active_pins extraction and fault checks on .github/workflows/lua.yml text, parsed
-.github/workflows/lua.yml against tests/fixtures/lua_workflow.json (including rotated 40-lowercase-hex
-checkout and LuaJIT commits, planted edits, type/key/NaN/bound checks, and duplicate JSON key refusal),
-independent LUA_SHA256 and ACTIONLINT_SHA256 step checks, and AST checks of spec classes in tests/test_lua_*.py.
+import-free active_pins extraction, parsed jobs.lua.steps verification and fault checks on
+.github/workflows/lua.yml (including child-process import with a bad workflow pin), parsed
+.github/workflows/lua.yml against tests/fixtures/lua_workflow.json (including FAE_SCOPE_BASE, rotated
+40-lowercase-hex checkout and LuaJIT commits, planted edits, type/key/NaN/bound checks, and duplicate JSON
+key refusal), independent LUA_SHA256 and ACTIONLINT_SHA256 step checks, and AST checks of spec classes in
+tests/test_lua_*.py.
 WrapperLuaRequiredTests check WrapperLua in tests/test_ge_mcp_editor.py for FAE_LUA_REQUIRED in ("1", None, "0").
 """
 
@@ -30,9 +32,9 @@ from unittest import mock
 import lua_spec
 
 try:
-    from unique_yaml import load_unique_yaml, render_decoded_key
+    from unique_yaml import YAMLError, load_unique_yaml, render_decoded_key
 except ModuleNotFoundError:  # pragma: no cover
-    from tests.unique_yaml import load_unique_yaml, render_decoded_key  # type: ignore[no-redef]
+    from tests.unique_yaml import YAMLError, load_unique_yaml, render_decoded_key  # type: ignore[no-redef]
 
 PRESENT = ("lua5.1", "luajit", "lua5.4")
 NO_LUA54 = "lua5.4 is not installed for integer-subtype checks"
@@ -73,16 +75,65 @@ _NORMALIZED_CHECKOUT = object()
 _NORMALIZED_LUAJIT_REF = object()
 
 
+def _check_parsed_pins(text: str, checkout_commit: str, luajit_commit: str) -> None:
+    """Verify parsed ``jobs.lua.steps`` checkout and LuaJIT pins against ``checkout_commit`` and ``luajit_commit``.
+
+    Returns ``None`` when ``load_unique_yaml(text)`` yields ``jobs.lua.steps`` with two
+    ``actions/checkout@`` steps both equal to ``actions/checkout@<checkout_commit>`` and one of
+    them setting ``with.repository == "LuaJIT/LuaJIT"`` and ``with.ref == luajit_commit``. Raises
+    ``ValueError`` when ``jobs.lua.steps`` exceeds ``MAX_DIFF_NODES`` entries, and
+    ``AssertionError`` naming the fault otherwise.
+    """
+    try:
+        loaded = load_unique_yaml(text)
+    except (YAMLError, ValueError) as error:
+        raise AssertionError(f"invalid workflow YAML: {error}") from error
+    jobs = loaded.get("jobs") if type(loaded) is dict else None
+    lua = jobs.get("lua") if type(jobs) is dict else None
+    steps = lua.get("steps") if type(lua) is dict else None
+    if type(steps) is not list:
+        raise AssertionError("jobs.lua.steps is missing or not a sequence")
+    if len(steps) > MAX_DIFF_NODES:
+        raise ValueError(f"jobs.lua.steps exceeds {MAX_DIFF_NODES} entries")
+    checkout_steps: list[dict[object, object]] = []
+    for step in steps:  # bound: MAX_DIFF_NODES steps
+        if type(step) is not dict:
+            raise AssertionError(f"jobs.lua.steps entry is not a mapping: {step!r}")
+        uses = step.get("uses")
+        if type(uses) is str and uses.startswith("actions/checkout@"):
+            checkout_steps.append(step)
+    if len(checkout_steps) != 2:
+        raise AssertionError(
+            f"expected 2 parsed actions/checkout@ steps in jobs.lua.steps, found {len(checkout_steps)}"
+        )
+    expected_uses = f"actions/checkout@{checkout_commit}"
+    for step in checkout_steps:  # bound: two parsed checkout steps
+        if step.get("uses") != expected_uses:
+            raise AssertionError(f"parsed checkout step uses {step.get('uses')!r}, expected {expected_uses!r}")
+    luajit_steps = [
+        step for step in checkout_steps  # bound: two parsed checkout steps
+        if type(step.get("with")) is dict and step["with"].get("repository") == "LuaJIT/LuaJIT"
+    ]
+    if len(luajit_steps) != 1:
+        raise AssertionError(f"expected 1 parsed LuaJIT/LuaJIT checkout step, found {len(luajit_steps)}")
+    luajit_inputs = luajit_steps[0]["with"]
+    assert type(luajit_inputs) is dict
+    actual_ref = luajit_inputs.get("ref")
+    if type(actual_ref) is not str or actual_ref != luajit_commit:
+        raise AssertionError(f"parsed LuaJIT/LuaJIT with.ref is {actual_ref!r}, expected {luajit_commit!r}")
+
+
 def active_pins(text: str) -> tuple[str, str, str]:
-    """Read ``(checkout_commit, checkout_version, luajit_commit)`` from workflow ``text``.
+    """Read ``(checkout_commit, checkout_version, luajit_commit)`` from workflow ``text`` and parsed steps.
 
     Returns the 40-lowercase-hex ``actions/checkout`` commit, its ``v<version>`` comment token
-    (``v`` plus an ASCII digit and ``[0-9A-Za-z._+-]*``), and the 40-lowercase-hex LuaJIT ``ref``
-    commit. Raises ``ValueError`` when ``text.splitlines()`` exceeds ``MAX_DIFF_NODES`` lines, and
-    ``AssertionError`` naming the fault unless ``text`` has two identical non-list
-    ``uses: actions/checkout@<40 lowercase hex>  # v<version>`` lines (among all
-    ``uses: actions/checkout@`` lines) and one ``ref: <40 lowercase hex>`` line among ``ref:`` lines
-    other than ``ref: ${{...}}``.
+    (``v`` plus an ASCII digit and ``[0-9A-Za-z._+-]*`` from the raw text lines), and the
+    40-lowercase-hex LuaJIT ``ref`` commit. Raises ``ValueError`` when ``text.splitlines()`` or
+    ``jobs.lua.steps`` exceeds ``MAX_DIFF_NODES``, and ``AssertionError`` naming the fault unless
+    ``text`` has two identical non-list ``uses: actions/checkout@<40 lowercase hex>  # v<version>``
+    lines (among all ``uses: actions/checkout@`` lines), one ``ref: <40 lowercase hex>`` line among
+    ``ref:`` lines other than ``ref: ${{...}}``, and matching parsed ``jobs.lua.steps`` entries via
+    ``_check_parsed_pins``.
     """
     lines = text.splitlines()
     if len(lines) > MAX_DIFF_NODES:
@@ -110,10 +161,10 @@ def active_pins(text: str) -> tuple[str, str, str]:
     if luajit_match is None:
         raise AssertionError(f"LuaJIT ref line is not ref: <40 lowercase hex>: {luajit_refs[0]!r}")
     checkout_commit, checkout_version = parsed_checkouts[0]
-    return checkout_commit, checkout_version, luajit_match.group(1)
+    luajit_commit = luajit_match.group(1)
+    _check_parsed_pins(text, checkout_commit, luajit_commit)
+    return checkout_commit, checkout_version, luajit_commit
 
-
-CHECKOUT_COMMIT, CHECKOUT_VERSION, LUAJIT_COMMIT = active_pins(WORKFLOW.read_text(encoding="utf-8"))
 
 LUA54_SPEC_CLASSES = (
     "ClocksSpecTest",
@@ -134,19 +185,8 @@ _UNPACK_LUA51 = "          tar -xzf lua-5.1.5.tar.gz\n"
 _ENTER_VENV = '          python3 -m venv "$RUNNER_TEMP/test"\n'
 _READY_LINE = f"        if: {ON_READY}\n"
 _DRAFT_SUMMARY = '          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"\n'
-_SOURCE_CHECKOUT = (
-    "      - name: Check out the source\n"
-    f"{_READY_LINE}"
-    "        # yamllint disable-line rule:line-length\n"
-    f"        uses: actions/checkout@{CHECKOUT_COMMIT}  # {CHECKOUT_VERSION}\n"
-)
-_LUAJIT_CHECKOUT = (
-    "      - name: Check out LuaJIT beside the source\n"
-    f"{_READY_LINE}"
-    "        # yamllint disable-line rule:line-length\n"
-    f"        uses: actions/checkout@{CHECKOUT_COMMIT}  # {CHECKOUT_VERSION}\n"
-)
-PLANTED_WORKFLOW_EDITS: tuple[tuple[str, str, list[str]], ...] = (
+_SCOPE_BASE_LINE = "          FAE_SCOPE_BASE: ${{ github.base_ref || github.event.merge_group.base_ref }}\n"
+STATIC_WORKFLOW_EDITS: tuple[tuple[str, str, list[str]], ...] = (
     (_STRICT_BUILD, _STRICT_BUILD.replace("bin=", "set +e\n          bin="), ["jobs.lua.steps[5].run"]),
     (_STRICT_BUILD, "          bin=", ["jobs.lua.steps[5].run"]),
     (
@@ -185,7 +225,6 @@ PLANTED_WORKFLOW_EDITS: tuple[tuple[str, str, list[str]], ...] = (
         "        run: make test\n      - name: Extra\n" + _READY_LINE + "        uses: example/setup@" + "a" * 40,
         ["jobs.lua.steps[8]"],
     ),
-    (f"          ref: {LUAJIT_COMMIT}\n", "          ref: v2.1\n", ["jobs.lua.steps[2].with.ref"]),
     ("    timeout-minutes: 10\n", "    timeout-minutes: 10\n    continue-on-error: true\n",
      ["jobs.lua.continue-on-error"]),
     ("permissions:\n", "env:\n  BASH_ENV: x\npermissions:\n", ["env"]),
@@ -219,40 +258,99 @@ PLANTED_WORKFLOW_EDITS: tuple[tuple[str, str, list[str]], ...] = (
         "    types: [opened, synchronize, reopened, ready_for_review]\n",
         ["on.pull_request.types[4]"],
     ),
-    (
-        _SOURCE_CHECKOUT,
-        _SOURCE_CHECKOUT.replace(f"@{CHECKOUT_COMMIT}", "@v7.0.1"),
-        ["jobs.lua.steps[1].uses"],
-    ),
-    (
-        _SOURCE_CHECKOUT,
-        _SOURCE_CHECKOUT.replace(f"@{CHECKOUT_COMMIT}", "@main"),
-        ["jobs.lua.steps[1].uses"],
-    ),
-    (
-        _LUAJIT_CHECKOUT,
-        _LUAJIT_CHECKOUT.replace(f"@{CHECKOUT_COMMIT}", "@v7.0.1"),
-        ["jobs.lua.steps[2].uses"],
-    ),
-    (
-        _SOURCE_CHECKOUT,
-        _SOURCE_CHECKOUT.replace("actions/checkout@", "other/checkout@"),
-        ["jobs.lua.steps[1].uses"],
-    ),
-    (
-        _SOURCE_CHECKOUT,
-        _SOURCE_CHECKOUT.replace("actions/checkout@", "actions/cache@"),
-        ["jobs.lua.steps[1].uses"],
-    ),
-    (
-        _LUAJIT_CHECKOUT,
-        _LUAJIT_CHECKOUT.replace("actions/checkout@", "other/checkout@"),
-        ["jobs.lua.steps[2].uses"],
-    ),
     ("          fetch-depth: 0\n", "          fetch-depth: false\n", ["jobs.lua.steps[1].with.fetch-depth"]),
     ("          FAE_LUA_REQUIRED: '1'\n", "          FAE_LUA_REQUIRED: 1\n",
      ["jobs.lua.steps[7].env.FAE_LUA_REQUIRED"]),
+    (_SCOPE_BASE_LINE, "          FAE_SCOPE_BASE: main\n", ["jobs.lua.steps[7].env.FAE_SCOPE_BASE"]),
 )
+
+
+def _checkout_step_header(step_name: str, checkout_commit: str, checkout_version: str) -> str:
+    """Return the checkout step header for ``checkout_commit`` and ``checkout_version``; raises nothing."""
+    return (
+        f"      - name: {step_name}\n"
+        f"{_READY_LINE}"
+        "        # yamllint disable-line rule:line-length\n"
+        f"        uses: actions/checkout@{checkout_commit}  # {checkout_version}\n"
+    )
+
+
+def pinned_workflow_edits(
+    checkout_commit: str, checkout_version: str, luajit_commit: str,
+) -> tuple[tuple[str, str, list[str]], ...]:
+    """Return planted ``(old, new, expected_paths)`` workflow edits for the three active pins; raises nothing."""
+    source_checkout = _checkout_step_header("Check out the source", checkout_commit, checkout_version)
+    luajit_checkout = _checkout_step_header(
+        "Check out LuaJIT beside the source", checkout_commit, checkout_version,
+    )
+    return (
+        (f"          ref: {luajit_commit}\n", "          ref: v2.1\n", ["jobs.lua.steps[2].with.ref"]),
+        (
+            source_checkout,
+            source_checkout.replace(f"@{checkout_commit}", "@v7.0.1"),
+            ["jobs.lua.steps[1].uses"],
+        ),
+        (
+            source_checkout,
+            source_checkout.replace(f"@{checkout_commit}", "@main"),
+            ["jobs.lua.steps[1].uses"],
+        ),
+        (
+            luajit_checkout,
+            luajit_checkout.replace(f"@{checkout_commit}", "@v7.0.1"),
+            ["jobs.lua.steps[2].uses"],
+        ),
+        (
+            source_checkout,
+            source_checkout.replace("actions/checkout@", "other/checkout@"),
+            ["jobs.lua.steps[1].uses"],
+        ),
+        (
+            source_checkout,
+            source_checkout.replace("actions/checkout@", "actions/cache@"),
+            ["jobs.lua.steps[1].uses"],
+        ),
+        (
+            luajit_checkout,
+            luajit_checkout.replace("actions/checkout@", "other/checkout@"),
+            ["jobs.lua.steps[2].uses"],
+        ),
+    )
+
+
+def _text_pin_faults(
+    text: str, checkout_commit: str, checkout_version: str, luajit_commit: str,
+) -> tuple[tuple[str, str, str], ...]:
+    """Return thirteen planted ``(label, workflow_text, error_pattern)`` text-pin fault cases; raises nothing."""
+    prefix = "actions/checkout@"
+    old_checkout = f"{prefix}{checkout_commit}  # {checkout_version}"
+    checkout_line = f"        uses: {old_checkout}\n"
+    old_luajit = f"          ref: {luajit_commit}\n"
+    moved_checkout = ("b" if checkout_commit == "a" * 40 else "a") * 40
+    luajit_checkout = _checkout_step_header(
+        "Check out LuaJIT beside the source", checkout_commit, checkout_version,
+    )
+    second_tag = luajit_checkout.replace(f"@{checkout_commit}", f"@{checkout_version}")
+    bad_checkout_re = r"actions/checkout@<40 lowercase hex>  # v<version>"
+    bad_luajit_re = r"LuaJIT ref line is not ref: <40 lowercase hex>"
+    return (
+        ("tag", text.replace(old_checkout, f"{prefix}{checkout_version}  # {checkout_version}", 1), bad_checkout_re),
+        ("39-hex", text.replace(old_checkout, f"{prefix}{checkout_commit[:39]}  # {checkout_version}", 1),
+         bad_checkout_re),
+        ("upper", text.replace(old_checkout, f"{prefix}A{checkout_commit[1:]}  # {checkout_version}", 1),
+         bad_checkout_re),
+        ("second-checkout-tag", text.replace(luajit_checkout, second_tag, 1), bad_checkout_re),
+        ("no-version", text.replace(old_checkout, f"{prefix}{checkout_commit}", 1), bad_checkout_re),
+        ("differ", text.replace(old_checkout, f"{prefix}{moved_checkout}  # {checkout_version}", 1),
+         r"checkout lines differ"),
+        ("one-checkout", text.replace(checkout_line, "", 1), r"expected 2 uses: actions/checkout@ lines, found 1"),
+        ("third-checkout", text + checkout_line, r"expected 2 uses: actions/checkout@ lines, found 3"),
+        ("missing-luajit-ref", text.replace(old_luajit, "", 1), r"expected 1 LuaJIT ref line, found 0"),
+        ("two-luajit-refs", text.replace(old_luajit, old_luajit * 2, 1), r"expected 1 LuaJIT ref line, found 2"),
+        ("luajit-tag-ref", text.replace(old_luajit, "          ref: v2.1\n", 1), bad_luajit_re),
+        ("luajit-39-hex", text.replace(old_luajit, f"          ref: {luajit_commit[:39]}\n", 1), bad_luajit_re),
+        ("luajit-upper", text.replace(old_luajit, f"          ref: A{luajit_commit[1:]}\n", 1), bad_luajit_re),
+    )
 
 
 def run_checks(present: tuple[str, ...], value: str | None) -> tuple[unittest.TestResult, list[str], list[str]]:
@@ -654,43 +752,25 @@ class CiRuleTests(unittest.TestCase):
     def test_active_pins_reads_moved_pins_and_refuses_faults(self) -> None:
         """active_pins reads live and moved workflow pins, refuses each planted pin fault, and bounds line count."""
         text = WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(active_pins(text), (CHECKOUT_COMMIT, CHECKOUT_VERSION, LUAJIT_COMMIT))
+        checkout_commit, checkout_version, luajit_commit = active_pins(text)
+        self.assertRegex(checkout_commit, r"\A[0-9a-f]{40}\Z")
+        self.assertRegex(checkout_version, r"\Av[0-9][0-9A-Za-z._+-]*\Z")
+        self.assertRegex(luajit_commit, r"\A[0-9a-f]{40}\Z")
         prefix = "actions/checkout@"
-        old_checkout = f"{prefix}{CHECKOUT_COMMIT}  # {CHECKOUT_VERSION}"
+        old_checkout = f"{prefix}{checkout_commit}  # {checkout_version}"
         checkout_line = f"        uses: {old_checkout}\n"
-        old_luajit = f"          ref: {LUAJIT_COMMIT}\n"
+        old_luajit = f"          ref: {luajit_commit}\n"
         self.assertEqual(text.count(checkout_line), 2)
         self.assertEqual(text.count(old_luajit), 1)
-        moved_checkout = ("b" if CHECKOUT_COMMIT == "a" * 40 else "a") * 40
-        moved_version = "v9.9.9" if CHECKOUT_VERSION != "v9.9.9" else "v9.9.8"
-        moved_luajit = ("e" if LUAJIT_COMMIT == "f" * 40 else "f") * 40
+        moved_checkout = ("b" if checkout_commit == "a" * 40 else "a") * 40
+        moved_version = "v9.9.9" if checkout_version != "v9.9.9" else "v9.9.8"
+        moved_luajit = ("e" if luajit_commit == "f" * 40 else "f") * 40
         moved_text = text.replace(
             old_checkout, f"{prefix}{moved_checkout}  # {moved_version}",
         ).replace(old_luajit, f"          ref: {moved_luajit}\n", 1)
         self.assertNotEqual(moved_text, text)
         self.assertEqual(active_pins(moved_text), (moved_checkout, moved_version, moved_luajit))
-        bad_checkout_re = r"actions/checkout@<40 lowercase hex>  # v<version>"
-        bad_luajit_re = r"LuaJIT ref line is not ref: <40 lowercase hex>"
-        second_tag = _LUAJIT_CHECKOUT.replace(f"@{CHECKOUT_COMMIT}", f"@{CHECKOUT_VERSION}")
-        faults = (
-            ("tag", text.replace(old_checkout, f"{prefix}{CHECKOUT_VERSION}  # {CHECKOUT_VERSION}", 1),
-             bad_checkout_re),
-            ("39-hex", text.replace(old_checkout, f"{prefix}{CHECKOUT_COMMIT[:39]}  # {CHECKOUT_VERSION}", 1),
-             bad_checkout_re),
-            ("upper", text.replace(old_checkout, f"{prefix}A{CHECKOUT_COMMIT[1:]}  # {CHECKOUT_VERSION}", 1),
-             bad_checkout_re),
-            ("second-checkout-tag", text.replace(_LUAJIT_CHECKOUT, second_tag, 1), bad_checkout_re),
-            ("no-version", text.replace(old_checkout, f"{prefix}{CHECKOUT_COMMIT}", 1), bad_checkout_re),
-            ("differ", text.replace(old_checkout, f"{prefix}{moved_checkout}  # {CHECKOUT_VERSION}", 1),
-             r"checkout lines differ"),
-            ("one-checkout", text.replace(checkout_line, "", 1), r"expected 2 uses: actions/checkout@ lines, found 1"),
-            ("third-checkout", text + checkout_line, r"expected 2 uses: actions/checkout@ lines, found 3"),
-            ("missing-luajit-ref", text.replace(old_luajit, "", 1), r"expected 1 LuaJIT ref line, found 0"),
-            ("two-luajit-refs", text.replace(old_luajit, old_luajit * 2, 1), r"expected 1 LuaJIT ref line, found 2"),
-            ("luajit-tag-ref", text.replace(old_luajit, "          ref: v2.1\n", 1), bad_luajit_re),
-            ("luajit-39-hex", text.replace(old_luajit, f"          ref: {LUAJIT_COMMIT[:39]}\n", 1), bad_luajit_re),
-            ("luajit-upper", text.replace(old_luajit, f"          ref: A{LUAJIT_COMMIT[1:]}\n", 1), bad_luajit_re),
-        )
+        faults = _text_pin_faults(text, checkout_commit, checkout_version, luajit_commit)
         for label, planted, pattern in faults:  # bound: thirteen planted pin faults
             with self.subTest(fault=label):
                 self.assertNotEqual(planted, text)
@@ -699,22 +779,104 @@ class CiRuleTests(unittest.TestCase):
         with mock.patch(f"{__name__}.MAX_DIFF_NODES", 2), self.assertRaisesRegex(ValueError, "exceeds 2"):
             active_pins("a\nb\nc\n")
 
+    def test_active_pins_verifies_parsed_steps_and_rejects_run_block_decoys(self) -> None:
+        """Return None after checking parsed jobs.lua.steps and run-block decoys; raises AssertionError on mismatch."""
+        text = WORKFLOW.read_text(encoding="utf-8")
+        checkout_commit, checkout_version, luajit_commit = active_pins(text)
+        old_checkout = f"actions/checkout@{checkout_commit}  # {checkout_version}"
+        checkout_line = f"        uses: {old_checkout}\n"
+        run_checkout = f"          uses: {old_checkout}\n"
+        quoted_bad = f"        uses: 'actions/checkout@{'0' * 40}'\n"
+        old_luajit = f"          ref: {luajit_commit}\n"
+        anchor = "          lua5.1 -v\n"
+        decoy_job = "\n  decoy:\n    steps:\n      - name: Decoy\n" + checkout_line
+        faults = (
+            ("third-checkout-in-run", text.replace(anchor, anchor + run_checkout, 1),
+             r"expected 2 uses: actions/checkout@ lines, found 3"),
+            ("checkouts-in-run-not-steps",
+             text.replace(checkout_line, "        run: 'true'\n").replace(anchor, anchor + run_checkout * 2, 1),
+             r"expected 2 parsed actions/checkout@ steps in jobs\.lua\.steps, found 0"),
+            ("second-checkout-in-other-job", text.replace(checkout_line, "        run: 'true'\n", 1) + decoy_job,
+             r"expected 2 parsed actions/checkout@ steps in jobs\.lua\.steps, found 1"),
+            ("quoted-mismatched-checkout", text.replace(checkout_line, quoted_bad, 1) + decoy_job,
+             r"parsed checkout step uses"),
+            ("luajit-ref-in-run-not-with", text.replace(old_luajit, "", 1).replace(anchor, anchor + old_luajit, 1),
+             r"parsed LuaJIT/LuaJIT with\.ref"),
+            ("wrong-luajit-repository",
+             text.replace("          repository: LuaJIT/LuaJIT\n", "          repository: other/LuaJIT\n", 1),
+             r"expected 1 parsed LuaJIT/LuaJIT checkout step, found 0"),
+            ("two-luajit-repositories",
+             text.replace("          path: fae\n", "          path: fae\n          repository: LuaJIT/LuaJIT\n", 1),
+             r"expected 1 parsed LuaJIT/LuaJIT checkout step, found 2"),
+            ("missing-lua-job-steps", text.replace("  lua:\n", "  other:\n", 1),
+             r"jobs\.lua\.steps is missing or not a sequence"),
+        )
+        for label, planted, pattern in faults:  # bound: eight planted parsed-step pin faults
+            with self.subTest(fault=label):
+                self.assertNotEqual(planted, text)
+                with self.assertRaisesRegex(AssertionError, pattern):
+                    active_pins(planted)
+
+    def test_import_succeeds_when_workflow_has_bad_pin(self) -> None:
+        """Return None after child-process import exit 0 on a tag-pinned copy; raises AssertionError on fail."""
+        with tempfile.TemporaryDirectory() as folder:
+            temp_root = Path(folder)
+            shutil.copytree(
+                TESTS, temp_root / "tests", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
+            shutil.copytree(ROOT / ".github", temp_root / ".github")
+            copied_workflow = temp_root / ".github" / "workflows" / "lua.yml"
+            text = copied_workflow.read_text(encoding="utf-8")
+            checkout_commit, checkout_version, _ = active_pins(text)
+            bad_text = text.replace(
+                f"actions/checkout@{checkout_commit}", f"actions/checkout@{checkout_version}", 1,
+            )
+            self.assertNotEqual(bad_text, text)
+            copied_workflow.write_text(bad_text, encoding="utf-8")
+            with self.assertRaises(AssertionError):
+                active_pins(bad_text)
+            script = (
+                "import pathlib, sys\n"
+                "sys.path.insert(0, str(pathlib.Path.cwd() / 'tests'))\n"
+                "import test_lua_runtimes\n"
+                "expected = (pathlib.Path.cwd() / '.github' / 'workflows' / 'lua.yml').resolve()\n"
+                "assert test_lua_runtimes.WORKFLOW.resolve() == expected\n"
+                "try:\n"
+                "    test_lua_runtimes.active_pins(test_lua_runtimes.WORKFLOW.read_text(encoding='utf-8'))\n"
+                "except AssertionError:\n"
+                "    pass\n"
+                "else:\n"
+                "    raise SystemExit('expected AssertionError from active_pins')\n"
+            )
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-c", script],
+                cwd=temp_root,
+                capture_output=True,
+                text=True,
+                timeout=lua_spec.RUN_SECONDS,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_moved_40_hex_commits_match_reviewed_copy(self) -> None:
         """Replacing the checkout and LuaJIT pins with other 40-lowercase-hex commits produces no difference."""
         text = WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(text.count(CHECKOUT_COMMIT), 2)
-        self.assertEqual(text.count(LUAJIT_COMMIT), 1)
-        moved_checkout = ("b" if CHECKOUT_COMMIT == "a" * 40 else "a") * 40
-        moved_luajit = ("e" if LUAJIT_COMMIT == "f" * 40 else "f") * 40
-        moved = text.replace(CHECKOUT_COMMIT, moved_checkout).replace(LUAJIT_COMMIT, moved_luajit)
+        checkout_commit, _, luajit_commit = active_pins(text)
+        self.assertEqual(text.count(checkout_commit), 2)
+        self.assertEqual(text.count(luajit_commit), 1)
+        moved_checkout = ("b" if checkout_commit == "a" * 40 else "a") * 40
+        moved_luajit = ("e" if luajit_commit == "f" * 40 else "f") * 40
+        moved = text.replace(checkout_commit, moved_checkout).replace(luajit_commit, moved_luajit)
         self.assertNotEqual(moved, text)
         self.assertEqual(workflow_differences(load_unique_yaml(moved), reviewed_workflow()), [])
 
     def test_planted_workflow_edits_are_found(self) -> None:
         """Each planted edit, missing step and swapped step pair in lua.yml reports its exact differing paths."""
         text = WORKFLOW.read_text(encoding="utf-8")
+        pins = active_pins(text)
         reviewed = reviewed_workflow()
-        for old, new, expected in PLANTED_WORKFLOW_EDITS:  # bound: cases in PLANTED_WORKFLOW_EDITS
+        planted_edits = (*STATIC_WORKFLOW_EDITS, *pinned_workflow_edits(*pins))
+        for old, new, expected in planted_edits:  # bound: cases in STATIC_WORKFLOW_EDITS + pinned_workflow_edits
             with self.subTest(expected=expected, new=new):
                 self.assertEqual(text.count(old), 1, old)
                 parsed = load_unique_yaml(text.replace(old, new, 1))

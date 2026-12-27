@@ -96,7 +96,8 @@
           "if": "github.event.pull_request.draft != true",
           "working-directory": "fae",
           "env": {
-            "FAE_LUA_REQUIRED": "1"
+            "FAE_LUA_REQUIRED": "1",
+            "FAE_SCOPE_BASE": "${{ github.base_ref || github.event.merge_group.base_ref }}"
           },
           "run": "make test"
         }
