@@ -19,7 +19,7 @@ JOURNAL_MUTANTS = (
     ),
     (
         "conflict accepted",
-        "        if not samePayload(earlier, stored) then\n",
+        "        if not samePayload(earlier, stored) or earlier.repeats ~= stored.repeats then\n",
         "        if false then\n",
     ),
     (
@@ -171,6 +171,81 @@ JOURNAL_MUTANTS = (
         '        if type(flag) ~= "boolean" then\n',
         "        if false then\n",
     ),
+    (
+        "repeat of an entry that is not rejected accepted",
+        '    if requireRejected and prior.state ~= "rejected" then\n',
+        "    if false then\n",
+    ),
+    (
+        "second retry of one entry accepted",
+        "    if prior.repeatedBy ~= nil then\n",
+        "    if false then\n",
+    ),
+    (
+        "retry with another request accepted",
+        "    if not samePayload(prior, entry) then\n",
+        "    if false then\n",
+    ),
+    (
+        "retry of the own id accepted",
+        "    if repeats == id then\n",
+        "    if false then\n",
+    ),
+    (
+        "malformed repeats accepted",
+        "    if not isText(repeats) then\n",
+        "    if false then\n",
+    ),
+    (
+        "repeats read by tostring",
+        "shown(repeats)",
+        "tostring(repeats)",
+    ),
+    (
+        "unknown link accepted",
+        '    if prior == nil then\n        return "no entry " .. entry.repeats .. " to repeat"\n    end',
+        "    if prior == nil then\n        return nil\n    end",
+    ),
+    (
+        "mayRepeat ignores a recorded retry",
+        "    if entry.repeatedBy ~= nil then\n",
+        "    if false then\n",
+    ),
+    (
+        "changed repeats unnoticed",
+        " or earlier.repeats ~= stored.repeats",
+        "",
+    ),
+    (
+        "link not saved",
+        "repeats = entry.repeats, state = entry.state",
+        "state = entry.state",
+    ),
+    (
+        "link not restored",
+        "    problem = loadLinks(journal, loaded, count)\n",
+        "    problem = nil\n",
+    ),
+    (
+        "loop of links accepted",
+        "        if hasRepeatLoop(journal.entries, entry, count) then\n",
+        "        if false then\n",
+    ),
+    (
+        "twice-saved entry accepted",
+        "    if journal.entries[stored.id] ~= nil then\n",
+        "    if false then\n",
+    ),
+    (
+        "empty payload key accepted",
+        "        if not isText(key) or (",
+        '        if type(key) ~= "string" or (',
+    ),
+    (
+        "negative infinity accepted",
+        " and value ~= -math.huge",
+        "",
+    ),
 )
 
 # Defects only a runtime with an integer subtype shows.
@@ -280,6 +355,36 @@ JOURNAL_CASES = {
         "toRecords saves every entry sorted by id with its request and state",
     "flag of another type accepted":
         "observe refuses a coherent or concurrent flag that is not a boolean",
+    "repeat of an entry that is not rejected accepted":
+        "request refuses repeats when the target is not rejected or carries another request",
+    "second retry of one entry accepted":
+        "a chain of retries must name the latest rejected attempt",
+    "retry with another request accepted":
+        "request refuses repeats when the target is not rejected or carries another request",
+    "retry of the own id accepted":
+        "request refuses repeats with a bad type, a metatable, its own id or an unknown id",
+    "malformed repeats accepted":
+        "request refuses repeats with a bad type, a metatable, its own id or an unknown id",
+    "repeats read by tostring":
+        "request refuses repeats with a bad type, a metatable, its own id or an unknown id",
+    "unknown link accepted":
+        "request refuses repeats with a bad type, a metatable, its own id or an unknown id",
+    "mayRepeat ignores a recorded retry":
+        "a retry with repeats closes mayRepeat on the rejected entry even while the retry is uncertain (VS07)",
+    "changed repeats unnoticed":
+        "a retry duplicate stays idempotent while a changed or missing repeats is a conflict",
+    "link not saved":
+        "toRecords saves repeats and fromRecords restores the link even when the retry sorts first",
+    "link not restored":
+        "toRecords saves repeats and fromRecords restores the link even when the retry sorts first",
+    "loop of links accepted":
+        "fromRecords refuses an invalid, duplicate, mismatched or looping saved repeats link",
+    "twice-saved entry accepted":
+        "fromRecords refuses another scope, a bad state, a malformed or twice-saved entry",
+    "empty payload key accepted":
+        "missing fields, negative infinity, empty journals and non-table records are handled cleanly",
+    "negative infinity accepted":
+        "missing fields, negative infinity, empty journals and non-table records are handled cleanly",
     "integer quantity":
         "quantity, tolerance and change at the integer limits do not wrap",
     "integer tolerance":

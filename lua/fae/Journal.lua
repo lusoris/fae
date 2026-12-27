@@ -16,34 +16,62 @@
 --                    before-and-after capture
 --   verified         the expected effect was seen in a coherent capture
 --   partial          less than the expected effect was seen
---   ambiguous        the effect cannot be attributed: other actors changed the
---                    same quantity, it moved the wrong way or by more than
---                    expected, or the entry was in flight at a save
+--   ambiguous        the effect cannot be attributed: other actors or another
+--                    operation of this journal changed the same quantity, it
+--                    moved the wrong way or by more than expected, or the
+--                    entry was in flight at a save
 --
--- VS07 follows: a request repeated with the same id and payload is the same
--- entry (an idempotent duplicate); the same id with another payload is a
--- conflict. A lost acknowledgement is not proof of failure, so an observation
--- with no effect leaves the entry as it was, unless other actors changed the
--- same quantity meanwhile: then nothing can be told and the entry is ambiguous.
+-- VS07 follows: a request repeated with the same id, request and `repeats` link
+-- is the same entry (an idempotent duplicate, even after the repeated entry was
+-- linked or changed state); the same id with another request or `repeats` link
+-- is a conflict. A lost acknowledgement is not proof of failure, so an
+-- observation with no effect leaves the entry as it was, unless other actors or
+-- another operation of this same journal could have changed the same quantity
+-- meanwhile (`concurrent = true`): then nothing can be told and the entry is
+-- ambiguous. One observed change passed to two open entries without
+-- `concurrent = true` verifies both, as the journal tracks each entry on its
+-- own and cannot tell they share a quantity.
+--
 -- Repeating an effect under a new id is right only after the game rejected the
--- first request: an uncertain commit is reconciled from observation, never
--- blindly repeated. `mayRepeat` answers that question; `request` cannot tell
--- that a new id means the same effect, so the caller must ask first. The
--- journal never corrects stock and never invents an event.
+-- previous attempt, and at most once per rejected entry: an uncertain commit is
+-- reconciled from observation, never blindly repeated. `request` takes
+-- `repeats = <rejected id>` to record that a new id retries an earlier rejected
+-- entry of this journal with the same operation, payload and expected effect;
+-- once recorded, `mayRepeat` on the earlier id returns false (naming the retry
+-- id, whatever the retry's state) and `mayRepeat` on the retry id follows the
+-- retry's own state, so a chain of retries must name the latest rejected
+-- attempt. Without `repeats`, `request` still cannot tell that a new id means
+-- the same effect, so the caller must pass `repeats` (or check `mayRepeat`)
+-- instead of sending an unlinked request. An observation on a repeated entry
+-- stays allowed. The journal never corrects stock and never invents an event.
 --
--- An expected effect is a quantity in one unit with a tolerance. An observed
--- change in another unit is refused: litres of different materials, volume and
--- mass are not equated. Not known until a P01 game probe: the units the game
--- reports for each quantity, their quantisation and so the tolerance to use,
--- and the save generation the scope should name.
+-- An expected effect is a positive finite quantity in one unit with a finite
+-- tolerance from zero to below the quantity. Without `concurrent = true`, an
+-- observed change with `|change| <= tolerance` counts as no effect; above
+-- `tolerance`, a change from `quantity - tolerance` to `quantity + tolerance`
+-- is the full effect (`verified` when `coherent`, else `effect_observed`), a
+-- positive change below `quantity - tolerance` is `partial`, and a negative
+-- change below `-tolerance` or a change above `quantity + tolerance` is
+-- `ambiguous`. Because `|change| <= tolerance` is checked first, with a
+-- tolerance of at least half the quantity (`tolerance >= quantity / 2`) a
+-- change of `quantity - tolerance` (and up to `tolerance`) is no effect and no
+-- `partial` band remains. An observed change in another unit is refused: litres
+-- of different materials, volume and mass are not equated. Not known until a
+-- P01 game probe: the units the game reports for each quantity, their
+-- quantisation and so the tolerance to use, and the save generation the scope
+-- should name.
 --
 -- Entries are deduplicated within one scope, the save or session they belong
--- to. Loading refuses records of another scope and turns every entry that was
--- requested or accepted at the save into an ambiguous one: no operation is
--- resumed after a reload. A damaged saved list (a gap, a named key) is refused
--- whole, since a dropped entry could be repeated. The journal drops no entry by
--- itself and sets no limit on their number, so it grows with every request of
--- the scope.
+-- to. `toRecords` saves each entry's `repeats` link when present, and
+-- `fromRecords` restores the links in a second pass after loading all entries
+-- (since sorted ids can place a retry before the entry it repeats, and a late
+-- observation may have moved the repeated entry out of `rejected`). Loading
+-- refuses records of another scope and turns every entry that was requested or
+-- accepted at the save into an ambiguous one: no operation is resumed after a
+-- reload. A damaged saved list (a gap, a named key, a duplicate id, or a broken
+-- or looping `repeats` link) is refused whole, since a dropped entry or link
+-- could let an effect be repeated. The journal drops no entry by itself and
+-- sets no limit on their number, so it grows with every request of the scope.
 --
 -- Every function returns a result or `nil` plus a reason and never raises. A
 -- table argument, or a table inside one, that has a metatable is refused before
@@ -139,7 +167,7 @@ local function journalProblem(journal)
     return nil
 end
 
---- Copy a flat payload of text, number and boolean fields; return the copy, or nil and the reason.
+--- Copy a flat payload of named text, finite-number and boolean fields; return the copy, or nil and the reason.
 local function copyPayload(payload)
     local problem = metatableProblem(payload, "payload")
     if problem ~= nil then
@@ -155,7 +183,7 @@ local function copyPayload(payload)
             return nil, "payload has more than " .. MAX_PAYLOAD_FIELDS .. " fields"
         end
         local kind = type(value)
-        if type(key) ~= "string" or (kind ~= "string" and kind ~= "boolean" and not isFinite(value)) then
+        if not isText(key) or (kind ~= "string" and kind ~= "boolean" and not isFinite(value)) then
             return nil, "payload field " .. shown(key) .. " must be a named text, finite number or boolean"
         end
         copy[key] = value
@@ -163,7 +191,21 @@ local function copyPayload(payload)
     return copy
 end
 
---- Check an entry's id and operation; nil when they fit, else the reason.
+--- Check an optional `repeats` link on `id`; nil when absent or a distinct non-empty string, else the reason.
+local function repeatsProblem(id, repeats)
+    if repeats == nil then
+        return nil
+    end
+    if not isText(repeats) then
+        return "entry repeats (" .. shown(repeats) .. ") must be a non-empty string"
+    end
+    if repeats == id then
+        return "entry " .. id .. " cannot repeat itself"
+    end
+    return nil
+end
+
+--- Check an entry's id, operation and optional `repeats` field; nil when they fit, else the reason.
 local function entryProblem(entry)
     local problem = metatableProblem(entry, "entry")
     if problem ~= nil then
@@ -175,7 +217,7 @@ local function entryProblem(entry)
     if not isText(entry.operation) then
         return "entry operation must be a non-empty string"
     end
-    return nil
+    return repeatsProblem(entry.id, entry.repeats)
 end
 
 --- Copy an expected effect `{ quantity, unit, tolerance }` with both numbers as floats; return the copy, or nil and
@@ -201,6 +243,24 @@ local function copyExpect(given)
     return expect
 end
 
+--- Validate and copy an entry into internal form; returns the stored table, or nil and the reason.
+local function parseEntry(entry)
+    local problem = entryProblem(entry)
+    if problem ~= nil then
+        return nil, problem
+    end
+    local expect, expectProblem = copyExpect(entry.expect)
+    if expect == nil then
+        return nil, expectProblem
+    end
+    local payload, payloadProblem = copyPayload(entry.payload)
+    if payload == nil then
+        return nil, payloadProblem
+    end
+    return { id = entry.id, operation = entry.operation, payload = payload, quantity = expect.quantity,
+        unit = expect.unit, tolerance = expect.tolerance, repeats = entry.repeats, state = "requested" }
+end
+
 --- Report whether two stored requests carry the same operation, payload and expected effect.
 local function samePayload(a, b)
     if a.operation ~= b.operation or a.unit ~= b.unit or a.quantity ~= b.quantity or a.tolerance ~= b.tolerance then
@@ -219,30 +279,55 @@ local function samePayload(a, b)
     return true
 end
 
---- Record a request `{ id, operation, payload, expect = { quantity, unit, tolerance } }`. Returns the entry's state:
--- "requested" for a new id, the stored state for the same id with the same request (an idempotent duplicate), or nil
--- and the reason, including the same id with another request (a conflict).
+--- Link `entry` as the single retry of `journal.entries[entry.repeats]`; nil when it fits, else the reason. When
+-- `requireRejected` is true, the repeated entry must currently be in state "rejected".
+local function linkRepeat(journal, entry, requireRejected)
+    local prior = journal.entries[entry.repeats]
+    if prior == nil then
+        return "no entry " .. entry.repeats .. " to repeat"
+    end
+    if requireRejected and prior.state ~= "rejected" then
+        return "entry " .. prior.id .. " is " .. prior.state .. ", not rejected"
+    end
+    if prior.repeatedBy ~= nil then
+        return "entry " .. prior.id .. " is already repeated by " .. prior.repeatedBy
+    end
+    if not samePayload(prior, entry) then
+        return "retry " .. entry.id .. " must carry the same request as " .. prior.id
+    end
+    prior.repeatedBy = entry.id
+    return nil
+end
+
+--- Record a request `{ id, operation, payload, expect = { quantity, unit, tolerance }, repeats }`. `payload` is a
+-- plain table of up to 32 non-empty string keys mapped to string, boolean or finite-number values; `expect` carries a
+-- finite `quantity > 0`, a non-empty string `unit` and a finite `tolerance` with `0 <= tolerance < quantity`. Optional
+-- `repeats` names an earlier `"rejected"` entry of `journal` not yet repeated and carrying the same `operation`,
+-- `payload` and `expect`. Returns `"requested"` for a new id, or the stored state for an idempotent duplicate (same id,
+-- request and `repeats`, even after the repeated entry was linked or changed state). On refusal, leaves `journal`
+-- unchanged and returns nil and the reason, including a conflict when `id` already exists with another request or
+-- another (or missing) `repeats`.
 function Journal.request(journal, entry)
-    local problem = journalProblem(journal) or entryProblem(entry)
+    local problem = journalProblem(journal)
     if problem ~= nil then
         return nil, problem
     end
-    local expect, expectProblem = copyExpect(entry.expect)
-    if expect == nil then
-        return nil, expectProblem
+    local stored, entryError = parseEntry(entry)
+    if stored == nil then
+        return nil, entryError
     end
-    local payload, payloadProblem = copyPayload(entry.payload)
-    if payload == nil then
-        return nil, payloadProblem
-    end
-    local stored = { id = entry.id, operation = entry.operation, payload = payload, quantity = expect.quantity,
-        unit = expect.unit, tolerance = expect.tolerance, state = "requested" }
     local earlier = journal.entries[entry.id]
     if earlier ~= nil then
-        if not samePayload(earlier, stored) then
-            return nil, "conflict: id " .. entry.id .. " was requested with another payload"
+        if not samePayload(earlier, stored) or earlier.repeats ~= stored.repeats then
+            return nil, "conflict: id " .. entry.id .. " was requested with another payload or repeats link"
         end
         return earlier.state
+    end
+    if stored.repeats ~= nil then
+        local repeatError = linkRepeat(journal, stored, true)
+        if repeatError ~= nil then
+            return nil, repeatError
+        end
     end
     journal.entries[entry.id] = stored
     return stored.state
@@ -283,12 +368,14 @@ local function answer(journal, id, state)
     return state
 end
 
---- Record that the game took the command of entry `id`; an accepted command is not an effect.
+--- Record that the game took the command of entry `id`; an accepted command is not an effect. Returns `"accepted"`,
+-- or nil and the reason when `journal` is not a plain journal, `id` is unknown or the entry is not `"requested"`.
 function Journal.accept(journal, id)
     return answer(journal, id, "accepted")
 end
 
---- Record that the game refused the command of entry `id`, so it took no effect.
+--- Record that the game refused the command of entry `id`, so it took no effect. Returns `"rejected"`, or nil and the
+-- reason when `journal` is not a plain journal, `id` is unknown or the entry is not `"requested"`.
 function Journal.reject(journal, id)
     return answer(journal, id, "rejected")
 end
@@ -335,12 +422,17 @@ local function classify(entry, observed)
     return observed.coherent and "verified" or "effect_observed"
 end
 
---- Reconcile entry `id` with an observation `{ change, unit, coherent, concurrent }`: `change` is the observed
+--- Reconcile entry `id` with an observation `{ change, unit, coherent, concurrent }`: `change` is the finite observed
 -- change of the expected quantity since the request, not since the last observation; `coherent` that it comes from one
--- before-and-after capture, `concurrent` that other actors changed the same quantity meanwhile; both flags are true,
--- false or absent. A later observation replaces an earlier one until the entry is verified. Returns the entry's state,
--- unchanged when no effect was seen and nothing else changed the quantity (a lost acknowledgement is not a failure),
--- or nil and the reason.
+-- before-and-after capture; `concurrent` that other actors or another operation of this same journal could have changed
+-- the same quantity meanwhile (passing one observed change to two open entries without `concurrent = true` verifies
+-- both, as the journal cannot tell); both flags are true, false or absent. Without `concurrent = true`,
+-- `|change| <= tolerance` counts as no effect (so when `tolerance >= quantity / 2`, a change of `quantity - tolerance`
+-- up to `tolerance` is also no effect and no `partial` band remains). A later observation with an effect or concurrent
+-- change replaces an earlier one until the entry is `"verified"` (an observation on a repeated entry stays allowed).
+-- Returns the entry's state, unchanged when no effect was seen and `concurrent` is not true (a lost acknowledgement is
+-- not a failure), or nil and the reason (bad journal, unknown id, metatable or non-table `observed`, non-finite
+-- `change`, non-boolean flag, unit mismatch, or an already `"verified"` entry).
 function Journal.observe(journal, id, observed)
     local entry, problem = find(journal, id)
     if entry == nil then
@@ -354,13 +446,18 @@ function Journal.observe(journal, id, observed)
     return entry.state
 end
 
---- Report whether the effect of entry `id` may be requested again under a new id: true only after the game rejected
--- the command. Otherwise returns false and the reason: an uncertain commit is reconciled from observation, never
--- blindly repeated (VS07). Returns nil and the reason for a bad journal or id.
+--- Report whether the effect of entry `id` may be requested again under a new id: true only when the game rejected the
+-- command and no retry has repeated `id` yet. Once a retry with `repeats = id` was recorded, returns false and a
+-- reason naming the retry id, whatever the retry's state or `id`'s later state; `mayRepeat` on the retry id follows
+-- the retry's own state. Otherwise returns false and the reason: an uncertain commit is reconciled from observation,
+-- never blindly repeated (VS07). Returns nil and the reason for a bad journal or unknown id.
 function Journal.mayRepeat(journal, id)
     local entry, problem = find(journal, id)
     if entry == nil then
         return nil, problem
+    end
+    if entry.repeatedBy ~= nil then
+        return false, "entry " .. id .. " is already repeated by " .. entry.repeatedBy
     end
     if entry.state == "rejected" then
         return true
@@ -372,7 +469,8 @@ function Journal.mayRepeat(journal, id)
         "commit is never repeated"
 end
 
---- Return the journal to save: `{ scope, entries = { ... } }` with entries sorted by id.
+--- Return the journal to save: `{ scope, entries = { ... } }` with entries sorted ascending by `id`, fresh copies of
+-- each `payload` and `expect`, and `repeats` included when present; or nil and the reason for a bad journal.
 function Journal.toRecords(journal)
     local problem = journalProblem(journal)
     if problem ~= nil then
@@ -382,7 +480,7 @@ function Journal.toRecords(journal)
     for _, entry in pairs(journal.entries) do -- bound: one entry per request
         entries[#entries + 1] = { id = entry.id, operation = entry.operation, payload = copyPayload(entry.payload),
             expect = { quantity = entry.quantity, unit = entry.unit, tolerance = entry.tolerance },
-            state = entry.state }
+            repeats = entry.repeats, state = entry.state }
     end
     table.sort(entries, function(a, b)
         return a.id < b.id
@@ -390,8 +488,8 @@ function Journal.toRecords(journal)
     return { scope = journal.scope, entries = entries }
 end
 
---- Load one saved entry into `journal`; nil when it fits, else the reason.
-local function loadEntry(journal, record, index)
+--- Load one saved entry into `journal` and `loaded[index]`; nil when it fits, else the reason.
+local function loadEntry(journal, record, index, loaded)
     local metatable = metatableProblem(record, "record " .. index)
     if metatable ~= nil then
         return metatable
@@ -400,20 +498,64 @@ local function loadEntry(journal, record, index)
     if not state then
         return "record " .. index .. ": state must be one of the journal states"
     end
-    local result, problem = Journal.request(journal, record)
-    if result == nil then
+    local stored, problem = parseEntry(record)
+    if stored == nil then
         return "record " .. index .. ": " .. problem
     end
-    if result ~= "requested" then
-        return "record " .. index .. ": id " .. record.id .. " is saved twice"
+    if journal.entries[stored.id] ~= nil then
+        return "record " .. index .. ": id " .. stored.id .. " is saved twice"
     end
-    journal.entries[record.id].state = state
+    stored.state = state
+    journal.entries[stored.id] = stored
+    loaded[index] = stored
+    return nil
+end
+
+--- Report whether following `repeats` from `entry` loops instead of terminating within `count` steps.
+local function hasRepeatLoop(entries, entry, count)
+    local cursor = entry.repeats
+    for _ = 1, count do -- bound: one step per loaded entry
+        if cursor == nil then
+            return false
+        end
+        if cursor == entry.id then
+            return true
+        end
+        local prior = entries[cursor]
+        cursor = prior and prior.repeats or nil
+    end
+    return cursor ~= nil
+end
+
+--- Restore and verify saved `repeats` links after all `count` entries are loaded; nil when valid, else the reason.
+local function loadLinks(journal, loaded, count)
+    for index = 1, count do -- bound: one entry per saved request
+        local entry = loaded[index]
+        if entry.repeats ~= nil then
+            local problem = linkRepeat(journal, entry, false)
+            if problem ~= nil then
+                return "record " .. index .. ": " .. problem
+            end
+        end
+    end
+    for index = 1, count do -- bound: one entry per saved request
+        local entry = loaded[index]
+        if hasRepeatLoop(journal.entries, entry, count) then
+            return "record " .. index .. ": entry " .. entry.id .. " is in a repeat loop"
+        end
+    end
     return nil
 end
 
 --- Make a journal from saved records for the save or session `scope`. Records of another scope are refused, and an
--- entry requested or accepted at the save loads as ambiguous, so no operation resumes after a reload. An entries list
--- not indexed 1 to n (a gap or any other key) is refused. Returns the journal, or nil and the reason.
+-- entry requested or accepted at the save loads as ambiguous, so no operation resumes after a reload. Saved `repeats`
+-- links are restored in a second pass after all entries are loaded (so a retry whose id sorts before the entry it
+-- repeats loads cleanly, and the repeated entry's saved state need not be `"rejected"` any more). Refuses the whole
+-- journal (nil and the reason) for a bad `scope`, a metatable on `records`, `records.entries`, a record or its nested
+-- tables, a non-table `records` or `records.entries`, an entries list not indexed 1 to n without gaps or extra keys,
+-- or any record (named by `record <index>`) with an unknown state, malformed fields, a duplicate id, or a `repeats`
+-- link that is not a non-empty string, names its own or an unknown id, repeats an entry another record already
+-- repeats, differs in request from the repeated entry, or forms a loop of links.
 function Journal.fromRecords(records, scope)
     local journal, problem = Journal.new(scope)
     if journal == nil then
@@ -438,11 +580,16 @@ function Journal.fromRecords(records, scope)
     if count == nil then
         return nil, damaged
     end
+    local loaded = {}
     for index = 1, count do -- bound: one entry per saved request
-        problem = loadEntry(journal, records.entries[index], index)
+        problem = loadEntry(journal, records.entries[index], index, loaded)
         if problem ~= nil then
             return nil, problem
         end
+    end
+    problem = loadLinks(journal, loaded, count)
+    if problem ~= nil then
+        return nil, problem
     end
     return journal
 end

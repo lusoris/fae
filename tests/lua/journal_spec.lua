@@ -69,7 +69,7 @@ case("the same id with another payload, operation or expected effect is a confli
         { expect = { quantity = 18000, unit = "l", tolerance = 6 } },
     }
     for _, changes in ipairs(others) do -- bound: seven changed requests
-        expectRefused("conflict: id op-1 was requested with another payload",
+        expectRefused("conflict: id op-1 was requested with another payload or repeats link",
             Journal.request(journal, request(nil, changes)))
     end
     expectEqual(Journal.state(journal, "op-1"), "accepted", "the first request stays")
@@ -462,6 +462,323 @@ case("quantity, tolerance and change at the integer limits do not wrap", functio
     expectEqual(observe(journalWith("accepted"), math.mininteger, true), "ambiguous", "largest negative change")
     local rounded = { quantity = math.maxinteger, unit = "l", tolerance = math.maxinteger - 1 }
     expectRefused("to below the expected quantity", Journal.request(journal, request("op-2", { expect = rounded })))
+end)
+
+case("a retry with repeats closes mayRepeat on the rejected entry even while the retry is uncertain (VS07)",
+    function()
+        local journal = journalWith("rejected")
+        expectEqual(Journal.mayRepeat(journal, "op-1"), true, "before the retry")
+        expectEqual(Journal.request(journal, request("op-2", { repeats = "op-1" })), "requested", "retry recorded")
+        local transitions = {
+            { "requested", function() end },
+            { "accepted", function() assert(Journal.accept(journal, "op-2")) end },
+            { "partial", function()
+                assert(Journal.observe(journal, "op-2", { change = 9000, unit = "l", coherent = true }))
+            end },
+            { "ambiguous", function()
+                assert(Journal.observe(journal, "op-2", { change = 0, unit = "l", concurrent = true }))
+            end },
+            { "effect_observed", function()
+                assert(Journal.observe(journal, "op-2", { change = 18000, unit = "l" }))
+            end },
+            { "verified", function()
+                assert(Journal.observe(journal, "op-2", { change = 18000, unit = "l", coherent = true }))
+            end },
+        }
+        for _, step in ipairs(transitions) do -- bound: six retry states
+            step[2]()
+            expectEqual(Journal.state(journal, "op-2"), step[1], "retry state")
+            local oldOk, oldReason = Journal.mayRepeat(journal, "op-1")
+            expectEqual(oldOk, false, "old entry while retry is " .. step[1])
+            expectEqual(oldReason, "entry op-1 is already repeated by op-2", "retry named at " .. step[1])
+            expectEqual(Journal.mayRepeat(journal, "op-2"), false, "retry itself at " .. step[1])
+        end
+    end)
+
+case("a chain of retries must name the latest rejected attempt", function()
+    local journal = journalWith("rejected")
+    expectEqual(Journal.request(journal, request("op-2", { repeats = "op-1" })), "requested", "op-2 repeats op-1")
+    expectRefused("entry op-1 is already repeated by op-2",
+        Journal.request(journal, request("op-3", { repeats = "op-1" })))
+    expectRefused("entry op-2 is requested, not rejected",
+        Journal.request(journal, request("op-3", { repeats = "op-2" })))
+    expectRefused("no entry op-3", Journal.state(journal, "op-3"))
+    expectEqual(Journal.reject(journal, "op-2"), "rejected", "op-2 rejected")
+    local oldOk, oldReason = Journal.mayRepeat(journal, "op-1")
+    expectEqual(oldOk, false, "op-1 stays closed after op-2 is rejected")
+    expectEqual(oldReason, "entry op-1 is already repeated by op-2", "op-1 reason")
+    expectEqual(Journal.mayRepeat(journal, "op-2"), true, "op-2 may be repeated now")
+    expectRefused("entry op-1 is already repeated by op-2",
+        Journal.request(journal, request("op-3", { repeats = "op-1" })))
+    expectEqual(Journal.request(journal, request("op-3", { repeats = "op-2" })), "requested", "op-3 repeats op-2")
+    local secondOk, secondReason = Journal.mayRepeat(journal, "op-2")
+    expectEqual(secondOk, false, "op-2 closed by op-3")
+    expectEqual(secondReason, "entry op-2 is already repeated by op-3", "op-2 reason")
+end)
+
+case("request refuses repeats with a bad type, a metatable, its own id or an unknown id", function()
+    local journal = journalWith("rejected")
+    for _, bad in ipairs({ "", false, 7 }) do -- bound: three invalid values
+        expectRefused("entry repeats (" .. tostring(bad) .. ") must be a non-empty string",
+            Journal.request(journal, request("op-2", { repeats = bad })))
+    end
+    for _, hostile in ipairs(hostileTables()) do -- bound: two hostile tables
+        expectRefused("entry repeats (a table) must be a non-empty string",
+            Journal.request(journal, request("op-2", { repeats = hostile })))
+    end
+    expectRefused("entry op-2 cannot repeat itself", Journal.request(journal, request("op-2", { repeats = "op-2" })))
+    expectRefused("entry op-1 cannot repeat itself", Journal.request(journal, request("op-1", { repeats = "op-1" })))
+    expectRefused("no entry op-9 to repeat", Journal.request(journal, request("op-2", { repeats = "op-9" })))
+    expectEqual(Journal.mayRepeat(journal, "op-1"), true, "op-1 untouched")
+    expectRefused("no entry op-2", Journal.state(journal, "op-2"))
+end)
+
+case("request refuses repeats when the target is not rejected or carries another request", function()
+    local states = {
+        requested = function(j) return j end,
+        accepted = function(j) assert(Journal.accept(j, "op-1")); return j end,
+        partial = function(j) assert(observe(j, 9000, true)); return j end,
+        ambiguous = function(j) assert(observe(j, 0, true, true)); return j end,
+        effect_observed = function(j) assert(observe(j, 18000, false)); return j end,
+        verified = function(j) assert(observe(j, 18000, true)); return j end,
+    }
+    for state, prepare in pairs(states) do -- bound: six non-rejected states
+        local journal = prepare(journalWith("requested"))
+        expectRefused("entry op-1 is " .. state .. ", not rejected",
+            Journal.request(journal, request("op-2", { repeats = "op-1" })))
+        expectRefused("no entry op-2", Journal.state(journal, "op-2"))
+    end
+    local rejected = journalWith("rejected")
+    local mismatched = {
+        { payload = { source = "silo-south", fill = "WHEAT" } },
+        { payload = { source = "silo-north", fill = "WHEAT", extra = true } },
+        { payload = { source = "silo-north" } },
+        { operation = "load" },
+        { expect = { quantity = 17000, unit = "l", tolerance = 5 } },
+        { expect = { quantity = 18000, unit = "kg", tolerance = 5 } },
+        { expect = { quantity = 18000, unit = "l", tolerance = 6 } },
+    }
+    for _, changes in ipairs(mismatched) do -- bound: seven mismatched requests
+        changes.repeats = "op-1"
+        expectRefused("retry op-2 must carry the same request as op-1",
+            Journal.request(rejected, request("op-2", changes)))
+    end
+    expectEqual(Journal.mayRepeat(rejected, "op-1"), true, "op-1 still repeatable after refused retries")
+    expectRefused("no entry op-2", Journal.state(rejected, "op-2"))
+end)
+
+case("a retry duplicate stays idempotent while a changed or missing repeats is a conflict", function()
+    local journal = journalWith("rejected")
+    expectEqual(Journal.request(journal, request("op-2", { repeats = "op-1" })), "requested", "retry")
+    expectEqual(Journal.accept(journal, "op-2"), "accepted", "retry accepted")
+    expectEqual(Journal.request(journal, request("op-2", { repeats = "op-1" })), "accepted", "duplicate before observe")
+    expectEqual(observe(journal, 18000, true), "verified", "late observation on repeated entry stays allowed")
+    local oldOk, oldReason = Journal.mayRepeat(journal, "op-1")
+    expectEqual(oldOk, false, "repeated entry stays non-repeatable")
+    expectEqual(oldReason, "entry op-1 is already repeated by op-2", "retry id kept")
+    expectEqual(Journal.request(journal, request("op-2", { repeats = "op-1" })), "accepted", "duplicate after observe")
+    expectRefused("conflict: id op-2 was requested with another payload or repeats link",
+        Journal.request(journal, request("op-2")))
+    expectRefused("conflict: id op-2 was requested with another payload or repeats link",
+        Journal.request(journal, request("op-2", { repeats = "op-0" })))
+    expectRefused("conflict: id op-1 was requested with another payload or repeats link",
+        Journal.request(journal, request("op-1", { repeats = "op-0" })))
+    expectEqual(#assert(Journal.toRecords(journal)).entries, 2, "two entries kept")
+end)
+
+case("toRecords saves repeats and fromRecords restores the link even when the retry sorts first", function()
+    local journal = assert(Journal.new(SCOPE))
+    assert(Journal.request(journal, request("op-2")))
+    assert(Journal.reject(journal, "op-2"))
+    assert(Journal.request(journal, request("op-1", { repeats = "op-2" })))
+    assert(Journal.accept(journal, "op-1"))
+    assert(Journal.request(journal, request("op-3")))
+    assert(Journal.reject(journal, "op-3"))
+    assert(Journal.request(journal, request("op-4", { repeats = "op-3" })))
+    assert(Journal.observe(journal, "op-3", { change = 18000, unit = "l", coherent = true }))
+    local records = assert(Journal.toRecords(journal))
+    expectEqual(records.entries[1].id .. " " .. tostring(records.entries[1].repeats), "op-1 op-2", "retry saved first")
+    expectEqual(records.entries[2].id .. " " .. tostring(records.entries[2].repeats), "op-2 nil", "target has no link")
+    expectEqual(records.entries[3].id .. " " .. records.entries[3].state, "op-3 verified", "late observation saved")
+    expectEqual(records.entries[4].id .. " " .. tostring(records.entries[4].repeats), "op-4 op-3", "second link saved")
+    local loaded = assert(Journal.fromRecords(records, SCOPE))
+    local ok2, reason2 = Journal.mayRepeat(loaded, "op-2")
+    expectEqual(ok2, false, "restored link blocks mayRepeat on op-2")
+    expectEqual(reason2, "entry op-2 is already repeated by op-1", "op-2 reason")
+    local ok3, reason3 = Journal.mayRepeat(loaded, "op-3")
+    expectEqual(ok3, false, "restored link blocks mayRepeat on op-3")
+    expectEqual(reason3, "entry op-3 is already repeated by op-4", "op-3 reason")
+    expectRefused("entry op-2 is already repeated by op-1",
+        Journal.request(loaded, request("op-5", { repeats = "op-2" })))
+    expectEqual(Journal.request(loaded, request("op-1", { repeats = "op-2" })), "ambiguous", "duplicate after reload")
+    expectRefused("conflict: id op-1", Journal.request(loaded, request("op-1")))
+end)
+
+case("fromRecords refuses an invalid, duplicate, mismatched or looping saved repeats link", function()
+    local function saved(id, state, changes)
+        local record = request(id, changes)
+        record.state = state
+        return record
+    end
+    local function load(entries)
+        return Journal.fromRecords({ scope = SCOPE, entries = entries }, SCOPE)
+    end
+    for _, bad in ipairs({ "", false, 7 }) do -- bound: three invalid values
+        expectRefused("record 1: entry repeats (" .. tostring(bad) .. ") must be a non-empty string",
+            load({ saved("op-1", "rejected", { repeats = bad }) }))
+    end
+    for _, hostile in ipairs(hostileTables()) do -- bound: two hostile tables
+        expectRefused("record 1: entry repeats (a table) must be a non-empty string",
+            load({ saved("op-1", "rejected", { repeats = hostile }) }))
+    end
+    expectRefused("record 1: entry op-1 cannot repeat itself",
+        load({ saved("op-1", "rejected", { repeats = "op-1" }) }))
+    expectRefused("record 2: no entry op-9 to repeat",
+        load({ saved("op-1", "rejected"), saved("op-2", "accepted", { repeats = "op-9" }) }))
+    expectRefused("record 3: entry op-1 is already repeated by op-2", load({
+        saved("op-1", "rejected"),
+        saved("op-2", "rejected", { repeats = "op-1" }),
+        saved("op-3", "accepted", { repeats = "op-1" }),
+    }))
+    expectRefused("record 2: retry op-2 must carry the same request as op-1", load({
+        saved("op-1", "rejected"),
+        saved("op-2", "accepted", { repeats = "op-1", operation = "load" }),
+    }))
+    expectRefused("record 1: entry op-1 is in a repeat loop", load({
+        saved("op-1", "rejected", { repeats = "op-2" }),
+        saved("op-2", "rejected", { repeats = "op-1" }),
+    }))
+    expectRefused("record 1: entry op-1 is in a repeat loop", load({
+        saved("op-1", "rejected", { repeats = "op-2" }),
+        saved("op-2", "rejected", { repeats = "op-3" }),
+        saved("op-3", "rejected", { repeats = "op-1" }),
+    }))
+end)
+
+case("a tolerance of at least half the quantity makes quantity less tolerance count as no effect", function()
+    local journal = assert(Journal.new(SCOPE))
+    assert(Journal.request(journal, request("wide", { expect = { quantity = 10, unit = "l", tolerance = 9 } })))
+    expectEqual(Journal.observe(journal, "wide", { change = 1, unit = "l", coherent = true }), "requested",
+        "quantity less tolerance is within tolerance")
+    expectEqual(Journal.observe(journal, "wide", { change = 9, unit = "l", coherent = true }), "requested",
+        "at positive tolerance")
+    expectEqual(Journal.observe(journal, "wide", { change = -9, unit = "l", coherent = true }), "requested",
+        "at negative tolerance")
+    expectEqual(Journal.observe(journal, "wide", { change = 9.1, unit = "l", coherent = true }), "verified",
+        "above tolerance jumps straight to full effect")
+    assert(Journal.request(journal, request("half", { expect = { quantity = 10, unit = "l", tolerance = 5 } })))
+    expectEqual(Journal.observe(journal, "half", { change = 5, unit = "l", coherent = true }), "requested",
+        "exact half tolerance")
+    expectEqual(Journal.observe(journal, "half", { change = 5.01, unit = "l", coherent = true }), "verified",
+        "above half tolerance")
+end)
+
+case("missing fields, negative infinity, empty journals and non-table records are handled cleanly", function()
+    local journal = assert(Journal.new(SCOPE))
+    expectRefused("expected quantity must be a finite number above zero",
+        Journal.request(journal, { id = "op-1", operation = "unload", payload = { source = "silo" } }))
+    for _, badExpect in ipairs({ "18000 l", false, 18000 }) do -- bound: three non-table expect values
+        expectRefused("expected quantity must be a finite number above zero",
+            Journal.request(journal, request(nil, { expect = badExpect })))
+    end
+    expectRefused("payload must be a table", Journal.request(journal, {
+        id = "op-1", operation = "unload", expect = { quantity = 10, unit = "l", tolerance = 0 },
+    }))
+    expectRefused("payload field  must be a named text",
+        Journal.request(journal, request("empty-key", { payload = { [""] = "silo" } })))
+    expectEqual(Journal.request(journal, request("empty-val", { payload = { note = "" } })), "requested",
+        "empty string payload value is valid")
+    expectRefused("payload field amount must be",
+        Journal.request(journal, request("neg-inf", { payload = { amount = -math.huge } })))
+    expectRefused("observed change must be a finite number", observe(journalWith("accepted"), -math.huge, true))
+    for _, badRecords in ipairs({ false, "save-3", 0 }) do -- bound: three non-table records values
+        expectRefused("records must be a table with an entries list", Journal.fromRecords(badRecords, SCOPE))
+    end
+    expectRefused("records must be a table with an entries list", Journal.fromRecords(nil, SCOPE))
+    for _, badEntries in ipairs({ false, "none", 0 }) do -- bound: three non-table entries values
+        expectRefused("records must be a table with an entries list",
+            Journal.fromRecords({ scope = SCOPE, entries = badEntries }, SCOPE))
+    end
+    expectRefused("record 1: state must be one of the journal states",
+        Journal.fromRecords({ scope = SCOPE, entries = { false } }, SCOPE))
+    local emptySaved = assert(Journal.toRecords(assert(Journal.new(SCOPE))))
+    expectEqual(emptySaved.scope .. " " .. #emptySaved.entries, SCOPE .. " 0", "empty saved")
+    local emptyLoaded = assert(Journal.fromRecords(emptySaved, SCOPE))
+    expectEqual(#assert(Journal.toRecords(emptyLoaded)).entries, 0, "empty loaded")
+    expectEqual(Journal.request(emptyLoaded, request()), "requested", "usable after empty reload")
+end)
+
+case("exported functions refuse nil and wrong types and resist out-of-order answers and table edits", function()
+    for _, badScope in ipairs({ false, 0, {} }) do -- bound: three wrong scope types
+        expectRefused("scope must name the save or session", Journal.new(badScope))
+        expectRefused("scope must name the save or session",
+            Journal.fromRecords({ scope = SCOPE, entries = {} }, badScope))
+    end
+    local journal = journalWith("requested")
+    for _, badJournal in ipairs({ false, 0, "save-3", {} }) do -- bound: four non-journal values
+        expectRefused("not a journal", Journal.request(badJournal, request()))
+        expectRefused("not a journal", Journal.state(badJournal, "op-1"))
+        expectRefused("not a journal", Journal.accept(badJournal, "op-1"))
+        expectRefused("not a journal", Journal.reject(badJournal, "op-1"))
+        expectRefused("not a journal", Journal.observe(badJournal, "op-1", { change = 1, unit = "l" }))
+        expectRefused("not a journal", Journal.mayRepeat(badJournal, "op-1"))
+        expectRefused("not a journal", Journal.toRecords(badJournal))
+    end
+    expectRefused("not a journal", Journal.accept(nil, "op-1"))
+    expectRefused("not a journal", Journal.reject(nil, "op-1"))
+    expectRefused("not a journal", Journal.observe(nil, "op-1", { change = 1, unit = "l" }))
+    expectRefused("not a journal", Journal.mayRepeat(nil, "op-1"))
+    expectRefused("not a journal", Journal.toRecords(nil))
+    for _, badEntry in ipairs({ false, 0, {} }) do -- bound: three wrong entry values
+        expectRefused("entry id must be a non-empty string", Journal.request(journal, badEntry))
+    end
+    expectRefused("entry id must be a non-empty string", Journal.request(journal, nil))
+    for _, badId in ipairs({ "", false, 0, {} }) do -- bound: four wrong id values
+        expectRefused("no entry ", Journal.state(journal, badId))
+        expectRefused("no entry ", Journal.accept(journal, badId))
+        expectRefused("no entry ", Journal.reject(journal, badId))
+        expectRefused("no entry ", Journal.observe(journal, badId, { change = 1, unit = "l" }))
+        expectRefused("no entry ", Journal.mayRepeat(journal, badId))
+    end
+    expectRefused("no entry nil", Journal.state(journal, nil))
+    for _, badObserved in ipairs({ false, 0, "18000", {} }) do -- bound: four malformed observations
+        expectRefused("observed change must be a finite number", Journal.observe(journal, "op-1", badObserved))
+    end
+end)
+
+case("late answers after observe or reject fail and caller edits to expect or records do not leak", function()
+    local rejected = journalWith("rejected")
+    expectRefused("entry op-1 is rejected, not requested", Journal.reject(rejected, "op-1"))
+    expectRefused("entry op-1 is rejected, not requested", Journal.accept(rejected, "op-1"))
+    local observedFirst = journalWith("requested")
+    expectEqual(observe(observedFirst, 9000, true), "partial", "observed before answer")
+    expectRefused("entry op-1 is partial, not requested", Journal.accept(observedFirst, "op-1"))
+    expectRefused("entry op-1 is partial, not requested", Journal.reject(observedFirst, "op-1"))
+    local entry = request()
+    local isolated = assert(Journal.new(SCOPE))
+    assert(Journal.request(isolated, entry))
+    entry.expect.quantity = 1
+    expectEqual(Journal.request(isolated, request()), "requested", "caller expect table not kept")
+    local records = assert(Journal.toRecords(isolated))
+    records.entries[1].expect.quantity = 2
+    expectEqual(Journal.request(isolated, request()), "requested", "saved expect table not shared")
+    local cleanRecords = assert(Journal.toRecords(isolated))
+    local loaded = assert(Journal.fromRecords(cleanRecords, SCOPE))
+    cleanRecords.entries[1].payload.fill = "OAT"
+    cleanRecords.entries[1].expect.quantity = 3
+    expectEqual(Journal.request(loaded, request()), "ambiguous", "loaded tables isolated from caller records")
+    local first, second = request("op-1"), request("op-1", { operation = "load" })
+    first.state, second.state = "rejected", "accepted"
+    expectRefused("record 2: id op-1 is saved twice",
+        Journal.fromRecords({ scope = SCOPE, entries = { first, second } }, SCOPE))
+    for _, hostile in ipairs(hostileTables()) do -- bound: two hostile tables
+        local badExpect, badPayload = request("op-1", { expect = hostile }), request("op-1", { payload = hostile })
+        badExpect.state, badPayload.state = "accepted", "accepted"
+        expectRefused("record 1: entry expect must be a plain table without a metatable",
+            Journal.fromRecords({ scope = SCOPE, entries = { badExpect } }, SCOPE))
+        expectRefused("record 1: payload must be a plain table without a metatable",
+            Journal.fromRecords({ scope = SCOPE, entries = { badPayload } }, SCOPE))
+    end
 end)
 
 Spec.run()
