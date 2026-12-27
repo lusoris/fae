@@ -1,0 +1,129 @@
+{
+  "version": "0.31",
+  "scope": "Provisional refinements, not runtime support",
+  "families": [
+    {
+      "id": "RT-M01",
+      "family": "native_lifecycle",
+      "owner": "M14",
+      "sources": [
+        "S102",
+        "S143",
+        "S948"
+      ],
+      "gate": "RT01/RT02",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "RT-M02",
+      "family": "file_exchange",
+      "owner": "M10/M14",
+      "sources": [
+        "S07",
+        "S61",
+        "S949",
+        "S950"
+      ],
+      "gate": "RT03/RT04/RT15",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "RT-M03",
+      "family": "complete_observation_coalescing",
+      "owner": "M02/M10",
+      "sources": [
+        "S952",
+        "S953"
+      ],
+      "gate": "RT09",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "RT-M04",
+      "family": "delta_resync",
+      "owner": "M02/M10/M14",
+      "sources": [
+        "S952"
+      ],
+      "gate": "RT11/RT13",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "RT-M05",
+      "family": "receipt_reservation",
+      "owner": "M06/M10/M14",
+      "sources": [
+        "S951",
+        "S957"
+      ],
+      "gate": "RT05/RT10/RT14",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "RT-M06",
+      "family": "work_and_byte_budgets",
+      "owner": "M10/M14",
+      "sources": [
+        "S952",
+        "S953"
+      ],
+      "gate": "RT06/RT08/RT17",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "RT-M07",
+      "family": "native_takeover",
+      "owner": "M09/M10/M14",
+      "sources": [
+        "S102",
+        "S143"
+      ],
+      "gate": "RT12",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "RT-M08",
+      "family": "host_and_engine_measurement",
+      "owner": "M18/M14",
+      "sources": [
+        "S954",
+        "S955",
+        "S956"
+      ],
+      "gate": "RT06/RT07/RT08",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "RT-M09",
+      "family": "distribution_fallback",
+      "owner": "M14/M10",
+      "sources": [
+        "S07",
+        "S61"
+      ],
+      "gate": "RT16/RT19",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "RT-M10",
+      "family": "optional_workload_shedding",
+      "owner": "M10/M17/M18",
+      "sources": [
+        "S954"
+      ],
+      "gate": "RT18",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "RT-M11",
+      "family": "read_only_probe",
+      "owner": "M14/M18",
+      "sources": [
+        "S948",
+        "S949"
+      ],
+      "gate": "RT20",
+      "status": "candidate_not_runtime_validated"
+    }
+  ]
+}

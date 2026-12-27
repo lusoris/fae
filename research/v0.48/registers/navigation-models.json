@@ -1,0 +1,170 @@
+{
+  "schema_version": "0.1",
+  "status": "candidate, not verified runtime support",
+  "families": [
+    {
+      "id": "N01",
+      "name": "native discovery",
+      "owner": "M02/M14",
+      "sources": [
+        "S04",
+        "S207",
+        "S208",
+        "S209",
+        "S210",
+        "S211",
+        "S212",
+        "S213"
+      ],
+      "decision": "runtime probe then native sources and tile deltas",
+      "gates": [
+        "GEO-01",
+        "GEO-02",
+        "GEO-03"
+      ]
+    },
+    {
+      "id": "N02",
+      "name": "robust geometry and spatial index",
+      "owner": "M02/M03",
+      "sources": [
+        "S219",
+        "S220",
+        "S221",
+        "S222",
+        "S223"
+      ],
+      "decision": "exact-sign predicates and independent polygon oracle; benchmark index",
+      "gates": [
+        "GEO-04"
+      ]
+    },
+    {
+      "id": "N03",
+      "name": "semantic road routing",
+      "owner": "M04",
+      "sources": [
+        "S224",
+        "S234",
+        "S01",
+        "S02"
+      ],
+      "decision": "edge-state heap Dijkstra/A* baseline; profile and permissions",
+      "gates": [
+        "GEO-05",
+        "GEO-06"
+      ]
+    },
+    {
+      "id": "N04",
+      "name": "incremental and repeated routing",
+      "owner": "M04",
+      "sources": [
+        "S37",
+        "S225",
+        "S226"
+      ],
+      "decision": "optional D* Lite or CCH only after amortized benchmark",
+      "gates": [
+        "GEO-03",
+        "GEO-06"
+      ]
+    },
+    {
+      "id": "N05",
+      "name": "kinematic local planning",
+      "owner": "M04",
+      "sources": [
+        "S36",
+        "S38",
+        "S49",
+        "S227",
+        "S228",
+        "S229"
+      ],
+      "decision": "Hybrid A*/lattice comparison; full swept bodies and calibrated model",
+      "gates": [
+        "GEO-07"
+      ]
+    },
+    {
+      "id": "N06",
+      "name": "work coverage",
+      "owner": "M05",
+      "sources": [
+        "S12",
+        "S34",
+        "S35",
+        "S215",
+        "S217",
+        "S218",
+        "S11",
+        "S13"
+      ],
+      "decision": "modular field decomposition/swaths/headlands/refills; no separate geometry",
+      "gates": [
+        "GEO-08"
+      ]
+    },
+    {
+      "id": "N07",
+      "name": "fleet coordination",
+      "owner": "M07",
+      "sources": [
+        "S39",
+        "S40",
+        "S117",
+        "S230",
+        "S231",
+        "S232",
+        "S233"
+      ],
+      "decision": "bounded prioritized reservations first; stronger conflict cluster search",
+      "gates": [
+        "GEO-09"
+      ]
+    },
+    {
+      "id": "N08",
+      "name": "multimodal motion and transfers",
+      "owner": "M04/M06/M07",
+      "sources": [
+        "S71",
+        "S144",
+        "S228"
+      ],
+      "decision": "rail blocks, marine/aerial local models; physical transfer operations",
+      "gates": [
+        "GEO-10"
+      ]
+    },
+    {
+      "id": "N09",
+      "name": "player edits and assisted navigation",
+      "owner": "M02/M10/M14",
+      "sources": [
+        "S214",
+        "S215",
+        "S216"
+      ],
+      "decision": "manual correction/import and human authority; no separate map owner",
+      "gates": [
+        "GEO-11"
+      ]
+    },
+    {
+      "id": "N10",
+      "name": "geospatial interchange",
+      "owner": "M01/M03/M16",
+      "sources": [
+        "S31",
+        "S235",
+        "S236"
+      ],
+      "decision": "declared local metric frames, licensed GIS formats only where appropriate",
+      "gates": [
+        "GEO-12"
+      ]
+    }
+  ]
+}

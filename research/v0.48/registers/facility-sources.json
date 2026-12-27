@@ -1,0 +1,236 @@
+{
+  "version": "0.12",
+  "sources": [
+    {
+      "id": "S447",
+      "name": "Static and dynamic facility layout review (2024)",
+      "url": "https://doi.org/10.1016/j.arcontrol.2024.100970",
+      "scope": "Survey of static/dynamic layout formulations and algorithms; scope manufacturing, not FS25."
+    },
+    {
+      "id": "S448",
+      "name": "Facility layout planning literature review (2021)",
+      "url": "https://doi.org/10.1080/00207543.2021.1897176",
+      "scope": "232 articles; taxonomy includes irregular geometry, layout assessment, material handling and multiple buildings."
+    },
+    {
+      "id": "S449",
+      "name": "Discrete and continuous facility layout survey (2021)",
+      "url": "https://doi.org/10.1108/JFM-02-2021-0019",
+      "scope": "166 papers; discrete/continuous and robust dynamic layout approaches."
+    },
+    {
+      "id": "S450",
+      "name": "Integrated facility layout and aisle structure (2021)",
+      "url": "https://doi.org/10.1016/j.ejor.2020.08.012",
+      "scope": "MILP and branch-and-cut for jointly locating aisles and facilities; research baseline."
+    },
+    {
+      "id": "S451",
+      "name": "Integrated device assignment and facility layout (2021)",
+      "url": "https://doi.org/10.1016/j.jmsy.2020.11.015",
+      "scope": "Joint optimization of handling devices and spatial layout, compared with sequential approach."
+    },
+    {
+      "id": "S452",
+      "name": "Grain harvesting, storage and distribution DSS (2021)",
+      "url": "https://doi.org/10.1016/j.knosys.2021.107037",
+      "scope": "Discrete-time harvest logistics with moisture, quality, weather and storage alternatives; full replication pending."
+    },
+    {
+      "id": "S453",
+      "name": "FAO Farm structures in tropical climates (1988)",
+      "url": "https://www.fao.org/4/s1250e/s1250e00.htm",
+      "scope": "Broad historical engineering reference: farmstead, structures, thermal environment, water, workshops, crop storage and external facilities; not current local design code."
+    },
+    {
+      "id": "S454",
+      "name": "HSE Safe workplace transport in agriculture",
+      "url": "https://www.hse.gov.uk/agriculture/topics/machinery/farm-vehicles-1.htm",
+      "scope": "Vehicle/pedestrian segregation, suitable equipment, reduced reversing and safe site planning; jurisdiction-specific guidance."
+    },
+    {
+      "id": "S455",
+      "name": "HSE Reversing",
+      "url": "https://www.hse.gov.uk/workplacetransport/information/reversing.htm",
+      "scope": "Drive-through loading/unloading and one-way layouts; qualitative screening, not universal dimensions."
+    },
+    {
+      "id": "S456",
+      "name": "GIANTS PlaceablePlacement v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=753&version=script",
+      "scope": "Overlap, ownership, snapping, orientation and test areas; runtime calls require probe."
+    },
+    {
+      "id": "S457",
+      "name": "GIANTS Placeable v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=66&class=591&version=script",
+      "scope": "Placement lifecycle, leveling, owned objects, physics and registration. Direct transform is not safe relocation."
+    },
+    {
+      "id": "S458",
+      "name": "GIANTS PlaceableSilo v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=761&version=engine",
+      "scope": "Fill levels and storage; not permission for direct stock writes."
+    },
+    {
+      "id": "S459",
+      "name": "GIANTS PlaceableBunkerSilo v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=712&version=script",
+      "scope": "Bunker snapping, overlap handling, ownership and sale lifecycle."
+    },
+    {
+      "id": "S460",
+      "name": "GIANTS PlaceableSiloExtension v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=762&version=engine",
+      "scope": "Storage extensions and placement validation; shared capacity semantics require runtime tests."
+    },
+    {
+      "id": "S461",
+      "name": "GIANTS PlaceableHusbandryPallets v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=738&version=engine",
+      "scope": "Spawn blockage, pending production and output handling; observe real effect."
+    },
+    {
+      "id": "S462",
+      "name": "Construction Helper ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=361863&title=fs2025",
+      "scope": "Coordinates and local/global grid snapping; described behavior, no source license audit."
+    },
+    {
+      "id": "S463",
+      "name": "Universal Map Editor ModHub",
+      "url": "https://farming-simulator.com/mod.php?mod_id=374981&title=fs2025",
+      "scope": "Selected live object relocation, protected infrastructure and server-admin restrictions; not arbitrary map editing."
+    },
+    {
+      "id": "S464",
+      "name": "Maps4FS repository",
+      "url": "https://github.com/ZenJakey/maps4fs",
+      "scope": "Real elevation/OSM map templates and splines; inspect license and pinned snapshot before reuse."
+    },
+    {
+      "id": "S465",
+      "name": "Maps4FS final release notice",
+      "url": "https://maptoplay.com/mods/maps4fs-windows",
+      "scope": "Publisher reports original project retired; avoid relying on unsupported binary."
+    },
+    {
+      "id": "S466",
+      "name": "MapToPlay FS export workflow",
+      "url": "https://maptoplay.com/docs/farming-simulator/workflow",
+      "scope": "External map authoring and required GIANTS Editor handoff; optional only, offline alternative needed."
+    },
+    {
+      "id": "S467",
+      "name": "MapToPlay FS export and GIANTS Editor",
+      "url": "https://maptoplay.com/docs/farming-simulator/export-and-giants-editor",
+      "scope": "Source-layer export, snapshot capture, attribution, editor save, fresh savegame test; autogeneration limitations."
+    },
+    {
+      "id": "S468",
+      "name": "MapToPlay editor tools",
+      "url": "https://www.maptoplay.com/docs/editor/tools",
+      "scope": "Road and bridge authoring affordances; not runtime path or structural validity."
+    },
+    {
+      "id": "S469",
+      "name": "GIANTS mapping tutorials",
+      "url": "https://gdn.giants-software.com/videoTutorials2.php?LANGUAGE=de&c=7&p=0",
+      "scope": "Official base, terrain, fields, farmland, shops, streets, splines, missions, audio and procedural placement lessons."
+    },
+    {
+      "id": "S470",
+      "name": "GIANTS documentation and tool index",
+      "url": "https://gdn.giants-software.com/documentation.php",
+      "scope": "Editor, exporters, TestRunner, scripting and asset creation; version matching and license required."
+    },
+    {
+      "id": "S98",
+      "name": "GIANTS FS25 LuaDoc root v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php",
+      "scope": "52 script and 33 engine category labels used for documentary census, not runtime enumeration."
+    },
+    {
+      "id": "S471",
+      "name": "GIANTS HandTool v1.20 category",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=45&class=510&version=script",
+      "scope": "Player tool family includes chainsaw, hands, flashlight, horse brush, pressure wash lance and spray can."
+    },
+    {
+      "id": "S472",
+      "name": "GIANTS BeehiveSystem v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=66&class=590&version=script",
+      "scope": "Hive registry, influence factor, honey outputs and pallet spawner."
+    },
+    {
+      "id": "S473",
+      "name": "GIANTS BoatyardActivatable v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=9&class=161&version=script",
+      "scope": "Purchase request when available, no authority for arbitrary boatyard changes."
+    },
+    {
+      "id": "S474",
+      "name": "GIANTS FerryActivatable v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=34&class=402&version=script",
+      "scope": "Activation preconditions and normal start; ferry capacity and boarding still need probes."
+    },
+    {
+      "id": "S475",
+      "name": "GIANTS AbstractMission v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=59&class=560&version=script",
+      "scope": "Mission status, completion, reward and permission semantics; no independent invented mission payouts."
+    },
+    {
+      "id": "S476",
+      "name": "GIANTS RollercoasterActivatable v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=70&class=603&version=script",
+      "scope": "Seat and player-entry request; preserve leisure agency and manual participation."
+    },
+    {
+      "id": "S144",
+      "name": "GIANTS ShipSystem v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=74&class=604&version=script",
+      "scope": "Spline and crossing registries; not proof of steerable vessel support."
+    },
+    {
+      "id": "S477",
+      "name": "GIANTS GuidedTourManager v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=44&class=509&version=script",
+      "scope": "Goals, actions, progress and savegame data; optional human onboarding."
+    },
+    {
+      "id": "S97",
+      "name": "GIANTS specializations index v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=616&version=script",
+      "scope": "Documented specializations including facilities, energy, animal, vineyard and field systems; class names not runtime capabilities."
+    },
+    {
+      "id": "S478",
+      "name": "GIANTS official FS25 feature and crop inventory",
+      "url": "https://farming-simulator.com/about.php?platform=xbs",
+      "scope": "Base-game marketing inventory of animals, crops, machines, weather, construction and GPS; PC-specific and DLC discovery separate."
+    },
+    {
+      "id": "S479",
+      "name": "GIANTS FS25 DLC catalogue",
+      "url": "https://www.farming-simulator.com/dlc.php?campaignIndex=6&country=gb&lang=en",
+      "scope": "Official evolving catalogue; content and regional availability must be detected, not assumed."
+    },
+    {
+      "id": "S480",
+      "name": "Deadwood The Next Chapter ModHub map",
+      "url": "https://farming-simulator.com/mod.php?mod_id=355739&title=fs2025",
+      "scope": "Example custom crops, mineral/oil/fuel/gold fill types, missions, quarry and constructibles; feature description only."
+    },
+    {
+      "id": "S481",
+      "name": "IFC 4.3.2 documentation introduction",
+      "url": "https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/content/introduction.htm",
+      "scope": "Reference/alignment/design transfer views; optional future exchange, no automatic building approval."
+    }
+  ],
+  "new_entries": 35,
+  "prior_sources_reused": 3,
+  "scope": "Public documentation, abstracts, catalogue descriptions; no full systematic review."
+}

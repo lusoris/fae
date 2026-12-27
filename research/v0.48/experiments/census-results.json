@@ -1,0 +1,46 @@
+{
+  "coverage": {
+    "fixtures": 300,
+    "states": {
+      "failed": 1372,
+      "not_applicable": 1354,
+      "unknown_applicability": 1330,
+      "unsupported": 1349,
+      "untested": 1383,
+      "verified": 1334
+    },
+    "tested_only_higher_than_known_applicable_cases": 278,
+    "total_pairs": 8122
+  },
+  "mismatches": 0,
+  "runtime_tests": 0,
+  "scanner": {
+    "descriptor_reads": 2,
+    "expected_outcomes": {
+      "bad.zip": "BadZipFile",
+      "broken_xml.zip": "ParseError",
+      "collision.zip": "ambiguous_or_unsafe_member",
+      "doctype.zip": "xml_declaration_refused",
+      "encoding.zip": "unsupported_encoding",
+      "external": "symlink_descriptor",
+      "missing.zip": "missing_descriptor",
+      "opaque.dlc": "opaque_or_unsupported_package",
+      "oversize.zip": "descriptor_limit",
+      "symlink.zip": "symlink_package",
+      "traversal.zip": "ambiguous_or_unsafe_member",
+      "unpacked": null,
+      "valid.zip": null,
+      "wrong_root.zip": "unexpected_root"
+    },
+    "fixture_count": 14,
+    "not_inspected": 12,
+    "runtime_observations": 0
+  },
+  "scope": "synthetic descriptor fixtures, session-index permutations and coverage accounting only",
+  "session": {
+    "lookups": 600,
+    "semantic_correct": 600,
+    "sessions": 120,
+    "stale_index_wrong": 480
+  }
+}

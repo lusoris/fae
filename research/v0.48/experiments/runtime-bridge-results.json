@@ -1,0 +1,29 @@
+{
+  "delta": {
+    "blind_latest_unsafe_final": 14647,
+    "histories": 32768,
+    "invalid_final": 6144,
+    "transitions": 163840
+  },
+  "fs25_runtime_tests": 0,
+  "mismatches": 0,
+  "queue": {
+    "coalesced": 30244,
+    "fifo_age": 753086,
+    "fifo_peak": 229,
+    "fifo_sent": 43087,
+    "fifo_stale": 41962,
+    "fixtures": 160,
+    "receipt_admitted": 15318,
+    "receipt_delivered": 14309,
+    "receipt_peak": 8,
+    "receipt_pending": 1009,
+    "receipt_refused": 6250,
+    "slot_age": 11911,
+    "slot_sent": 32220,
+    "slot_stale": 0,
+    "slots_peak": 9,
+    "tick_comparisons": 14400
+  },
+  "scope": "synthetic full-sample telemetry, reserved receipt lane, abstract sequential delta semantics only"
+}

@@ -1,0 +1,233 @@
+{
+  "version": "0.17",
+  "status": "Targeted source screen; no runtime, pinned dependency audit or full-text appraisal.",
+  "sources": [
+    {
+      "id": "S651",
+      "title": "FS25 Community LUADOC AbstractMission",
+      "url": "https://umbraprior.github.io/FS25-Community-LUADOC/script/Missions/AbstractMission/",
+      "evidence": "Community mirror shows server settlement at dismiss and reward deductions; corroborate with exact installed engine, no direct calls or code reuse."
+    },
+    {
+      "id": "S652",
+      "title": "GIANTS FarmlandManager v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=25&class=214&version=engine",
+      "evidence": "Ownership and access queries; land title is not a universal permission for every operation."
+    },
+    {
+      "id": "S653",
+      "title": "Better Contracts ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?country=us&lang=en&mod_id=307829",
+      "evidence": "Published v1.3.0.7 description: generation, sort, optional completion, exclusions and discounts; exact installed version needed."
+    },
+    {
+      "id": "S654",
+      "title": "Better Contracts repository",
+      "url": "https://github.com/mmtrx/fs25_bettercontracts",
+      "evidence": "GPL-3.0 declared; source adapter candidate, not approved dependency."
+    },
+    {
+      "id": "S655",
+      "title": "Better Contracts main source inspection",
+      "url": "https://github.com/mmtrx/FS25_BetterContracts/blob/main/betterContracts.lua",
+      "evidence": "Moving main branch: config for reward/lease/mission limits, penalty, delivery fractions; price and extra kept harvest estimate. No pinned commit or runtime audit."
+    },
+    {
+      "id": "S656",
+      "title": "Supply and Transport Contracts ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=311954&title=fs2025",
+      "evidence": "Fixed price/reward, delivery deadline, missing product cost; changelog illustrates game-update risk."
+    },
+    {
+      "id": "S657",
+      "title": "Invoices ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?country=au&lang=en&mod_id=353530",
+      "evidence": "Farm-to-farm invoice proposals, status, adjustable prices and VAT; physical consumables must be ejected; provider owns transfers."
+    },
+    {
+      "id": "S658",
+      "title": "Invoices repository documentation",
+      "url": "https://github.com/Squallqt/FS25_Invoices/blob/main/README.md",
+      "evidence": "Author-described work units, products, vehicle and consumable transfers on payment, save/MP sync and integration with Red Tape. No license grant assumed."
+    },
+    {
+      "id": "S659",
+      "title": "Invoices Production Sales ModHub",
+      "url": "https://farming-simulator.com/mod.php?mod_id=373258&title=fs2025",
+      "evidence": "Offered quantities limited by physical stock; paid bulk loading/pallet ownership transfer and grouped paid invoices; requires Invoices >=1.2."
+    },
+    {
+      "id": "S660",
+      "title": "Invoice VAT Account ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=373914&title=fs2025",
+      "evidence": "Selectable farm receives tax amount; conflicts with assumptions that VAT is always an external sink."
+    },
+    {
+      "id": "S661",
+      "title": "Red Tape ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?country=us&lang=en&mod_id=343291",
+      "evidence": "Optional simulated schemes, policy, taxes and fines; not actual jurisdiction law."
+    },
+    {
+      "id": "S662",
+      "title": "Farm Reputation ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=367320",
+      "evidence": "Requires Better Contracts; per-counterparty progression and delayed bonuses; installed rules authoritative."
+    },
+    {
+      "id": "S663",
+      "title": "Farm Reputation repository",
+      "url": "https://github.com/Narbenstahl/FS25_FarmReputation",
+      "evidence": "All Rights Reserved described; no modification/redistribution without permission. Integration behavior only."
+    },
+    {
+      "id": "S664",
+      "title": "Custom Used Market ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=374002&title=fs2025",
+      "evidence": "Server-side configurable offer generation and expiry; purchase must revalidate current offer."
+    },
+    {
+      "id": "S665",
+      "title": "Rent Your Field ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=356641",
+      "evidence": "Simulated lease receipts, duration and early-exit penalties; observe access and land effects separately."
+    },
+    {
+      "id": "S666",
+      "title": "Buy Leased Equipment ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=374956&title=fs2025",
+      "evidence": "Time/hour-dependent purchase discount; do not hardcode generic lease rules."
+    },
+    {
+      "id": "S667",
+      "title": "Extended Leasing ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?country=us&lang=en&mod_id=303054&title=fs2025",
+      "evidence": "Return condition/cleaning costs and deposit refund; coordinate with maintenance effects."
+    },
+    {
+      "id": "S668",
+      "title": "EU Farm Sustainability Data Network",
+      "url": "https://agriculture.ec.europa.eu/data-and-analysis/farm-structures-and-economics/fsdn_en",
+      "evidence": "Harmonized farm economic data aggregated by size, region and farm type; sustainability scope expanding, not farm-specific data."
+    },
+    {
+      "id": "S669",
+      "title": "USDA ERS Farm Sector Income and Finances",
+      "url": "https://ers.usda.gov/topics/farm-economy/farm-sector-income-finances",
+      "evidence": "US farm-sector receipts, income, wealth and ratios; aggregate scope, separate business-level calibration."
+    },
+    {
+      "id": "S670",
+      "title": "USDA ERS commodity costs and returns",
+      "url": "https://www.ers.usda.gov/data-products/commodity-costs-and-returns",
+      "evidence": "Regional/crop/livestock economic series; forecasts labeled separately."
+    },
+    {
+      "id": "S671",
+      "title": "USDA ERS commodity cost methodology",
+      "url": "https://www.ers.usda.gov/data-products/commodity-costs-and-returns/documentation",
+      "evidence": "Crop production accounts exclude marketing/storage; paid and imputed costs distinguished; reconcile before combining."
+    },
+    {
+      "id": "S672",
+      "title": "USDA ERS financial ratios",
+      "url": "https://www.ers.usda.gov/data-products/farm-income-and-wealth-statistics/documentation-for-the-farm-sector-financial-ratios",
+      "evidence": "Profitability, liquidity and efficiency metrics require consistent accounting and unpaid labor basis."
+    },
+    {
+      "id": "S673",
+      "title": "Iowa State machinery cost calculator",
+      "url": "https://www.card.iastate.edu/tools/ag-decision-maker/farm-machinery-costs/machinery_cost_calculator.htm",
+      "evidence": "Capital recovery, taxes, insurance, housing, fuel, repairs and labor; parameter assumptions are not universal."
+    },
+    {
+      "id": "S674",
+      "title": "Iowa State partial budgeting",
+      "url": "https://www.extension.iastate.edu/AGDm/wholefarm/html/c1-50.html",
+      "evidence": "Compare incremental income and costs including noncash labor/depreciation; independent methodological reference."
+    },
+    {
+      "id": "S675",
+      "title": "Iowa State cash flow budgeting",
+      "url": "https://www.extension.iastate.edu/AGDM/wholefarm/html/c3-15.html",
+      "evidence": "Operational calendar and expected timing of payments; separate from accrual profitability."
+    },
+    {
+      "id": "S676",
+      "title": "FAOSTAT agricultural producer prices dataset",
+      "url": "https://data.fao.org/catalog/dataset/47c17894-8ca1-4bd0-ba4d-6078e919e9b1",
+      "evidence": "Producer prices in local currencies/t and USD/t; CC-BY-4.0 listed, revision-specific metadata; no observations imported."
+    },
+    {
+      "id": "S677",
+      "title": "FAO prices definitions",
+      "url": "https://www.fao.org/prices/en",
+      "evidence": "Farm-gate vs wholesale vs retail basis differs; do not silently mix delivered and ex-farm prices."
+    },
+    {
+      "id": "S678",
+      "title": "UNIDROIT FAO IFAD contract farming guide overview",
+      "url": "https://www.unidroit.org/instruments/contract-farming/overview/",
+      "evidence": "Lifecycle, parties, obligations, nonperformance, remedies, duration and disputes; not legal advice or jurisdiction-complete."
+    },
+    {
+      "id": "S679",
+      "title": "FAO contract farming FAQ",
+      "url": "https://www.fao.org/in-action/contract-farming/about/frequently-asked-questions/en",
+      "evidence": "Quantity, quality, delivery, pricing and payment terms; contract schema candidates."
+    },
+    {
+      "id": "S680",
+      "title": "Rockafellar and Uryasev CVaR optimization",
+      "url": "https://doi.org/10.21314/jor.2000.038",
+      "evidence": "Tail-loss optimization framework; probability assumptions and calibration required."
+    },
+    {
+      "id": "S681",
+      "title": "Asaduzzaman two-stage stochastic crop planning (2026)",
+      "url": "https://ganit.bdmathsociety.org/article/?id=564",
+      "evidence": "Scenario-based resource allocation and recourse; abstract screen only, not reproduced."
+    },
+    {
+      "id": "S682",
+      "title": "OECD FAO Agricultural Outlook 2026–2035 methodology",
+      "url": "https://www.oecd.org/en/publications/oecd-fao-agricultural-outlook-2026-2035_47874669-en/full-report/methodology_4c323de7.html",
+      "evidence": "Global model-consistent conditional baseline, expert assumptions and partial stochastic analysis; no local sell-time oracle."
+    },
+    {
+      "id": "S683",
+      "title": "USDA Risk Management Agency Summary of Business",
+      "url": "https://www.rma.usda.gov/summary-business",
+      "evidence": "US insurance history by crop/region/program; not transferable coverage or pricing."
+    },
+    {
+      "id": "S684",
+      "title": "GIANTS PlaceableTrainSystem v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=765&version=engine",
+      "evidence": "Native sellGoods uses amount accepted by station and removes accepted fill amount from rail vehicle; no fake delivery."
+    },
+    {
+      "id": "S685",
+      "title": "GIANTS EnvironmentalScore v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=1&class=31&version=script",
+      "evidence": "Native economic effects hook sales and add revenue adjustment; do not apply environmental bonus twice."
+    },
+    {
+      "id": "S686",
+      "title": "Iowa State farm decision tools",
+      "url": "https://www.extension.iastate.edu/AGDM/decisiontools.html",
+      "evidence": "Lease arrangement, partial budgets and land-use decision tools; screen individual models before implementation."
+    }
+  ],
+  "prior_source_ids": [
+    "S380",
+    "S402",
+    "S403",
+    "S404",
+    "S405"
+  ],
+  "prior_exact_url_matches": [
+    "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=35&class=403&version=script",
+    "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=1&class=129&version=script"
+  ]
+}

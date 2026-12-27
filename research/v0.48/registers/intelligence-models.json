@@ -1,0 +1,167 @@
+{
+  "schema_version": "0.1",
+  "status": "candidate only; synthetic tests, no FS25 or model benchmarks",
+  "families": [
+    {
+      "id": "I01",
+      "name": "causal duration and queue prediction",
+      "owner": "M11/M08",
+      "sources": [
+        "S237",
+        "S238",
+        "S243"
+      ],
+      "decision": "physics baseline, group shrinkage, trees only on measurable gain",
+      "gates": [
+        "AI-01",
+        "AI-02",
+        "AI-04"
+      ]
+    },
+    {
+      "id": "I02",
+      "name": "throughput and inventory forecast",
+      "owner": "M11/M06",
+      "sources": [
+        "S251",
+        "S252",
+        "S253"
+      ],
+      "decision": "flow balance and observed native rules, delay if supported",
+      "gates": [
+        "AI-01",
+        "AI-02",
+        "AI-04"
+      ]
+    },
+    {
+      "id": "I03",
+      "name": "fuel, battery and wear estimation",
+      "owner": "M11",
+      "sources": [
+        "S254"
+      ],
+      "decision": "analytic/empirical baseline before regression; no effect ownership",
+      "gates": [
+        "AI-02",
+        "AI-04"
+      ]
+    },
+    {
+      "id": "I04",
+      "name": "prediction uncertainty",
+      "owner": "M11/M08",
+      "sources": [
+        "S239",
+        "S240",
+        "S241"
+      ],
+      "decision": "grouped calibration, explicit scope/unknown, interval validation",
+      "gates": [
+        "AI-03",
+        "AI-04"
+      ]
+    },
+    {
+      "id": "I05",
+      "name": "drift and anomaly monitoring",
+      "owner": "M11",
+      "sources": [
+        "S242",
+        "S243"
+      ],
+      "decision": "causal residual and configuration guards; frozen/fallback",
+      "gates": [
+        "AI-03",
+        "AI-07"
+      ]
+    },
+    {
+      "id": "I06",
+      "name": "demonstrations and operation templates",
+      "owner": "M11/M06/M04",
+      "sources": [
+        "S244",
+        "S245",
+        "S246",
+        "S250"
+      ],
+      "decision": "semantic recording and local frame, validate before activation",
+      "gates": [
+        "AI-05",
+        "AI-06",
+        "AI-07"
+      ]
+    },
+    {
+      "id": "I07",
+      "name": "residual and offline reinforcement learning",
+      "owner": "M11/M18",
+      "sources": [
+        "S247",
+        "S248",
+        "S249"
+      ],
+      "decision": "defer until baselines; isolated research only",
+      "gates": [
+        "AI-06",
+        "AI-07",
+        "AI-13"
+      ]
+    },
+    {
+      "id": "I08",
+      "name": "optional numeric inference runtime",
+      "owner": "M11/M10",
+      "sources": [
+        "S259",
+        "S260",
+        "S261"
+      ],
+      "decision": "compare simple evaluator and common runtime; bounded CPU",
+      "gates": [
+        "AI-02",
+        "AI-10",
+        "AI-11",
+        "AI-12"
+      ]
+    },
+    {
+      "id": "I09",
+      "name": "structured intent and explanation",
+      "owner": "M13",
+      "sources": [
+        "S256",
+        "S257",
+        "S258",
+        "S262",
+        "S263",
+        "S264",
+        "S265",
+        "S266",
+        "S267",
+        "S268"
+      ],
+      "decision": "rules and typed UI always available; select SLM after semantic and license gates",
+      "gates": [
+        "AI-08",
+        "AI-09",
+        "AI-10",
+        "AI-11",
+        "AI-12"
+      ]
+    },
+    {
+      "id": "I10",
+      "name": "real-world sensing and domain gap",
+      "owner": "M11/M15/M16",
+      "sources": [
+        "S255"
+      ],
+      "decision": "separate sensing/privileged data and validation; no hardware commands",
+      "gates": [
+        "AI-13"
+      ]
+    }
+  ]
+}

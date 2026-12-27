@@ -1,0 +1,492 @@
+{
+  "version": "0.48",
+  "date": "2026-11-29",
+  "baseline": "0.47",
+  "status": "material_discoveries_found_not_saturated",
+  "scope": "Targeted workforce, simultaneous supervision, competence and knowledge continuity review; no actual employment, native or safety qualification.",
+  "query_batches": [
+    {
+      "area": "Native provider quotas and wages",
+      "queries": [
+        "FS25 Farm Limit Manager",
+        "FS25 Hire A Worker",
+        "FS25 AIJobFieldWork AIJobConveyor price and limits"
+      ],
+      "disposition": "Documented interface and listing only; no native execution."
+    },
+    {
+      "area": "Multi-skilled and supervised workforce",
+      "queries": [
+        "multi-skilling scheduling review",
+        "human robot collaboration task allocation 2026",
+        "cross-trained workers two-stage stochastic program"
+      ],
+      "disposition": "Extend resource bundles and absence recourse, not a new solver."
+    },
+    {
+      "area": "Competence, knowledge and continuity",
+      "queries": [
+        "ISO 10015 30201 30401 22301 status",
+        "HSE shift handover",
+        "OSHA education training",
+        "HSE shift work"
+      ],
+      "disposition": "Preserve scope, editions, evidence and current authority; no compliance claim."
+    }
+  ],
+  "new_source_ids": [
+    "S1158",
+    "S1159",
+    "S1160",
+    "S1161",
+    "S1162",
+    "S1163",
+    "S1164",
+    "S1165",
+    "S1166",
+    "S1167",
+    "S1168",
+    "S1169",
+    "S1170",
+    "S1171",
+    "S1172",
+    "S1173"
+  ],
+  "reused_sources": [
+    "S74",
+    "S77",
+    "S929",
+    "S1013"
+  ],
+  "findings": [
+    {
+      "id": "DJ01",
+      "title": "Provider-specific workforce quota and admission lifecycle",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G01",
+        "G03",
+        "G06",
+        "G12",
+        "G13",
+        "G26",
+        "G35"
+      ],
+      "packages": [
+        "P01",
+        "P04",
+        "P05",
+        "P08",
+        "P11",
+        "P12"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M10",
+        "M14",
+        "M17"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K06",
+        "K08",
+        "K09",
+        "K10",
+        "K11",
+        "K12",
+        "K16",
+        "K19"
+      ],
+      "existing_operations": [
+        "observe_ambient_worker_identity",
+        "cooperative_control",
+        "contract_accept_authorized"
+      ],
+      "sources": [
+        "S74",
+        "S929",
+        "S1013",
+        "S1158",
+        "S1159",
+        "S1160",
+        "S1161"
+      ],
+      "novelty": "Provider quota, pending admission, cap-change policy and native worker/contract settlement are separate."
+    },
+    {
+      "id": "DJ02",
+      "title": "Simultaneous staffing, competence and supervision capacity",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G06",
+        "G09",
+        "G13",
+        "G24",
+        "G25",
+        "G26",
+        "G30",
+        "G35",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P05",
+        "P08",
+        "P10",
+        "P11",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M10",
+        "M14",
+        "M15",
+        "M16",
+        "M17"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K06",
+        "K09",
+        "K10",
+        "K11",
+        "K12",
+        "K15",
+        "K16",
+        "K17",
+        "K18",
+        "K19"
+      ],
+      "existing_operations": [
+        "mobile_technician_dispatch",
+        "cooperative_control",
+        "release_activity_reservation_explicitly"
+      ],
+      "sources": [
+        "S77",
+        "S1162",
+        "S1163",
+        "S1172",
+        "S1173"
+      ],
+      "novelty": "Supervision and direct work compete for the same time-scoped qualified resources; evidence, consent and capacity differ."
+    },
+    {
+      "id": "DJ03",
+      "title": "Cross-training and absence-resilient service continuity",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G06",
+        "G09",
+        "G12",
+        "G13",
+        "G24",
+        "G25",
+        "G30",
+        "G36",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P08",
+        "P11",
+        "P12",
+        "P14",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M10",
+        "M11",
+        "M15",
+        "M16",
+        "M18"
+      ],
+      "facets": [
+        "K01",
+        "K06",
+        "K09",
+        "K10",
+        "K11",
+        "K12",
+        "K13",
+        "K17",
+        "K18",
+        "K20"
+      ],
+      "existing_operations": [
+        "mobile_technician_dispatch",
+        "schedule_authorized_time_off",
+        "energy_capacity_plan"
+      ],
+      "sources": [
+        "S1162",
+        "S1164",
+        "S1165",
+        "S1166",
+        "S1169",
+        "S1170"
+      ],
+      "novelty": "Training and absence recourse need separate evidence, simultaneous role feasibility and resource commitments."
+    },
+    {
+      "id": "DJ04",
+      "title": "Versioned organizational knowledge and responsibility handover",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G06",
+        "G09",
+        "G24",
+        "G25",
+        "G26",
+        "G28",
+        "G30",
+        "G32",
+        "G34",
+        "G35",
+        "G38"
+      ],
+      "packages": [
+        "P04",
+        "P05",
+        "P08",
+        "P14",
+        "P15",
+        "P16",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M10",
+        "M13",
+        "M14",
+        "M16",
+        "M17",
+        "M18"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K06",
+        "K07",
+        "K09",
+        "K11",
+        "K12",
+        "K15",
+        "K16",
+        "K18",
+        "K19",
+        "K20"
+      ],
+      "existing_operations": [
+        "handover",
+        "explicit_replan_handback",
+        "scoped_observer_revocation"
+      ],
+      "sources": [
+        "S1167",
+        "S1168",
+        "S1171",
+        "S1172"
+      ],
+      "novelty": "Responsibility and scoped knowledge transfer, procedure versions and incoming cross-check do not confer a control lease."
+    }
+  ],
+  "candidate_operation_refinements": [
+    {
+      "id": "DJ-OP01",
+      "finding": "DJ01",
+      "name": "record_native_workforce_quota",
+      "intent": "observation",
+      "related_legacy_operation": "observe_ambient_worker_identity",
+      "constraint": "Record exact provider, scope, revision, cap and observed active/pending counts.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DJ-OP02",
+      "finding": "DJ01",
+      "name": "review_quota_change_and_admission",
+      "intent": "verification",
+      "related_legacy_operation": "cooperative_control",
+      "constraint": "No inferred retroactive cancellation; qualify provider semantics and recheck at commit.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DJ-OP03",
+      "finding": "DJ01",
+      "name": "reconcile_workforce_service_cost",
+      "intent": "reconciliation",
+      "related_legacy_operation": "contract_accept_authorized",
+      "constraint": "Observed costs, actual service and settlement separate.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DJ-OP04",
+      "finding": "DJ02",
+      "name": "record_scoped_actor_capability_evidence",
+      "intent": "observation",
+      "related_legacy_operation": "mobile_technician_dispatch",
+      "constraint": "Evidence distinct from identity, preference, availability and permission.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DJ-OP05",
+      "finding": "DJ02",
+      "name": "plan_joint_human_robot_role_bundle",
+      "intent": "planning",
+      "related_legacy_operation": "cooperative_control",
+      "constraint": "Reserve distinct roles, time and supervision capacity; no actual control.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DJ-OP06",
+      "finding": "DJ02",
+      "name": "review_staffing_conflict_and_player_intent",
+      "intent": "verification",
+      "related_legacy_operation": "release_activity_reservation_explicitly",
+      "constraint": "Respect explicit consent and no forced delegation or person scoring.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DJ-OP07",
+      "finding": "DJ03",
+      "name": "propose_scoped_cross_training_scenario",
+      "intent": "planning",
+      "related_legacy_operation": "mobile_technician_dispatch",
+      "constraint": "Fictional training cost, time and potential skill; not qualification.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DJ-OP08",
+      "finding": "DJ03",
+      "name": "review_absence_resilient_staffing",
+      "intent": "verification",
+      "related_legacy_operation": "schedule_authorized_time_off",
+      "constraint": "Compare scenario-specific simultaneous matching, not headcount.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DJ-OP09",
+      "finding": "DJ03",
+      "name": "plan_continuity_recourse",
+      "intent": "planning",
+      "related_legacy_operation": "energy_capacity_plan",
+      "constraint": "Retain service-level and resource dependencies; explicit permitted recourse.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DJ-OP10",
+      "finding": "DJ04",
+      "name": "record_versioned_responsibility_handover",
+      "intent": "observation",
+      "related_legacy_operation": "handover",
+      "constraint": "Scope, procedure, open commitments, incoming/outgoing role and revision.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DJ-OP11",
+      "finding": "DJ04",
+      "name": "verify_handover_readiness",
+      "intent": "verification",
+      "related_legacy_operation": "explicit_replan_handback",
+      "constraint": "Acknowledgement not authority; actual state and current evidence required.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DJ-OP12",
+      "finding": "DJ04",
+      "name": "review_scoped_procedure_access",
+      "intent": "verification",
+      "related_legacy_operation": "scoped_observer_revocation",
+      "constraint": "Authorized projection, current version and offline availability; no personal surveillance.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    }
+  ],
+  "gate_routes": {
+    "DJ-G01": "DJ01",
+    "DJ-G02": "DJ01",
+    "DJ-G03": "DJ01",
+    "DJ-G04": "DJ02",
+    "DJ-G05": "DJ02",
+    "DJ-G06": "DJ02",
+    "DJ-G07": "DJ02",
+    "DJ-G08": "DJ03",
+    "DJ-G09": "DJ03",
+    "DJ-G10": "DJ03",
+    "DJ-G11": "DJ04",
+    "DJ-G12": "DJ04",
+    "DJ-G13": "DJ04",
+    "DJ-G14": null
+  },
+  "closure": {
+    "successive_zero_material_passes": 0,
+    "saturated": false,
+    "prior_five_partial_tracks": [
+      "G01",
+      "G02",
+      "G03",
+      "G30",
+      "G38"
+    ],
+    "controller_submissions": 0,
+    "production_gates_closed": 0
+  },
+  "evidence_overlay": {
+    "path": "experiments/discovery-j-workforce-results.json",
+    "sha256": "23de582c8f4ebb885bf1232db2e13dff89beb0c9bd5826b6499719af7249e389",
+    "script": "experiments/discovery_j_workforce_oracle.py",
+    "script_sha256": "9307aa25b78409516386d67c5c16f3aa8db3c87c0d22f8aacc764a9ee356efdf",
+    "kind": "numerical_reference",
+    "status": "executed_twice_identical_bytes",
+    "candidate_packages": [
+      "P03",
+      "P04",
+      "P05",
+      "P08",
+      "P11",
+      "P12",
+      "P14",
+      "P17"
+    ]
+  },
+  "pass": "J"
+}

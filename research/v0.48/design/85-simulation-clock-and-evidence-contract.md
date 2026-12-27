@@ -1,0 +1,19 @@
+# Phase XXIII — simulation and evidence contract refinement
+
+Additive to 12, 20, 35, 59 and 79. No new mandatory modules. M01 types, M02 observation state, M06 lifecycle/receipts, M07 resource reservations, M08 planning, M10 leases and recovery, M14 native effects, M15 independent simulation, M18 benchmark/evidence.
+
+## Identity and temporal domains
+
+Scenario identity = immutable input snapshot digest + schema/model/provider/build identities + parameter and seed manifest + clock/calendar mapping + branch identifier. Distinguish observation time UTC, native physics dt, native game calendar, monotonic host authority time, model-specific forecast clock and measured wall time. Every duration specifies unit, basis and owning provider. Calendar changes/sleep/time-scale changes are observed or explicitly authorized events; a native clock jump triggers reconciliation, not retroactive physical effects. No LLM or forecast owns clocks/leases. Reset/reload changes epoch and revokes commands, not physical custody. Preserve human mode and local authority independently of game calendar.
+
+## Scheduler envelope
+
+Event = scenario, epoch, time, ordering policy revision, stable semantic ID, causal parent IDs, payload and provider, observed vs simulated label. Stable order within simultaneous-time conflicts must follow declared dependency/policy; reject ambiguous noncommuting events without rule. At each step choose earliest external event, model internal event or safe max step and synchronize; model may return earlier, and unsupported rollback/coupling is explicit. Track committed horizon and causal frontier; prevent stepping past unknown events in strict mode. Bounded zero-time iteration and max work per call. Parallel independent branches first; deterministic reductions and serial equivalence required for parallel dependent execution. Do not publish partially committed coupling steps. No claim of deterministic native physics.
+
+## Snapshot and restart
+
+Versioned branch snapshot includes canonical state, pending events/cursor, model internal states, random stream identifiers/counters, outstanding reservations and unknown outcomes, clock bases, provider versions, last committed receipt and digest. Independent simulation can restore its own validated state; never apply this rollback to live backend effects. If a provider cannot serialize, declare replay from earlier point, unavailable restart, or conservative approximation. Write checkpoints atomically after bounded safe point, validate digest plus trust/scope, schema, version and invariants; record migrations. On actual engine restart reconcile observations and native receipts, never resubmit unknown committed transactions automatically. Test crash before/after effect and persistence, not just in-memory restore. Export proposal, not live commands; verify new game/real snapshot before adoption.
+
+## Evidence envelope
+
+M18 records claim ID, scope and scenario, input/artifact hashes, exact command, versions, runtime environment, model fidelity, clock mapping, seed design, metric definition/unit, acceptance thresholds, outcome including failures, raw output, limitations and independent reviewer status. Keep immutable originals and versioned transforms, acquisition and license metadata, train/test group split, metrics and confidence/sensitivity. Reproducible self-run is not independent reproduction or real-world validation. Use M18 adapters to Archeion and existing project tooling after G38 qualification. Tests and oracles intentionally independent of implementation; no new generic hash/files/agent/CI framework. No automatic overwrite of prior claims; new receipts supersede with reason. Never package proprietary game assets or private real data without permission. Rendering and media optional, headless no mandatory GPU.

@@ -1,0 +1,188 @@
+{
+  "version": "0.28",
+  "scope": "Targeted abstract/full-text excerpt and project-file screening; not systematic review, replication, or licence qualification.",
+  "sources": [
+    {
+      "id": "S905",
+      "title": "AntBot: six-legged robot homing (2019)",
+      "url": "https://pubmed.ncbi.nlm.nih.gov/33137736/",
+      "evidence": "Prototype with 14 optical pixels; mean homing error as small as 0.67% under suitable lighting. Not tractor accuracy or a complete collision sensor.",
+      "mechanism": "B09",
+      "previously_registered": false
+    },
+    {
+      "id": "S906",
+      "title": "Passive water ascent in a tall scalable synthetic tree (2020)",
+      "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC6959229/",
+      "evidence": "19 millimetric conduits and nanoporous evaporative element, ascent above 3 m; evaporation/flow regimes. Not free energy or proof of irrigation throughput.",
+      "mechanism": "B16",
+      "previously_registered": false
+    },
+    {
+      "id": "S907",
+      "title": "Underground water extraction using synthetic trees (2026)",
+      "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC13523758/",
+      "evidence": "Water-saturated soil, evaporative leaf and condensing still with controlled heat; hydraulic model; not dry-land extraction yield.",
+      "mechanism": "B16",
+      "previously_registered": false
+    },
+    {
+      "id": "S908",
+      "title": "Multistage gradient bioinspired riblets (2023)",
+      "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC9996761/",
+      "evidence": "Flexible riblets: maximum 16.8% drag reduction at 0.5 m/s and 69.6% reduced Chlorella adhesion area in reported tests; no general component or lifetime savings.",
+      "mechanism": "B16",
+      "previously_registered": false
+    },
+    {
+      "id": "S909",
+      "title": "Experimental studies of bioinspired shark denticles (2024)",
+      "url": "https://doi.org/10.1093/icb/icae086",
+      "evidence": "Geometry and boundary-layer interaction vary across denticles; compare operating regimes and substrate; no automatic transfer.",
+      "mechanism": "B16",
+      "previously_registered": false
+    },
+    {
+      "id": "S910",
+      "title": "Lotus self-cleaning revisited (2026)",
+      "url": "https://doi.org/10.1007/s00425-026-04937-9",
+      "evidence": "Perspective by original investigator on roughness, adhesion, water repellency and unresolved removal physics. Superhydrophobicity alone not cleaning performance.",
+      "mechanism": "B16",
+      "previously_registered": false
+    },
+    {
+      "id": "S911",
+      "title": "Biomimetic vibrissal sensing for robots (2011)",
+      "url": "https://pubmed.ncbi.nlm.nih.gov/21969690/",
+      "evidence": "Shrewbot demonstrates active whisker contact sensing and low-latency movement adaptation; not safe stand-alone vehicle sensing.",
+      "mechanism": "B16",
+      "previously_registered": false
+    },
+    {
+      "id": "S912",
+      "title": "Biomimetic multimodal whisker sensor (2026 pre-proof)",
+      "url": "https://doi.org/10.1016/j.sna.2026.118463",
+      "evidence": "Strain-based contact localization and airflow estimates; mobile robot demonstrations. Pre-proof, not independently replicated.",
+      "mechanism": "B16",
+      "previously_registered": false
+    },
+    {
+      "id": "S913",
+      "title": "Bone-inspired microarchitectures achieve enhanced fatigue life (2019)",
+      "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC6900498/",
+      "evidence": "Transverse struts in bone-derived printed models increased fatigue life 10–100x; 5–9x in synthetic microlattices. Specimen geometry/material/loading-specific; not full-scale machine lifetime.",
+      "mechanism": "B11",
+      "previously_registered": false
+    },
+    {
+      "id": "S914",
+      "title": "Briat et al. antithetic integral feedback (2016)",
+      "url": "https://doi.org/10.1016/j.cels.2016.01.004",
+      "evidence": "Mathematical biomolecular homeostasis motif under stated conditions; conventional feedback remains engineering comparator.",
+      "mechanism": "B12",
+      "previously_registered": false
+    },
+    {
+      "id": "S915",
+      "title": "Aoki et al. biomolecular integral controller (2019)",
+      "url": "https://www.nature.com/articles/s41586-019-1321-1",
+      "evidence": "Engineered growth-rate control and adaptation in E. coli; no direct transfer to machinery or field safety.",
+      "mechanism": "B12",
+      "previously_registered": false
+    },
+    {
+      "id": "S916",
+      "title": "Ohkubo et al. shoot-to-root mobile polypeptides (2017)",
+      "url": "https://www.nature.com/articles/nplants201729",
+      "evidence": "Nitrogen-deficit signal up, descending CEPD and local nitrate gate in Arabidopsis; mapped to existing 20 Watts C-207/Candidate 013; no new optimizer claim.",
+      "mechanism": "B12",
+      "previously_registered": false
+    },
+    {
+      "id": "S917",
+      "title": "Bacteria-based concrete repair field pilot (2015)",
+      "url": "https://www.sciencedirect.com/science/article/pii/S2214509514000333",
+      "evidence": "Parking garage repair: reduced leakage and better freeze/thaw resistance in treated specimens; pilot, long-term performance unresolved; no strength restoration or safety claim.",
+      "mechanism": "B14",
+      "previously_registered": false
+    },
+    {
+      "id": "S918",
+      "title": "Microbial self-healing in aged concrete (2026)",
+      "url": "https://doi.org/10.1016/j.conbuildmat.2026.145408",
+      "evidence": "One-year cured concrete: reported 93% area closure for 300 micrometre crack after 28 days; closure does not establish restored structural capacity or service-life extension.",
+      "mechanism": "B14",
+      "previously_registered": false
+    },
+    {
+      "id": "S919",
+      "title": "Miklosovic et al. leading-edge tubercles (2004)",
+      "url": "https://doi.org/10.1063/1.1688341",
+      "evidence": "Wind tunnel scale-model flipper stall-angle delay about 40%; not general fan, turbine or vessel efficiency.",
+      "mechanism": "B18",
+      "previously_registered": false
+    },
+    {
+      "id": "S920",
+      "title": "20 Watts fungal resource allocation audit",
+      "url": "https://github.com/tekmora/20-watts-was-enough/blob/main/research/audits/2026-08-05-fungal-networks-resource-allocation.md",
+      "evidence": "Existing project audit retains Candidate 001 and 013, containment stress under 005; no new principle. Blob receipt recorded, branch mutable.",
+      "mechanism": "B03",
+      "previously_registered": false
+    },
+    {
+      "id": "S921",
+      "title": "20 Watts Candidate 013 deficit-capability routing",
+      "url": "https://github.com/tekmora/20-watts-was-enough/blob/main/experiments/candidates/013-deficit-capability-routing.md",
+      "evidence": "Held composition; local joint capability gate, resource/communication budgets, centralized/backpressure/primal-dual comparators. Not accepted claim.",
+      "mechanism": "B12",
+      "previously_registered": false
+    },
+    {
+      "id": "S922",
+      "title": "Rhizomorph fungal mapping",
+      "url": "https://github.com/lusoris/rhizomorph/blob/main/docs/fungal-mapping.md",
+      "evidence": "All five mappings are analogies; three planned, two not designed; no measured gain. Existing ownership boundary.",
+      "mechanism": "B03",
+      "previously_registered": false
+    }
+  ],
+  "reused_source_ids": [
+    "S700",
+    "S701",
+    "S702",
+    "S705",
+    "S712",
+    "S713",
+    "S714",
+    "S715",
+    "S716",
+    "S717",
+    "S718",
+    "S719",
+    "S720",
+    "S721",
+    "S722"
+  ],
+  "new_source_entries": 18,
+  "project_file_receipts": [
+    {
+      "repo": "tekmora/20-watts-was-enough",
+      "path": "research/audits/2026-08-05-fungal-networks-resource-allocation.md",
+      "blob_sha": "c9a13687f5a0a4ef72a7503a718d42c0ba0e00fc",
+      "scope": "lines 1–95; mutable default branch, blob identity only"
+    },
+    {
+      "repo": "tekmora/20-watts-was-enough",
+      "path": "experiments/candidates/013-deficit-capability-routing.md",
+      "blob_sha": "a1432a13f34e7de0a176d250886914a453667e3c",
+      "scope": "lines 1–95; mutable default branch, blob identity only"
+    },
+    {
+      "repo": "lusoris/rhizomorph",
+      "path": "docs/fungal-mapping.md",
+      "blob_sha": "4124afbdc7db3c20ebc7f85edbfba6d2f61eb073",
+      "scope": "lines 1–95; mutable default branch, blob identity only"
+    }
+  ]
+}

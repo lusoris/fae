@@ -1,0 +1,98 @@
+{
+  "status": "PASS",
+  "scope": "synthetic reference only",
+  "calibration": {
+    "dt_s": 0.05,
+    "samples_per_train_and_test": 1200,
+    "test_is_separate_seed": true,
+    "configurations": {
+      "light": {
+        "true_gain": 0.93,
+        "true_tau_s": 0.2,
+        "fit_gain": 0.9316070128919043,
+        "fit_tau_s": 0.19795253454680994,
+        "heldout_free_run_rmse_rad_s": {
+          "nominal_instant": 0.1255449909115276,
+          "pooled": 0.12267970159286157,
+          "light_only": 0.0011911954784372427,
+          "per_configuration": 0.0011911954784372427
+        }
+      },
+      "loaded": {
+        "true_gain": 0.68,
+        "true_tau_s": 0.58,
+        "fit_gain": 0.6778790031001325,
+        "fit_tau_s": 0.5650489787791982,
+        "heldout_free_run_rmse_rad_s": {
+          "nominal_instant": 0.2183367218326322,
+          "pooled": 0.030916836936919895,
+          "light_only": 0.13972023434752762,
+          "per_configuration": 0.002026434121638636
+        }
+      },
+      "low_grip": {
+        "true_gain": 0.51,
+        "true_tau_s": 0.85,
+        "fit_gain": 0.49661490348464854,
+        "fit_tau_s": 0.8172376827285744,
+        "heldout_free_run_rmse_rad_s": {
+          "nominal_instant": 0.29502826092777734,
+          "pooled": 0.10680895089973153,
+          "light_only": 0.2208587148254843,
+          "per_configuration": 0.003319129785205225
+        }
+      }
+    },
+    "straight_only_fit_rejected": true,
+    "unseen_regime_old_light_rmse_rad_s": 0.28798597951089644,
+    "limitations": "Synthetic first-order generating model matches estimator family. OLS has errors-in-variables bias. No closed-loop or real FS25 performance claim."
+  },
+  "trailer": {
+    "initial_articulation_deg": 4.583662361046586,
+    "forward_reverse_after_4s_deg": {
+      "2.0": 0.6206562301483869,
+      "-2.0": 32.94800195802873
+    },
+    "analytic_error_rad": {
+      "2.0": 4.450859819593589e-12,
+      "-2.0": 2.1093338187228028e-10
+    },
+    "two_trailer_refinement_max_component_error": {
+      "dt_0.2": 3.783771207466202e-08,
+      "dt_0.05": 1.4579715212903466e-10
+    },
+    "two_trailer_lateral_constraint_residual_m_s": [
+      0.0,
+      0.0
+    ],
+    "reflection_symmetry_passed": true,
+    "limitations": "Ideal rigid planar bodies with one virtual axle per segment, no tire slip, no collisions, no joint limits, no stability or controller proof. Mixed-unit refinement reported as componentwise numeric regression only."
+  },
+  "braking": {
+    "illustrative_speed_m_s": 10.0,
+    "visible_clearance_m": 35.0,
+    "delay_s": 0.6,
+    "reserve_m": 3.0,
+    "cases": {
+      "dry_unloaded": {
+        "assumed_deceleration_m_s2": 3.0,
+        "required_distance_m": 25.666666666666668,
+        "feasible_at_10_m_s": true,
+        "screen_speed_m_s": 12.172830779766855
+      },
+      "loaded": {
+        "assumed_deceleration_m_s2": 1.8,
+        "required_distance_m": 36.77777777777778,
+        "feasible_at_10_m_s": false,
+        "screen_speed_m_s": 9.707325896625168
+      },
+      "wet": {
+        "assumed_deceleration_m_s2": 0.9,
+        "required_distance_m": 64.55555555555556,
+        "feasible_at_10_m_s": false,
+        "screen_speed_m_s": 7.068652968824376
+      }
+    },
+    "limitations": "All parameters invented. Actual braking depends on configuration, slope, traction, reaction and control; this does not set physical operating limits."
+  }
+}

@@ -1,0 +1,511 @@
+{
+  "version": "0.44",
+  "date": "2026-11-29",
+  "baseline": "0.43",
+  "status": "material_discoveries_found_not_saturated",
+  "scope": "Targeted extreme-weather, spatial exposure, incident recovery and disaster/insurance accounting screen; not exhaustive.",
+  "query_batches": [
+    {
+      "area": "Native effects",
+      "queries": [
+        "FS25 tornado hail disaster weather damage",
+        "ModHub Disaster Control",
+        "FS25 changelog hail"
+      ],
+      "disposition": "New provider and build scope; S09, S116, S132 and S478 retained."
+    },
+    {
+      "area": "Compound hazards and uncertainty",
+      "queries": [
+        "IPCC compound events",
+        "ECMWF ensemble combined probabilities",
+        "UNDRR risk terminology and classification"
+      ],
+      "disposition": "Joint ensemble and preconditioning refinement; no forecast acquisition."
+    },
+    {
+      "area": "Spatial exposure and incident recovery",
+      "queries": [
+        "USGS flood map uncertainty",
+        "Copernicus rapid mapping grading",
+        "WMO impact-based warnings",
+        "OASIS CAP update cancel",
+        "NIMS resource management"
+      ],
+      "disposition": "Scope and evidence refinement; no actual hazard or emergency operation."
+    },
+    {
+      "area": "Damage and insurance",
+      "queries": [
+        "FAO agriculture damage loss methodology",
+        "USDA RMA insurance plans basis risk",
+        "Rainfall Index 2027 changes"
+      ],
+      "disposition": "Distinguish asset/production loss and index trigger/settlement, no actual claim or legal qualification."
+    }
+  ],
+  "new_source_ids": [
+    "S1095",
+    "S1096",
+    "S1097",
+    "S1098",
+    "S1099",
+    "S1100",
+    "S1101",
+    "S1102",
+    "S1103",
+    "S1104",
+    "S1105",
+    "S1106",
+    "S1107",
+    "S1108",
+    "S1109"
+  ],
+  "reused_sources": [
+    "S09",
+    "S116",
+    "S132",
+    "S187",
+    "S394",
+    "S478",
+    "S509",
+    "S670",
+    "S673",
+    "S683",
+    "S781",
+    "S782",
+    "S899",
+    "S901",
+    "S1054",
+    "S1055"
+  ],
+  "findings": [
+    {
+      "id": "DF01",
+      "title": "Joint environmental hazard scenarios and dependence",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G11",
+        "G14",
+        "G17",
+        "G18",
+        "G19",
+        "G22",
+        "G29",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P11",
+        "P13",
+        "P14",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M08",
+        "M11",
+        "M12",
+        "M15",
+        "M16"
+      ],
+      "facets": [
+        "K01",
+        "K10",
+        "K11",
+        "K13",
+        "K14",
+        "K17",
+        "K18"
+      ],
+      "existing_operations": [
+        "weather_observation",
+        "pasture_grazing_forecast",
+        "estimate_erosion_risk",
+        "energy_capacity_plan"
+      ],
+      "sources": [
+        "S187",
+        "S899",
+        "S901",
+        "S1055",
+        "S1098",
+        "S1099",
+        "S1102",
+        "S1103",
+        "S1104"
+      ],
+      "novelty": "Existing weather forecasts and shared-risk faults do not specify joint environmental ensembles, preconditioning, same-world correlation, or the distinction between hazard probability and asset impact."
+    },
+    {
+      "id": "DF02",
+      "title": "Versioned spatial-temporal exposure and native disaster effects",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G01",
+        "G03",
+        "G04",
+        "G06",
+        "G21",
+        "G23",
+        "G30",
+        "G37"
+      ],
+      "packages": [
+        "P01",
+        "P04",
+        "P06",
+        "P08",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M04",
+        "M07",
+        "M08",
+        "M09",
+        "M10",
+        "M14",
+        "M15"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K04",
+        "K06",
+        "K09",
+        "K10",
+        "K11",
+        "K12",
+        "K13",
+        "K16",
+        "K17"
+      ],
+      "existing_operations": [
+        "weather_observation",
+        "road_drive",
+        "plan_timed_water_route",
+        "stormwater_asset_inspection",
+        "advisory_route_deviation"
+      ],
+      "sources": [
+        "S09",
+        "S116",
+        "S132",
+        "S478",
+        "S509",
+        "S781",
+        "S782",
+        "S1095",
+        "S1096",
+        "S1097",
+        "S1100",
+        "S1101",
+        "S1105"
+      ],
+      "novelty": "Existing spatial and route validity models need hazard extent, time validity and coverage, moving-asset exposure throughout occupation, explicit settings and separate native/visual/shadow effects. Warning area and observation are not passability."
+    },
+    {
+      "id": "DF03",
+      "title": "Incident lifecycle, service restoration and mutual-aid evidence",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G09",
+        "G11",
+        "G13",
+        "G21",
+        "G26",
+        "G30",
+        "G35",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P05",
+        "P08",
+        "P10",
+        "P11",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M02",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M10",
+        "M12",
+        "M14",
+        "M16"
+      ],
+      "facets": [
+        "K02",
+        "K06",
+        "K07",
+        "K08",
+        "K09",
+        "K10",
+        "K11",
+        "K12",
+        "K14",
+        "K16",
+        "K18"
+      ],
+      "existing_operations": [
+        "rescue_service",
+        "road_obstruction_mission",
+        "inspect_asset",
+        "repair",
+        "physical_vehicle_recovery"
+      ],
+      "sources": [
+        "S132",
+        "S394",
+        "S1054",
+        "S1055",
+        "S1101",
+        "S1105",
+        "S1106",
+        "S1107"
+      ],
+      "novelty": "Existing rescue gameplay and shared-risk recovery need incident-linked resource commitments, revision-scoped restoration evidence and independent return to service; warning cancellation is not repair."
+    },
+    {
+      "id": "DF04",
+      "title": "Disaster loss, index basis risk and distinct settlement",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G12",
+        "G13",
+        "G22",
+        "G26",
+        "G29",
+        "G30",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P11",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M06",
+        "M08",
+        "M09",
+        "M11",
+        "M15",
+        "M16"
+      ],
+      "facets": [
+        "K01",
+        "K06",
+        "K07",
+        "K08",
+        "K10",
+        "K11",
+        "K13",
+        "K17",
+        "K18"
+      ],
+      "existing_operations": [
+        "inspect_asset",
+        "asset_replacement_proposal",
+        "contract_settlement_observe",
+        "settlement_receipt_reconcile"
+      ],
+      "sources": [
+        "S670",
+        "S673",
+        "S683",
+        "S901",
+        "S1102",
+        "S1106",
+        "S1108",
+        "S1109"
+      ],
+      "novelty": "Existing commercial ledger and uncertain economics lack explicit asset/production loss categories, index-based trigger separate from local loss, dated policy terms and claim-versus-receipt accounting."
+    }
+  ],
+  "candidate_operation_refinements": [
+    {
+      "id": "DF-OP01",
+      "finding": "DF01",
+      "name": "observe_joint_hazard_ensemble",
+      "intent": "observation",
+      "related_legacy_operation": "weather_observation",
+      "constraint": "Retain issue/valid time, member and scenario identity, conditioning, spatial support, model/configuration and calibration; no invented joint dependence.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DF-OP02",
+      "finding": "DF01",
+      "name": "compare_compound_hazard_scenarios",
+      "intent": "planning",
+      "related_legacy_operation": "energy_capacity_plan",
+      "constraint": "Compare same-world correlated loads, preconditions and failure dependencies; margins alone do not establish joint risk.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DF-OP03",
+      "finding": "DF01",
+      "name": "review_environmental_model_applicability",
+      "intent": "verification",
+      "related_legacy_operation": "estimate_erosion_risk",
+      "constraint": "Retain region, vulnerability and uncertainty; no general physical threshold or real safety verdict from synthetic examples.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DF-OP04",
+      "finding": "DF02",
+      "name": "import_versioned_hazard_extent",
+      "intent": "observation",
+      "related_legacy_operation": "weather_observation",
+      "constraint": "Retain CRS, spatial/temporal extent, measurement vs warning vs prediction, source revisions and unknown coverage.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DF-OP05",
+      "finding": "DF02",
+      "name": "plan_exposure_scoped_route",
+      "intent": "planning",
+      "related_legacy_operation": "road_drive",
+      "constraint": "Check all occupied intervals and waiting nodes, provider-specific feasibility, data expiry and unknown coverage.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DF-OP06",
+      "finding": "DF02",
+      "name": "verify_native_disaster_effect_scope",
+      "intent": "verification",
+      "related_legacy_operation": "inspect_asset",
+      "constraint": "Distinguish visual, enabled native destruction and shadow estimates; never write duplicate effects or bypass settings.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DF-OP07",
+      "finding": "DF03",
+      "name": "reserve_incident_service_resources",
+      "intent": "reservation",
+      "related_legacy_operation": "rescue_service",
+      "constraint": "Respect scoped player intent, custody, resource types, capacity, actual authorization and accepted commitments; no actual emergency dispatch.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DF-OP08",
+      "finding": "DF03",
+      "name": "observe_incident_damage_and_service_state",
+      "intent": "observation",
+      "related_legacy_operation": "inspect_asset",
+      "constraint": "Evidence scoped to asset, incident and revision; separate warning state, damage, interruption and observed service.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DF-OP09",
+      "finding": "DF03",
+      "name": "review_incident_restoration",
+      "intent": "verification",
+      "related_legacy_operation": "repair",
+      "constraint": "Independently verify service evidence; cancellation/expiry alone is insufficient and no automated real-world clearance.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DF-OP10",
+      "finding": "DF04",
+      "name": "estimate_scoped_disaster_loss",
+      "intent": "planning",
+      "related_legacy_operation": "asset_replacement_proposal",
+      "constraint": "Separate asset stock damage, production loss and recovery cost; retain counterfactual, horizon and uncertainty; avoid double counting.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DF-OP11",
+      "finding": "DF04",
+      "name": "review_versioned_insurance_trigger",
+      "intent": "verification",
+      "related_legacy_operation": "contract_settlement_observe",
+      "constraint": "Fictional/game or independently reviewed contract-specific threshold, scope and policy edition; neither local damage nor regional index alone proves settlement.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DF-OP12",
+      "finding": "DF04",
+      "name": "reconcile_insurance_settlement_receipt",
+      "intent": "reconciliation",
+      "related_legacy_operation": "settlement_receipt_reconcile",
+      "constraint": "Claim, approval, paid receipt and cash separate; stable idempotency identity and conflicts; no invented payout or real submission.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    }
+  ],
+  "gate_routes": {
+    "DF-G01": "DF01",
+    "DF-G02": "DF01",
+    "DF-G03": "DF01",
+    "DF-G04": "DF02",
+    "DF-G05": "DF02",
+    "DF-G06": "DF02",
+    "DF-G07": "DF02",
+    "DF-G08": "DF03",
+    "DF-G09": "DF03",
+    "DF-G10": "DF03",
+    "DF-G11": "DF04",
+    "DF-G12": "DF04",
+    "DF-G13": "DF04",
+    "DF-G14": null
+  },
+  "closure": {
+    "successive_zero_material_passes": 0,
+    "saturated": false,
+    "prior_five_partial_tracks": [
+      "G01",
+      "G02",
+      "G03",
+      "G30",
+      "G38"
+    ],
+    "controller_submissions": 0,
+    "production_gates_closed": 0
+  },
+  "evidence_overlay": {
+    "path": "experiments/discovery-f-hazard-results.json",
+    "sha256": "e989c4958798464c4116853560b891d908d319145d8e409f257e42df4f354933",
+    "script": "experiments/discovery_f_hazard_oracle.py",
+    "script_sha256": "c0d4bcc9f9ee11e2c02b29c1b91d839bb98571e88eb6a60f6c1528ea769c721a",
+    "kind": "numerical_reference",
+    "status": "executed_twice_identical_bytes",
+    "candidate_packages": [
+      "P04",
+      "P06",
+      "P08",
+      "P11",
+      "P12",
+      "P13",
+      "P14",
+      "P17"
+    ]
+  },
+  "pass": "F"
+}

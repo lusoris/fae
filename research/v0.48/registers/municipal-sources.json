@@ -1,0 +1,224 @@
+{
+  "version": "0.20",
+  "scope": "Documentary/abstract screening only; complementary records not independent studies. No runtime, full-text systematic review or dataset acquisition.",
+  "sources": [
+    {
+      "id": "S755",
+      "title": "Kommunal Services ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=316057",
+      "evidence": "Roadside mowing contracts; dependency and multiplayer changelog; no script inspection."
+    },
+    {
+      "id": "S756",
+      "title": "Hymach Energy ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=306871&title=fs2025",
+      "evidence": "Hydraulic boom mower/mulcher for verges and slopes; documented tool, not automation API."
+    },
+    {
+      "id": "S757",
+      "title": "Real Snow ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?country=en&lang=en&mod_id=373954&title=fs2025",
+      "evidence": "Advertised deeper snow and compaction tracks, host settings; actual state and effects untested."
+    },
+    {
+      "id": "S758",
+      "title": "Snow Melter ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=347425&title=fs2025",
+      "evidence": "Game recipe and storage; physical mass/energy mapping unknown."
+    },
+    {
+      "id": "S759",
+      "title": "Real Mower ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=303281&title=fs2025",
+      "evidence": "Mowing outside purchasable land; provider capability does not establish authority."
+    },
+    {
+      "id": "S760",
+      "title": "Mow Anywhere Pack ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?filter=console&mod_id=315754&title=fs2025",
+      "evidence": "Mowing and collecting on unowned/non-farmland; explicit permission and custody probe required."
+    },
+    {
+      "id": "S761",
+      "title": "Hand Lawn Mower ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=308954",
+      "evidence": "Small manual equipment; preserve native manual gameplay."
+    },
+    {
+      "id": "S762",
+      "title": "John Deere Gator Pack ModHub",
+      "url": "https://farming-simulator.com/mod.php?mod_id=325563&title=fs2025",
+      "evidence": "Lists salter and sweeper; actual surface effects unknown."
+    },
+    {
+      "id": "S763",
+      "title": "FS25 snow ModHub discovery",
+      "url": "https://www.farming-simulator.com/mods.php?filter=search&page=0&searchMod=snow&title=fs2025",
+      "evidence": "Dynamic listing of plows, pushers and other mods; not an installed census."
+    },
+    {
+      "id": "S764",
+      "title": "Lizard HLF 20 ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=359077&title=fs2025",
+      "evidence": "Emergency Pack support and rescue equipment advertised; installed lifecycle and actual actions unknown."
+    },
+    {
+      "id": "S765",
+      "title": "GIANTS town projects and collectibles preview",
+      "url": "https://www.farming-simulator.com/newsArticle.php?campaignIndex=51&country=es&lang=en&news_id=565",
+      "evidence": "Town construction and collectible progression; preserve manual discovery and native reward."
+    },
+    {
+      "id": "S766",
+      "title": "GIANTS Highlands productions and decorations",
+      "url": "https://www.farming-simulator.com/newsArticle.php?news_id=645",
+      "evidence": "Castle restoration, new decorative plants and seasonal decorations; no edit API."
+    },
+    {
+      "id": "S767",
+      "title": "GIANTS FS25 overview and cooperative play",
+      "url": "https://www.farming-simulator.com/newsArticle.php?country=cz&lang=en&news_id=544",
+      "evidence": "Community building projects and multiplayer cooperation; no installed capability census."
+    },
+    {
+      "id": "S768",
+      "title": "GIANTS Highlands Fishing release",
+      "url": "https://farming-simulator.com/newsArticle.php?news_id=650",
+      "evidence": "Separate casual and professional fishing, construction and exploration; no automation interface."
+    },
+    {
+      "id": "S769",
+      "title": "Winter road maintenance survey part I",
+      "url": "https://doi.org/10.1016/j.cor.2004.07.006",
+      "evidence": "Abstract: strategic, tactical and operational design including service levels and depots."
+    },
+    {
+      "id": "S770",
+      "title": "Winter road maintenance survey part IV",
+      "url": "https://www.sciencedirect.com/science/article/pii/S0305054805001565",
+      "evidence": "Abstract: route and fleet sizing for plowing and snow disposal."
+    },
+    {
+      "id": "S771",
+      "title": "Winter road maintenance survey part II",
+      "url": "https://www.sciencedirect.com/science/article/pii/S0305054804001637",
+      "evidence": "Abstract: snow disposal sites, sector allocation and urban haulage."
+    },
+    {
+      "id": "S772",
+      "title": "Xie et al. deicing salt spreading routing (2013)",
+      "url": "https://doi.org/10.1016/j.sbspro.2013.08.108",
+      "evidence": "Abstract: capacity and route balance with genetic algorithm; no transfer of reported performance."
+    },
+    {
+      "id": "S773",
+      "title": "Raghestani and Keßler route optimisation (2019)",
+      "url": "https://vbn.aau.dk/en/publications/route-optimisation-for-winter-maintenance/",
+      "evidence": "Abstract: Danish capacitated arc routing with randomized construction and annealing."
+    },
+    {
+      "id": "S774",
+      "title": "Kinable et al. snow plow routing (2021)",
+      "url": "https://doi.org/10.1080/24725854.2020.1831713",
+      "evidence": "Abstract: constraint programming, graph transformation and actual Pittsburgh case; full comparison not reproduced."
+    },
+    {
+      "id": "S775",
+      "title": "Nguyen and Tran GIS snowplow optimization (2024)",
+      "url": "https://doi.org/10.1016/j.tra.2023.103911",
+      "evidence": "Abstract/summary: GIS and constraint optimization; full evaluation pending."
+    },
+    {
+      "id": "S776",
+      "title": "Nguyen and Tran snow/ice route removal (2024)",
+      "url": "https://doi.org/10.1061/JCRGEI.CRENG-721",
+      "evidence": "Abstract: constraint model and fleet sizing under service constraints."
+    },
+    {
+      "id": "S777",
+      "title": "Xu et al. real-world plow routes and depots (2022)",
+      "url": "https://doi.org/10.1177/03611981221077264",
+      "evidence": "Abstract: Ontario multi-municipality GIS, depots and deadhead baseline."
+    },
+    {
+      "id": "S778",
+      "title": "Salting route optimization in Hungary",
+      "url": "https://www.sciencedirect.com/science/article/pii/S2352146516302915",
+      "evidence": "Abstract: depot decentralization and capacity; case-specific economics."
+    },
+    {
+      "id": "S779",
+      "title": "DIMACS CARP/NEARP challenge",
+      "url": "https://dimacs.rutgers.edu/programs/implementation-challenges/vehicle-routing/implementation-challenge-vehicle-routing/capacitated-arc-routing",
+      "evidence": "Benchmark families including Lancashire winter gritting; files not acquired, terms/checksums pending."
+    },
+    {
+      "id": "S780",
+      "title": "Yi Mei CARP dataset catalogue",
+      "url": "https://meiyi1986.github.io/resources/",
+      "evidence": "Benchmark family discovery; no downloaded dataset or validation."
+    },
+    {
+      "id": "S781",
+      "title": "FHWA RWIS technology brief",
+      "url": "https://ops.fhwa.dot.gov/weather/resources/publications/tech_briefs/rwis.htm",
+      "evidence": "Pavement temperature and chemical/precipitation observations; no treatment policy adopted."
+    },
+    {
+      "id": "S782",
+      "title": "Finnish Meteorological Institute road weather model",
+      "url": "https://en.ilmatieteenlaitos.fi/road-weather-model",
+      "evidence": "One-dimensional energy-balance road condition model; no code or validation data acquired."
+    },
+    {
+      "id": "S783",
+      "title": "EPA deicing material application and storage BMP",
+      "url": "https://www.epa.gov/system/files/documents/2021-11/bmp-deicing-material-application-and-storage.pdf",
+      "evidence": "Search-index excerpt: environmental impact of soluble salts; no full PDF appraisal or real application advice."
+    },
+    {
+      "id": "S784",
+      "title": "FHWA roadside revegetation chapter 3",
+      "url": "https://environment.fhwa.dot.gov/env_topics/ecosystems/roadside_revegetation/ch03.aspx",
+      "evidence": "Vegetation management and pollinator impacts of mowing timing."
+    },
+    {
+      "id": "S785",
+      "title": "FHWA pollinators and roadside management practices",
+      "url": "https://environment.fhwa.dot.gov/env_topics/ecosystems/Pollinators_Roadsides/BMPs_pollinators_roadsides.aspx",
+      "evidence": "Habitat inventory and region-specific mowing objectives; not universal policy."
+    },
+    {
+      "id": "S786",
+      "title": "FHWA roadside landscape BMPs",
+      "url": "https://environment.fhwa.dot.gov/env_topics/ecosystems/Pollinators_Roadsides/BMPs_pollinators_landscapes.aspx",
+      "evidence": "Clear zone vs operational and buffer zone; preserve distinct objectives."
+    },
+    {
+      "id": "S787",
+      "title": "EPA green infrastructure operation and maintenance",
+      "url": "https://www.epa.gov/green-infrastructure/green-infrastructure-installation-operation-and-maintenance",
+      "evidence": "Routine inspection, vegetation, sediment and structural maintenance; local responsibilities vary."
+    },
+    {
+      "id": "S788",
+      "title": "On the Durability of Icephobic Coatings review (2024)",
+      "url": "https://doi.org/10.3390/ma17010235",
+      "evidence": "Bioinspired surface structures and coating durability; no universal superiority."
+    },
+    {
+      "id": "S789",
+      "title": "Surface design strategies for mitigating ice and snow accretion (2022)",
+      "url": "https://doi.org/10.1016/j.matt.2022.04.012",
+      "evidence": "Review abstract: distinct ice shedding, anti-icing and snow repellency, durability limitations."
+    }
+  ],
+  "reused_sources": [
+    "S98",
+    "S131",
+    "S132",
+    "S404",
+    "S405",
+    "S492"
+  ]
+}

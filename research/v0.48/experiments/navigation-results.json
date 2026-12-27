@@ -1,0 +1,111 @@
+{
+  "scope": "synthetic graph and exact linear disc counterexamples; not game benchmarks, full swept bodies, or production planner",
+  "turns": {
+    "example_naive": {
+      "cost": 3,
+      "edges": [
+        0,
+        1,
+        4
+      ],
+      "expanded": 5
+    },
+    "example_valid": {
+      "cost": 5,
+      "edges": [
+        2,
+        3,
+        4
+      ],
+      "expanded": 6
+    },
+    "random_seed": 604,
+    "oracle_cases": 480,
+    "unreachable": 230,
+    "invalid_naive_routes": 48
+  },
+  "grid": [
+    {
+      "size": 32,
+      "case": 0,
+      "cost": 58,
+      "dijkstra_expanded": 960,
+      "astar_expanded": 59
+    },
+    {
+      "size": 32,
+      "case": 1,
+      "cost": 53,
+      "dijkstra_expanded": 959,
+      "astar_expanded": 410
+    },
+    {
+      "size": 32,
+      "case": 2,
+      "cost": 58,
+      "dijkstra_expanded": 960,
+      "astar_expanded": 59
+    },
+    {
+      "size": 64,
+      "case": 0,
+      "cost": 122,
+      "dijkstra_expanded": 3968,
+      "astar_expanded": 123
+    },
+    {
+      "size": 64,
+      "case": 1,
+      "cost": 109,
+      "dijkstra_expanded": 3967,
+      "astar_expanded": 1668
+    },
+    {
+      "size": 64,
+      "case": 2,
+      "cost": 122,
+      "dijkstra_expanded": 3968,
+      "astar_expanded": 123
+    },
+    {
+      "size": 128,
+      "case": 0,
+      "cost": 250,
+      "dijkstra_expanded": 16128,
+      "astar_expanded": 251
+    },
+    {
+      "size": 128,
+      "case": 1,
+      "cost": 221,
+      "dijkstra_expanded": 16127,
+      "astar_expanded": 6758
+    },
+    {
+      "size": 128,
+      "case": 2,
+      "cost": 250,
+      "dijkstra_expanded": 16128,
+      "astar_expanded": 251
+    }
+  ],
+  "cache": {
+    "initial": true,
+    "off_path_update_retain_modeled_feasibility": true,
+    "off_path_update_retain_optimality": false,
+    "on_path_update_accept": false,
+    "missing_revision_accept": false
+  },
+  "crossings": {
+    "endpoint_distance_squared": [
+      50,
+      50
+    ],
+    "continuous_min_squared": 0.0,
+    "min_fraction": "1/2",
+    "overpass_3d_min_squared": 36.0,
+    "parallel_discs_min_squared": 4.0,
+    "parallel_radius_sum_squared": 9
+  },
+  "assertions": "passed"
+}

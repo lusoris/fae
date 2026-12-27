@@ -1,0 +1,238 @@
+{
+  "scope": "synthetic bounded integer optimization, not FS25 or field qualification; no timing claim",
+  "seed": 3701,
+  "families": {
+    "water": {
+      "fixtures": 100,
+      "feasible": 43,
+      "infeasible": 57,
+      "exhaustive_plans": 1497,
+      "relaxed_false_optima": 1,
+      "relaxed_false_feasible": 4,
+      "mismatches": 0
+    },
+    "battery": {
+      "fixtures": 100,
+      "feasible": 70,
+      "infeasible": 30,
+      "exhaustive_plans": 7874,
+      "relaxed_false_optima": 0,
+      "relaxed_false_feasible": 0,
+      "mismatches": 0
+    },
+    "oxygen_proxy": {
+      "fixtures": 100,
+      "feasible": 67,
+      "infeasible": 33,
+      "exhaustive_plans": 1607,
+      "relaxed_false_optima": 0,
+      "relaxed_false_feasible": 0,
+      "mismatches": 0
+    },
+    "cash_proxy": {
+      "fixtures": 100,
+      "feasible": 77,
+      "infeasible": 23,
+      "exhaustive_plans": 1606,
+      "relaxed_false_optima": 15,
+      "relaxed_false_feasible": 5,
+      "mismatches": 0
+    }
+  },
+  "counterexamples": [
+    {
+      "kind": "water",
+      "failure": "relaxed_false_feasible",
+      "case": {
+        "capacity": 3,
+        "initial": 1,
+        "target": 3,
+        "availability": [
+          2,
+          2,
+          0,
+          2
+        ],
+        "price": [
+          4,
+          4,
+          5,
+          6
+        ],
+        "demand": [
+          0,
+          1,
+          1,
+          1
+        ]
+      },
+      "strict": null,
+      "relaxed": [
+        24,
+        [
+          1,
+          2,
+          0,
+          2
+        ]
+      ]
+    },
+    {
+      "kind": "water",
+      "failure": "relaxed_false_optima",
+      "case": {
+        "capacity": 5,
+        "initial": 5,
+        "target": 2,
+        "availability": [
+          2,
+          2,
+          2,
+          0
+        ],
+        "price": [
+          1,
+          4,
+          2,
+          4
+        ],
+        "demand": [
+          2,
+          0,
+          0,
+          2
+        ]
+      },
+      "strict": [
+        2,
+        [
+          0,
+          0,
+          1,
+          0
+        ]
+      ],
+      "relaxed": [
+        1,
+        [
+          1,
+          0,
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "kind": "cash_proxy",
+      "failure": "relaxed_false_optima",
+      "case": {
+        "capacity": 5,
+        "initial": 7,
+        "target": 2,
+        "availability": [
+          2,
+          1,
+          0,
+          1
+        ],
+        "price": [
+          5,
+          2,
+          4,
+          1
+        ],
+        "demand": [
+          2,
+          1,
+          2,
+          1
+        ],
+        "payment": [
+          7,
+          4,
+          3,
+          4
+        ]
+      },
+      "strict": [
+        4,
+        [
+          0,
+          1,
+          0,
+          0
+        ]
+      ],
+      "relaxed": [
+        2,
+        [
+          1,
+          1,
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "kind": "cash_proxy",
+      "failure": "relaxed_false_feasible",
+      "case": {
+        "capacity": 3,
+        "initial": 9,
+        "target": 6,
+        "availability": [
+          2,
+          0,
+          1,
+          2
+        ],
+        "price": [
+          3,
+          2,
+          6,
+          4
+        ],
+        "demand": [
+          0,
+          1,
+          2,
+          2
+        ],
+        "payment": [
+          3,
+          5,
+          10,
+          9
+        ]
+      },
+      "strict": null,
+      "relaxed": [
+        1,
+        [
+          0,
+          0,
+          1,
+          0
+        ]
+      ]
+    }
+  ],
+  "state_alias_counterexample": {
+    "same_cash": 4,
+    "pending_receipts": [
+      0,
+      3
+    ],
+    "terminal_target": 6,
+    "solutions": [
+      null,
+      [
+        -3,
+        [
+          0
+        ]
+      ]
+    ]
+  },
+  "assertions": "passed"
+}

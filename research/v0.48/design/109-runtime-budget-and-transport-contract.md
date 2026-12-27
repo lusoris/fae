@@ -1,0 +1,18 @@
+# 109 — Runtime budget and transport refinement
+
+Provisional refinement of M01/M02/M06/M07/M09/M10/M14/M17/M18. No new module. Core game/manual remains independent of optional planner; native stop, authority and control final checks are local. A high-level command is not an actuation receipt.
+
+| Lane | Semantics | Pressure behavior |
+|---|---|---|
+| Manual/stop/authority | Native immediate priority, per-channel lease and generation | Never wait on optional sidecar; invalidate unsafe work locally |
+| Complete observations | Replaceable full values per key/session/generation with sample revision and age | Coalesce, fair bounded service, mark stale, resync when needed |
+| Incremental deltas | Explicit base revision and next revision | Gap invalidates view; full authoritative snapshot required; no blind merge |
+| Task proposals | Bounded count/bytes, state revision and deadline | Cancel obsolete proposals; do not apply after expiry |
+| Effect receipts | Causal identity, ordered, immutable | Reserve capacity before effect, explicit refusal or stop new effects; durable reconciliation |
+| Research/Studio | Independent best-effort queues | Pause, drop documented disposable frames, or defer without affecting operation |
+
+Transport envelope: schema and version, producer identity, session and world generation, lane, sequence, base revision if delta, sample/receipt clock domain, expiry on the appropriate local monotonic clock, payload length and integrity data, and idempotency/effect identity where appropriate. Validate size/depth, type, source permission, current session and semantic state before use. Unknown required version refuses; optional fields cannot grant permissions. Separate last-observed, accepted, native-executed and reconciled states. Duplicate identity with conflicting payload is invalid. Gap/timeout/peer crash or restart -> invalidate dependent view, freeze new affected effects, preserve manual control, reconcile native state, acquire fresh authority. A timeout is not proof of failure, and a successful file write is not evidence of game completion. Separate atomic publication from crash durability; no distributed exactly-once claim.
+
+Budget configuration records per-lane count and bytes, per-tick work limit, maximum observation age, bounded retry/timeout, priority, fair scheduling and overload transition. No fixed universal timing targets yet. Suggested planning and telemetry rates from 03 are hypotheses. Record performance with matched scenarios and explicit percentile/histogram definitions. A count limit is not a time limit: one synchronous native call or filesystem operation can stall longer than a frame, so isolate optional host I/O where allowed, probe native call latencies and disable any unsafe bridge. Adaptive polling never controls physical stop. Full snapshot refresh is rate-limited and separately accounted. Chunking requires consistent versioning or explicit per-chunk provenance. Backpressure cannot block the render/update callback or silently lose nonreplaceable receipts. If no valid nonblocking interface exists, limit native integration to measured safe operations rather than invent a capability.
+
+Reuse boundaries: M10 owns lifecycle, queue and backpressure; M14 engine authority and observation adapter; M02 mirror; M06 operation receipt/material journal; M09 independent validation; M17 read-only; M18 measurements. Cistula for potential lab-only helpers, VDT for candidate existing transport adapter, Amussis for high-level decisions, Epitrop only development workflow, no new generic scheduler. Native Rust sidecar build still blocked. No real-machine control.

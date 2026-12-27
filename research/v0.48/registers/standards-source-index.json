@@ -1,0 +1,317 @@
+{
+  "review_date": "2026-11-29",
+  "sources": [
+    {
+      "id": "S327",
+      "title": "ISO/TC 23/SC 19 catalogue",
+      "url": "https://www.iso.org/committee/47156/x/catalogue/",
+      "evidence": "Edition control for agricultural electronics; 25119-2:2018 withdrawn, 2019 current and revisions under development; 11783 parts tracked individually."
+    },
+    {
+      "id": "S328",
+      "title": "ISO 10975:2023",
+      "url": "https://www.iso.org/standard/82670.html",
+      "evidence": "Operator-controlled auto-guidance; excludes machines not requiring onboard primary operator; complex control integrity addressed separately."
+    },
+    {
+      "id": "S329",
+      "title": "ISO 12188-1:2010",
+      "url": "https://www.iso.org/standard/51271.html",
+      "evidence": "Dynamic GNSS positioning test scope, confirmed 2026; use as reference, not claim of conformance."
+    },
+    {
+      "id": "S330",
+      "title": "ISO 12188-2:2012",
+      "url": "https://www.iso.org/standard/54926.html",
+      "evidence": "Straight/level satellite-guided steering evaluation, lateral deviation of representative point; confirmed 2023."
+    },
+    {
+      "id": "S331",
+      "title": "ISO 4254-1:2013",
+      "url": "https://www.iso.org/standard/55910.html",
+      "evidence": "General agricultural-machine design and verification; amendment and exclusions, machine-specific parts take precedence within scope; confirmed 2026."
+    },
+    {
+      "id": "S332",
+      "title": "ISO 13849-1:2023",
+      "url": "https://www.iso.org/standard/73481.html",
+      "evidence": "General high-demand/continuous-mode machinery safety-related control parts; not automatic substitution for agricultural series."
+    },
+    {
+      "id": "S333",
+      "title": "DIN EN ISO 18497-1:2025-04",
+      "url": "https://www.dinmedia.de/de/norm/din-en-iso-18497-1/368369724",
+      "evidence": "German adoption of EN ISO 18497-1:2024; same technical lineage as S22; obtain licensed text and check national foreword."
+    },
+    {
+      "id": "S334",
+      "title": "ASABE Published Standards, May 2026",
+      "url": "https://asabe.org/publications-standards/standards-development/national-standards/published-standards",
+      "evidence": "Catalogue: ASABE/ISO 12188-2:2012 OCT2015 (R2023), machine, coupling, materials, storage and husbandry standards; no 18497/25119 match in displayed catalogue, not proof of no adoption."
+    },
+    {
+      "id": "S335",
+      "title": "China GB/T 46270-2025",
+      "url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=0C95693C0251AD5FF5FB98B4EAD126F0",
+      "evidence": "BDS automatic driving for agricultural machines; issued 2025-08-29, effective 2026-03-01; catalogue only."
+    },
+    {
+      "id": "S336",
+      "title": "China GB/T 39521-2020",
+      "url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=E1DE4F6A8E622FEB56975769EB2ACBC5",
+      "evidence": "Operator-controlled auto-guidance safety; catalogue says adopted international standard, exact edition/deviations not verified."
+    },
+    {
+      "id": "S337",
+      "title": "China GB/T 43478-2023",
+      "url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=651F3D0EAFB4F88F70037DB88E29C327",
+      "evidence": "Automatic assistant steering general specification; current catalogue status."
+    },
+    {
+      "id": "S338",
+      "title": "China GB/T 37164-2018",
+      "url": "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=ED630205EC3F561E685A9DA8101F7A09",
+      "evidence": "Performance evaluation for self-propelled agricultural guidance; comparison test method pending."
+    },
+    {
+      "id": "S339",
+      "title": "California 8 CCR 3441",
+      "url": "https://www.dir.ca.gov/title8/3441.html",
+      "evidence": "Official rule, generally requires operator at controls while moving under own power, exceptions; state and workplace applicability/variances must be assessed."
+    },
+    {
+      "id": "S340",
+      "title": "Brazil NR-31 official index",
+      "url": "https://www.gov.br/trabalho-e-emprego/pt-br/acesso-a-informacao/participacao-social/conselhos-e-orgaos-colegiados/comissao-tripartite-partitaria-permanente/normas-regulamentadoras/normas-regulamentadoras-vigentes/norma-regulamentadora-no-31-nr-31",
+      "evidence": "Rural occupational safety across farming, livestock, silviculture, forestry and aquaculture; official index, not full analysis."
+    },
+    {
+      "id": "S341",
+      "title": "BIS Know Your Standard",
+      "url": "https://www.bis.gov.in/Know-Your-Standard/?lang=en",
+      "evidence": "National standards discovery, amendments and testing schemes. Catalogue inspection confirmed IS 19262:2025, electric agricultural tractor test code, and listed 2026 PTO/drawbar/braking test standards; retrieve by number before full review."
+    },
+    {
+      "id": "S342",
+      "title": "UK HSE farm machinery",
+      "url": "https://www.hse.gov.uk/agriculture/topics/machinery/",
+      "evidence": "Farm machinery design, maintenance, workplace transport, overturning, handling and lifting guidance; legal specifics pending."
+    },
+    {
+      "id": "S343",
+      "title": "EU Regulation 167/2013",
+      "url": "https://eur-lex.europa.eu/eli/reg/2013/167/oj/eng",
+      "evidence": "Agricultural/forestry vehicle type approval; does not override road safety; obtain current consolidated text and applicable acts."
+    },
+    {
+      "id": "S344",
+      "title": "German AFGBV",
+      "url": "https://www.gesetze-im-internet.de/afgbv/BJNR098610022.html",
+      "evidence": "Autonomous vehicle operation/approval in defined operating areas; consolidated text lists 12 May 2026 amendment; vehicle-class applicability pending."
+    },
+    {
+      "id": "S345",
+      "title": "ISO 34503:2023",
+      "url": "https://www.iso.org/standard/78952.html",
+      "evidence": "Road ADS operational design domain taxonomy; conceptual analogy only for agricultural operation profiles."
+    },
+    {
+      "id": "S346",
+      "title": "ISO 21448:2022",
+      "url": "https://www.iso.org/standard/77490.html",
+      "evidence": "Road SOTIF: functional insufficiencies and foreseeable misuse; distinct from faults/cybersecurity; new working draft not binding."
+    },
+    {
+      "id": "S347",
+      "title": "EASA UAS rules, June 2026",
+      "url": "https://www.easa.europa.eu/en/document-library/easy-access-rules/online-publications/easy-access-rules-unmanned-aircraft-systems?erules-id=ERULES-1963177438-15550",
+      "evidence": "Open category excludes dropping material; distinguish operation type and required authorization."
+    },
+    {
+      "id": "S348",
+      "title": "FAA agricultural UAS Part 137",
+      "url": "https://www.faa.gov/uas/advanced_operations/dispensing_chemicals",
+      "evidence": "Agricultural dispensing certification and exemptions; not generic permission for drone spraying."
+    },
+    {
+      "id": "S349",
+      "title": "IMO MASS Code adoption, 22 May 2026",
+      "url": "https://www.imo.org/en/mediacentre/pressbriefings/pages/imo-adopts-mass-code.aspx",
+      "evidence": "Non-mandatory code effective 1 July 2026; cargo ship scope, not automatic approval for small inland vessels."
+    },
+    {
+      "id": "S350",
+      "title": "ISO 11783-1:2017",
+      "url": "https://www.iso.org/standard/57556.html",
+      "evidence": "Overall tractor/implement data communication architecture; individual part edition mapping required."
+    },
+    {
+      "id": "S351",
+      "title": "ISO 11783-10:2015",
+      "url": "https://www.iso.org/standard/61581.html",
+      "evidence": "Task-controller and management system interchange; edition confirmed 2026."
+    },
+    {
+      "id": "S352",
+      "title": "ISO 11783-14:2013",
+      "url": "https://www.iso.org/standard/43984.html",
+      "evidence": "Recorded operator function sequences/headland management; separate from autonomous permission."
+    },
+    {
+      "id": "S353",
+      "title": "ISO 11783-12:2019",
+      "url": "https://www.iso.org/standard/71184.html",
+      "evidence": "Diagnostics services; replacement draft under development."
+    },
+    {
+      "id": "S354",
+      "title": "AEF ISOBUS database",
+      "url": "https://www.aef-isobus-database.org/isobusdb/login.jsf",
+      "evidence": "Certified combination functionality checks; no claim of data access or device certification."
+    },
+    {
+      "id": "S355",
+      "title": "Open-Agriculture AgIsoStack++",
+      "url": "https://github.com/Open-Agriculture/AgIsoStack-plus-plus",
+      "evidence": "MIT-declared C++ ISO11783/J1939 candidate incl VT, TC, diagnostics; research-only virtual interface; no safety certification inferred."
+    },
+    {
+      "id": "S356",
+      "title": "Open-Agriculture repositories",
+      "url": "https://github.com/Open-Agriculture",
+      "evidence": "Experimental AgIsoStack-rs listed; not production-ready by assumption."
+    },
+    {
+      "id": "S357",
+      "title": "VDA 5050 v3.0",
+      "url": "https://www.vda.de/en/press/press-releases/2026/260421_PM_VDA_5050_EN",
+      "evidence": "April 2026 release announcement; free navigation zones, path sharing and power-saving; intralogistics recommendation."
+    },
+    {
+      "id": "S358",
+      "title": "StanForD2010 schemas",
+      "url": "https://www.skogforsk.se/english/projects/stanford/stanford-2010/",
+      "evidence": "Forestry production data and versioned schemas, REST v1 and 2026 regeneration draft; not machine control authorization."
+    },
+    {
+      "id": "S359",
+      "title": "ISO 19111:2019",
+      "url": "https://www.iso.org/standard/74039.html",
+      "evidence": "Coordinate referencing and transformations including local and moving frames; two amendments and revision status."
+    },
+    {
+      "id": "S360",
+      "title": "ISO 19156:2023",
+      "url": "https://www.iso.org/standard/82463.html",
+      "evidence": "Observation, feature and sample data schema; useful for soil/sensor provenance."
+    },
+    {
+      "id": "S361",
+      "title": "OGC SensorThings API",
+      "url": "https://www.ogc.org/standards/sensorthings/",
+      "evidence": "Version 2.0 and separate tasking standards listed; evaluate read-only observation adapter first."
+    },
+    {
+      "id": "S362",
+      "title": "ROS REPs",
+      "url": "https://reps.openrobotics.org/",
+      "evidence": "REP 103 units/coordinates, REP 105 mobile frames; map/odom/body separation candidate."
+    },
+    {
+      "id": "S363",
+      "title": "NIST SP 800-82 Rev. 3",
+      "url": "https://csrc.nist.gov/pubs/sp/800/82/r3/final",
+      "evidence": "OT security guidance; Rev. 4 initial public draft in September 2026, not final."
+    },
+    {
+      "id": "S364",
+      "title": "IEC 62443-4-1:2018",
+      "url": "https://webstore.iec.ch/en/publication/33615",
+      "evidence": "Secure development lifecycle for IACS product developers/maintainers; distinct integrator/operator scope."
+    },
+    {
+      "id": "S365",
+      "title": "EU Cyber Resilience Act 2024/2847",
+      "url": "https://eur-lex.europa.eu/legal-content/EN-DE/TXT/?from=EN&uri=CELEX%3A32024R2847",
+      "evidence": "Open source and commercial/steward distinction; donations alone not determination; scope and transition review pending."
+    },
+    {
+      "id": "S366",
+      "title": "EU Data Act 2023/2854",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?qid=1706518530883&uri=CELEX%3A32023R2854",
+      "evidence": "Connected product data access and metadata; not a right to arbitrary actuator control; review applicability and exceptions."
+    },
+    {
+      "id": "S367",
+      "title": "UNECE WP.29 references",
+      "url": "https://unece.org/transport/road-transport/reference-documents",
+      "evidence": "ADS validation, UN R155/R156 security and updates; road-vehicle categories and applicability pending."
+    },
+    {
+      "id": "S368",
+      "title": "ISO 730:2009",
+      "url": "https://www.iso.org/standard/41233.html",
+      "evidence": "Rear three-point linkage categories/dimensions; 2014 amendment; machine capability descriptor reference."
+    },
+    {
+      "id": "S369",
+      "title": "ISO ICS 65.060.10 catalogue",
+      "url": "https://www.iso.org/ics/65.060.10/x/",
+      "evidence": "PTO ISO 500 parts/editions and tractor interface standards; acquire specific applicable text."
+    },
+    {
+      "id": "S370",
+      "title": "OECD Tractor Codes",
+      "url": "https://www.oecd.org/en/topics/sub-issues/tractors.html",
+      "evidence": "Harmonized performance, noise and protective-structure testing; test reports candidate calibration evidence, not autonomous certification."
+    },
+    {
+      "id": "S371",
+      "title": "GS1 EPCIS 2.0 overview",
+      "url": "https://support.gs1.org/support/solutions/articles/43000755325-what-is-electronic-product-code-information-services-epcis-",
+      "evidence": "Traceability event vocabulary incl object, time, location and context; export journal, not second stock ledger."
+    },
+    {
+      "id": "S372",
+      "title": "Aby et al., Safety Risk Assessment of an Autonomous Agricultural Machine, 2024",
+      "url": "https://doi.org/10.13031/jash.15756",
+      "evidence": "Older ISO 18497 edition case study; ergonomics and limited historical evidence; no generalization to 2024 series."
+    },
+    {
+      "id": "S373",
+      "title": "Aby and Issa, Safety of Automated Agricultural Machineries, 2023",
+      "url": "https://doi.org/10.3390/safety9010013",
+      "evidence": "Systematic review of perception, risk mitigation and human factors; predates 2024 series."
+    },
+    {
+      "id": "S374",
+      "title": "Konya and Kikuchi, Risk Analysis, Safety Assurance Requirements, and Safety Evaluation Test, 2024",
+      "url": "https://doi.org/10.6090/jarq.58.141",
+      "evidence": "Japanese robotic agricultural machinery safety research; abstract and bibliographic scope, full methods pending."
+    },
+    {
+      "id": "S375",
+      "title": "Christiansen et al., Platform for evaluating sensors and human detection in autonomous mowing operations, 2017",
+      "url": "https://doi.org/10.1007/s11119-017-9497-6",
+      "evidence": "Field sensing and occluded/lying human detection; related to FieldSAFE S56; avoid treating as independent validation."
+    },
+    {
+      "id": "S376",
+      "title": "Robot Learning From Randomized Simulations: A Review, 2022",
+      "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC9038844/",
+      "evidence": "Sim-to-real domain randomization review; calibration and held-out real evidence still required."
+    },
+    {
+      "id": "S377",
+      "title": "Validation Scores to Evaluate Detection Capability of Sensor Systems, 2024",
+      "url": "https://doi.org/10.3390/electronics13122396",
+      "evidence": "Outdoor sensor assessment and REDA; authors note need to define required scores; not a universal safety threshold."
+    },
+    {
+      "id": "S378",
+      "title": "Integrated digital twins for agricultural machinery and robotics, 2026",
+      "url": "https://doi.org/10.1016/j.jafr.2026.103051",
+      "evidence": "Review excerpt: system identification, simulation training, real validation and iterative calibration; full review appraisal pending."
+    }
+  ]
+}

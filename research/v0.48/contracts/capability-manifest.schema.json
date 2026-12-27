@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fae:capability-manifest:0.1",
+  "title": "FAE draft machine capability manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "machine_id",
+    "backend",
+    "configuration_hash",
+    "locomotion",
+    "capabilities"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "0.1"
+    },
+    "machine_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "backend": {
+      "type": "string",
+      "enum": [
+        "fs25",
+        "abstract_sim",
+        "robotics_research"
+      ]
+    },
+    "configuration_hash": {
+      "type": "string",
+      "minLength": 1
+    },
+    "locomotion": {
+      "type": "string",
+      "enum": [
+        "front_steer",
+        "rear_steer",
+        "articulated",
+        "skid_steer",
+        "tracked",
+        "rail",
+        "stationary",
+        "other",
+        "unknown"
+      ]
+    },
+    "geometry_m": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "length": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "turn_radius": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "attachments": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "operation",
+          "evidence_level",
+          "evidence",
+          "authority"
+        ],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_.-]+$"
+          },
+          "evidence_level": {
+            "enum": [
+              "observed",
+              "inferred",
+              "declared",
+              "tested",
+              "unsupported"
+            ]
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1
+          },
+          "authority": {
+            "enum": [
+              "read_only",
+              "simulation_only",
+              "manual_required"
+            ]
+          },
+          "preconditions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "postconditions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

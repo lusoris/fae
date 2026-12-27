@@ -1,0 +1,53 @@
+{
+  "version": "0.32",
+  "scope": "Targeted public documentation and abstract; no installed runtime or source checkout",
+  "sources": [
+    {
+      "id": "S958",
+      "title": "Lua 5.1 reference manual",
+      "url": "https://www.lua.org/manual/5.1/manual.html",
+      "evidence": "First-class functions, dynamic table access, metatables and references; general language semantics, not proof of GIANTS runtime version or available APIs."
+    },
+    {
+      "id": "S959",
+      "title": "Courseplay FS25 FAQ",
+      "url": "https://github.com/Courseplay/Courseplay_FS25/wiki/FAQ",
+      "evidence": "Documents road driving via AutoDrive or native helpers and editor/HUD interaction; historical wiki, no pinned installed behavior."
+    },
+    {
+      "id": "S960",
+      "title": "FS25 Workflow Manager — Creating Workflows",
+      "url": "https://cschoch.github.io/FS25_WorkflowManagerDocs/docs/workflows/creating-workflows",
+      "evidence": "Documents sequencing AD navigation/unloading and CP fieldwork plus utility and synchronization steps; no actual handover verification."
+    },
+    {
+      "id": "S961",
+      "title": "Realistic Soil & Fertilizer v2.5.0.0 — author listing",
+      "url": "https://www.kingmods.net/en/fs25/mods/74341/realistic-soil-fertilizer",
+      "evidence": "Author listing explicitly warns against Precision Farming while earlier historical changelog describes compatibility; version-specific claim, no source or runtime inspection."
+    },
+    {
+      "id": "S962",
+      "title": "GIANTS Storage script v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=1&class=118&version=script",
+      "evidence": "Server hourly fill-level-based maintenance charges and storage configuration; observed effect still requires runtime evidence."
+    },
+    {
+      "id": "S963",
+      "title": "Feature interaction in software product line engineering: a systematic mapping study (2018)",
+      "url": "https://doi.org/10.1016/j.infsof.2018.01.016",
+      "evidence": "Abstract establishes composition/feature interaction as a research problem; not full-text reviewed or specific FS25 testing."
+    }
+  ],
+  "reused": [
+    "S06",
+    "S70",
+    "S89",
+    "S143",
+    "S379",
+    "S790",
+    "S791",
+    "S793",
+    "S884"
+  ]
+}

@@ -1,0 +1,28 @@
+# Candidate industrial and custody contract — v0.15
+
+Extends operation/authority (20), domain providers (26), spatial (29), utilities (52) and maintenance (55). No final module freeze. One ledger, one operation journal, one resource reservation system, one planning interface; specialized domain data is provided via adapters, not new independent schedulers.
+
+## Typed objects and representations
+
+- MaterialType: namespaced provider ID, schema version, physical phase, compatible receiving ports, optional density/moisture/quality with basis, source, time and confidence. Unknown values never become zero. Map-defined custom materials need no hard-coded list.
+- Lot: stable scope-qualified logical ID, quantity+unit+basis, ownership, observed location/custodian, product grade, transformations, provenance, revision. Unique physical object identifiers may change when stored/spawned; mapping explicitly records identity or aggregation/lot split. Scene node handles are transient.
+- Representation: physical_object, bulk_fill, liquid_fill, abstract_inside_facility, native_service, forecast_only, unknown. No simultaneous full material credit in two representations. Visual rack proxy is not physical stock. Explicit receipts for split/merge and conversions; no conservation across unlike units without declared factors and basis.
+- Facility/Port: location/pose region, admissible approach, orientation/height, connection or handling type, compatibility, local buffer, shared capacity group, service rate, hours and authorization. Separate downstream reachable capacity from local physical inventory. Reservation is not material movement.
+- Resource: vehicle/implement/station/person/space with typed capabilities, state, owner, authority per control channel, occupancy interval, service curve and evidence revision. Coupled vehicle configurations invalidate stale plans.
+- Process: recipe version, quantities/units/bases, inputs/outputs, residues/losses, conditions, setup/cleaning, timing, active cost, energy, capacity pool and rule provider. Native game effect authority remains independent of predictions. User may manually choose recipes and work.
+
+## Physical handling execution
+
+Intent → eligibility → reserve pickup/receiving geometry and equipment → acquire current object/pose/quantity → plan and independently validate motions → approach → establish support/grasp or connect transfer → verify positive custody/flow → transport through permitted route → unload/transfer → verify accepted quantities and postcondition → release. Every step has cancellation/recovery semantics. Human/native/FAE authority changes through established contract, including mid-grasp or suspended-load state. No direct object reposition, inventory mutation, arbitrary spawn or free instant distribution disguised as handling. Native abstraction inside storage/production explicitly described. Actual movement (vehicle, conveyor, hose, crane) distinct from service transaction or direct transfer. If native shortcut is unavoidable, disclose and preserve user choice; strict profile cannot treat shortcut as completion. Unknown methods yield manual task or unsupported reason. A carrier cannot be assigned a second load conflicting with actual occupied capacity.
+
+## Capacity and events
+
+Distinguish total, occupied, reserved, local free, advertised reachable and uncertain capacity. Model finite buffer and blocking: upstream holds work if downstream cannot receive; buffer reservation is resource-specific and revocable only before physical commitment. Avoid cycles and double-counting downstream capacity; check route and connection validity. Use paired transfer receipts based on actual accepted changes, event IDs, revision/epoch, partial outcomes and explicit conversion basis. Retry via reconciliation (never blindly repeat mutations). When third-party writer acts, observe and reconcile without attributing physical completion to FAE. On mismatch pause only affected work, retain actual custody and provide inspectable recovery. Do not apply a shadow biological or industrial model as a second authoritative writer.
+
+## Planner interface
+
+Domain supplies candidate jobs and constraints; common planner allocates resources/time, chooses recipes and packing alternatives, and asks common geometry/motion validators for feasibility. Objective alternatives and trade-offs exposed. Include load order and each unloading prefix; actual geometry and limits override abstract solution. Continuous stream, batch or object transfer all use common custody and effect registry. Simulation event engine may use different fidelity than game adapter. Model deadlines in typed time domains. Compare exact baselines, approximate solver and deterministic event replay. Limit memory and time; fallback to bounded feasible plan, not unsafe action. Human can claim/release any supported job without requiring FAE to operate the machine.
+
+## Interface compatibility and effect ownership
+
+Runtime discover provider/version, actual supported functions, conflicts and active semantics. Production Revamp is external only under its stated restrictions. Existing AD/CP/UAL and other integrations optional; UAL object reposition remains explicit shortcut, not normal handling. Detect changes in recipes, pallet capacity/weight, throughput, storage ownership and distribution writers. Record exact game version, DLC, mod and map hashes/versions in benchmark receipts. No GPL or custom-license source imported by this phase. ISA-88/95 and EPCIS as external mapping candidates; no full standards or legal approval. Real hardware has a separate safety/authority domain; game models do not authorize PLC, forklift or crane action. Proposed contracts and validation remain research.

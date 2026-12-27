@@ -1,0 +1,307 @@
+{
+  "scope": "synthetic reference, not FS25 or real world performance",
+  "scheduling": {
+    "jobs": [
+      [
+        9,
+        9,
+        7
+      ],
+      [
+        5,
+        9,
+        1
+      ],
+      [
+        2,
+        5,
+        4
+      ],
+      [
+        7,
+        4,
+        6
+      ],
+      [
+        2,
+        9,
+        3
+      ]
+    ],
+    "fixed_order_permutations": 120,
+    "zero_buffer": {
+      "buffers": [
+        0,
+        0
+      ],
+      "fifo": 50,
+      "stage1_shortest_first": 50,
+      "optimal_permutation": [
+        2,
+        3,
+        4,
+        0,
+        1
+      ],
+      "makespan": 41,
+      "blocked_ticks": [
+        6,
+        0
+      ]
+    },
+    "buffer_sensitivity": [
+      {
+        "buffers": [
+          0,
+          0
+        ],
+        "fifo": 50,
+        "stage1_shortest_first": 50,
+        "optimal_permutation": [
+          2,
+          3,
+          4,
+          0,
+          1
+        ],
+        "makespan": 41,
+        "blocked_ticks": [
+          6,
+          0
+        ]
+      },
+      {
+        "buffers": [
+          1,
+          0
+        ],
+        "fifo": 48,
+        "stage1_shortest_first": 45,
+        "optimal_permutation": [
+          2,
+          4,
+          3,
+          0,
+          1
+        ],
+        "makespan": 39,
+        "blocked_ticks": [
+          0,
+          0
+        ]
+      },
+      {
+        "buffers": [
+          0,
+          1
+        ],
+        "fifo": 50,
+        "stage1_shortest_first": 50,
+        "optimal_permutation": [
+          4,
+          0,
+          3,
+          2,
+          1
+        ],
+        "makespan": 39,
+        "blocked_ticks": [
+          4,
+          0
+        ]
+      },
+      {
+        "buffers": [
+          1,
+          1
+        ],
+        "fifo": 48,
+        "stage1_shortest_first": 45,
+        "optimal_permutation": [
+          2,
+          4,
+          0,
+          3,
+          1
+        ],
+        "makespan": 39,
+        "blocked_ticks": [
+          0,
+          0
+        ]
+      },
+      {
+        "buffers": [
+          5,
+          5
+        ],
+        "fifo": 48,
+        "stage1_shortest_first": 45,
+        "optimal_permutation": [
+          2,
+          4,
+          0,
+          3,
+          1
+        ],
+        "makespan": 39,
+        "blocked_ticks": [
+          0,
+          0
+        ]
+      }
+    ],
+    "optimal_timeline": [
+      {
+        "job": 2,
+        "start1": 0,
+        "finish1": 2,
+        "transfer1": 2,
+        "finish_transport": 7,
+        "transfer2": 7,
+        "finish3": 11
+      },
+      {
+        "job": 3,
+        "start1": 2,
+        "finish1": 9,
+        "transfer1": 9,
+        "finish_transport": 13,
+        "transfer2": 13,
+        "finish3": 19
+      },
+      {
+        "job": 4,
+        "start1": 9,
+        "finish1": 11,
+        "transfer1": 13,
+        "finish_transport": 22,
+        "transfer2": 22,
+        "finish3": 25
+      },
+      {
+        "job": 0,
+        "start1": 13,
+        "finish1": 22,
+        "transfer1": 22,
+        "finish_transport": 31,
+        "transfer2": 31,
+        "finish3": 38
+      },
+      {
+        "job": 1,
+        "start1": 22,
+        "finish1": 27,
+        "transfer1": 31,
+        "finish_transport": 40,
+        "transfer2": 40,
+        "finish3": 41
+      }
+    ],
+    "random_instances": 120,
+    "independent_order_comparisons": 3982
+  },
+  "static_load": {
+    "wheelbase_m": 6,
+    "empty_axle_mass_t": [
+      3,
+      3
+    ],
+    "limits_t": [
+      [
+        2,
+        8
+      ],
+      [
+        1,
+        12
+      ]
+    ],
+    "cargo_mass_t": {
+      "A": 6.0,
+      "B": 4.0,
+      "C": 2.0
+    },
+    "slots_m": [
+      1.0,
+      4.0,
+      8.0
+    ],
+    "final_only_accepted": 12,
+    "all_prefixes_accepted": 6,
+    "invalid_intermediate_example": {
+      "layout": [
+        "A",
+        "C",
+        "B"
+      ],
+      "load_order": [
+        "A",
+        "C",
+        "B"
+      ],
+      "front_rear_by_prefix": [
+        [
+          3.0,
+          3.0
+        ],
+        [
+          8.0,
+          4.0
+        ],
+        [
+          8.666666666666666,
+          5.333333333333333
+        ],
+        [
+          7.333333333333333,
+          10.666666666666666
+        ]
+      ]
+    },
+    "feasible_example": {
+      "layout": [
+        "A",
+        "C",
+        "B"
+      ],
+      "load_order": [
+        "A",
+        "B",
+        "C"
+      ],
+      "front_rear_by_prefix": [
+        [
+          3.0,
+          3.0
+        ],
+        [
+          8.0,
+          4.0
+        ],
+        [
+          6.666666666666667,
+          9.333333333333334
+        ],
+        [
+          7.333333333333333,
+          10.666666666666666
+        ]
+      ]
+    },
+    "limitations": "No geometry, lateral stability, tire, coupling, unloading accessibility, road law or dynamic loads."
+  },
+  "twin": {
+    "observed_stock": 100,
+    "scenario_stock": 118,
+    "review_cases": 384,
+    "outcomes": {
+      "STALE_OR_WRONG_SCOPE": 372,
+      "NEEDS_REVIEW_OR_EVIDENCE": 3,
+      "DENIED": 8,
+      "PLAN_ONLY": 1
+    },
+    "no_execution_interface": true,
+    "limitations": "Pure value-level envelope, not authorization/security proof, no live twin or forecast validation."
+  }
+}

@@ -1,0 +1,253 @@
+{
+  "version": "0.11",
+  "sources": [
+    {
+      "id": "S408",
+      "title": "TerraFarm pinned tree",
+      "url": "https://github.com/scfmod/FS25_TerraFarm/tree/b50e677cdef062d605ab188f8982ae1faa2789e7",
+      "evidence": "195 blobs, 93 Lua files; selected source audit only; no runtime."
+    },
+    {
+      "id": "S409",
+      "title": "TerraFarm pinned license",
+      "url": "https://github.com/scfmod/FS25_TerraFarm/blob/b50e677cdef062d605ab188f8982ae1faa2789e7/LICENSE.md",
+      "evidence": "CC BY-NC-ND 4.0; README invites forks but redistribution/adaptation rights require clarification; no code import."
+    },
+    {
+      "id": "S410",
+      "title": "TerraFarm configuration index",
+      "url": "https://github.com/scfmod/FS25_TerraFarm/blob/b50e677cdef062d605ab188f8982ae1faa2789e7/docs/INDEX.md",
+      "evidence": "Eight documented machine types, mod configuration discovery, interactive controls; distinguish configuration from validated execution."
+    },
+    {
+      "id": "S411",
+      "title": "TerraFarm map resources",
+      "url": "https://github.com/scfmod/FS25_TerraFarm/blob/b50e677cdef062d605ab188f8982ae1faa2789e7/docs/MAP_RESOURCES.md",
+      "evidence": "Map info-layer and configurable material yield; no demonstrated finite 3-D deposit or physical mass conservation."
+    },
+    {
+      "id": "S412",
+      "title": "TerraFarm excavator shovel configuration",
+      "url": "https://github.com/scfmod/FS25_TerraFarm/blob/b50e677cdef062d605ab188f8982ae1faa2789e7/docs/MACHINE_EXCAVATOR_SHOVEL.md",
+      "evidence": "Stationary digging attachment and fillUnit/shovel requirements; documented settings."
+    },
+    {
+      "id": "S413",
+      "title": "TerraFarm compactor configuration",
+      "url": "https://github.com/scfmod/FS25_TerraFarm/blob/b50e677cdef062d605ab188f8982ae1faa2789e7/docs/MACHINE_COMPACTOR.md",
+      "evidence": "Brush flatten/smooth/lower/paint modes; no physical density measurement established."
+    },
+    {
+      "id": "S414",
+      "title": "TerraFarm MachineWorkArea",
+      "url": "https://github.com/scfmod/FS25_TerraFarm/blob/b50e677cdef062d605ab188f8982ae1faa2789e7/scripts/MachineWorkArea.lua",
+      "evidence": "Input lower/grade and output raise/grade paths; separate area targets and mode-dependent behavior."
+    },
+    {
+      "id": "S415",
+      "title": "TerraFarm LandscapingInputFlatten",
+      "url": "https://github.com/scfmod/FS25_TerraFarm/blob/b50e677cdef062d605ab188f8982ae1faa2789e7/scripts/landscaping/LandscapingInputFlatten.lua",
+      "evidence": "Brush-based deformation, modified-area tracking, callback and blocked-area limits; not a geotechnical solver."
+    },
+    {
+      "id": "S416",
+      "title": "TerraFarm LandscapingOutputFlatten",
+      "url": "https://github.com/scfmod/FS25_TerraFarm/blob/b50e677cdef062d605ab188f8982ae1faa2789e7/scripts/landscaping/LandscapingOutputFlatten.lua",
+      "evidence": "Preview then apply condition; radius-based threshold; observe actual postcondition."
+    },
+    {
+      "id": "S417",
+      "title": "TerraFarm ResourceManager",
+      "url": "https://github.com/scfmod/FS25_TerraFarm/blob/b50e677cdef062d605ab188f8982ae1faa2789e7/scripts/ResourceManager.lua",
+      "evidence": "Loads resource layers and resolves fill types at world position; inspect persistence/depletion in runtime."
+    },
+    {
+      "id": "S418",
+      "title": "TerraFarm Machine specialization",
+      "url": "https://github.com/scfmod/FS25_TerraFarm/blob/b50e677cdef062d605ab188f8982ae1faa2789e7/scripts/specializations/Machine.lua",
+      "evidence": "Registered mode/area/state functions, save/load and server checks; exact supported calls/authority require test."
+    },
+    {
+      "id": "S419",
+      "title": "TerraFarm path-shaped landscaping areas",
+      "url": "https://github.com/scfmod/FS25_TerraFarm/blob/b50e677cdef062d605ab188f8982ae1faa2789e7/scripts/landscaping/LandscapingAreaPath.lua",
+      "evidence": "Path segments and deformation target parameters; no autonomous vehicle trajectory implied."
+    },
+    {
+      "id": "S420",
+      "title": "Additional Filltypes ModHub",
+      "url": "https://farming-simulator.com/mod.php?mod_id=311740&title=fs2025",
+      "evidence": "Advertised additional aggregate and mineral materials; installed fill type IDs and recipes authoritative."
+    },
+    {
+      "id": "S421",
+      "title": "Gravel Factory ModHub",
+      "url": "https://farming-simulator.com/mod.php?mod_id=313499&title=fs2025",
+      "evidence": "Stone-to-aggregate processing; physical inlet/outlet acceptance and throughput untested."
+    },
+    {
+      "id": "S422",
+      "title": "Limeworks AFT ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=374477",
+      "evidence": "Released 2026-11-25, distinct conversion ratios, crusher hopper and outlet; distribution shortcut must be opt-in."
+    },
+    {
+      "id": "S423",
+      "title": "Cement Factory ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=363658&title=fs2025",
+      "evidence": "Stone-to-cement product game recipes; not real cement chemistry."
+    },
+    {
+      "id": "S424",
+      "title": "GIANTS official FS25 press center",
+      "url": "https://press.giants-software.com/category/fs25?lang=en",
+      "evidence": "Official description of farm buildings, repeatable projects and community monuments; inspect runtime tasks and actual stage semantics."
+    },
+    {
+      "id": "S425",
+      "title": "Fernandes et al., earthworks systematic mapping (2022)",
+      "url": "https://doi.org/10.1139/cjce-2022-0185",
+      "evidence": "71 studies selected from 5785 records, 1958\u20132021; allocation, fleet, routing and scheduling; bibliography screening seed, not reproduced."
+    },
+    {
+      "id": "S426",
+      "title": "Johns et al., HEAP robotic excavation and dry stone construction (2023)",
+      "url": "https://rsl.ethz.ch/robots-media/heap.html",
+      "evidence": "HEAP project and Science Robotics paper eabp9758; field machine with sensors and hydraulics; no transfer guarantee."
+    },
+    {
+      "id": "S427",
+      "title": "Zhang et al., autonomous excavator system (2021)",
+      "url": "https://doi.org/10.1126/scirobotics.abc3164",
+      "evidence": "Hierarchical perception/planning/control for field loading, trench and waste; author-reported intervention rate and throughput."
+    },
+    {
+      "id": "S428",
+      "title": "RL-based bucket filling (2024)",
+      "url": "https://doi.org/10.1109/TFR.2024.3432508",
+      "evidence": "Analytical FEE training model and field trials on excavator; compare with deterministic baseline; no policy imported."
+    },
+    {
+      "id": "S429",
+      "title": "Servin et al., multiscale terrain dynamics (2021)",
+      "url": "https://doi.org/10.1186/s40323-021-00196-3",
+      "evidence": "Multiscale DEM and rigid-body terrain interaction; offline fidelity reference; implementation rights separate from paper."
+    },
+    {
+      "id": "S430",
+      "title": "Constructability-aware grading optimization (2026)",
+      "url": "https://www.mdpi.com/2076-3417/16/19/9425",
+      "evidence": "Joint grade choice and earthwork allocation with constructability; methods and benchmark artifacts need independent review."
+    },
+    {
+      "id": "S431",
+      "title": "Truck\u2013shovel simulation-based optimization (2019)",
+      "url": "https://doi.org/10.1016/j.simpat.2019.04.006",
+      "evidence": "Stochastic coupled fleet and dispatch across pits; reuse generic physical scheduling model."
+    },
+    {
+      "id": "S432",
+      "title": "Energy-efficient stochastic mine dispatch (2025)",
+      "url": "https://doi.org/10.1016/j.simpat.2024.103026",
+      "evidence": "Simulation framework for haulage energy, emissions and operating performance; no site transfer guarantee."
+    },
+    {
+      "id": "S433",
+      "title": "Adaptive dispatch under uncertainty (2026)",
+      "url": "https://doi.org/10.1016/j.cie.2026.112378",
+      "evidence": "Simulation calibrated against operational data; two-level RL truck/shovel/crusher coordination; compare exact and heuristic baselines before ML."
+    },
+    {
+      "id": "S434",
+      "title": "Autonomous mine routing with material blending (2025)",
+      "url": "https://doi.org/10.1007/s42524-025-4205-0",
+      "evidence": "Connect material grades and truck routes; exact methods for study formulation."
+    },
+    {
+      "id": "S435",
+      "title": "UAV earthwork volumetrics (2014)",
+      "url": "https://doi.org/10.1061/(ASCE)SU.1943-5428.0000138",
+      "evidence": "Stockpile DTM comparison before and after excavation; survey accuracy is context-dependent."
+    },
+    {
+      "id": "S436",
+      "title": "UAV vegetation-removal and earthwork DTM (2026)",
+      "url": "https://www.mdpi.com/2504-446x/10/1/30",
+      "evidence": "Compare LiDAR, photogrammetry and ground filtering; beware surface/ground confusion and unobserved areas."
+    },
+    {
+      "id": "S437",
+      "title": "USGS 3DEP standards and specifications",
+      "url": "https://www.usgs.gov/ngp-standards-and-specifications/3d-elevation-program-standards-and-specifications",
+      "evidence": "Elevation products and lidar quality metadata; version control and regional variability; no FS accuracy assumption."
+    },
+    {
+      "id": "S438",
+      "title": "USGS DEM coordinate and datum guidance",
+      "url": "https://www.usgs.gov/faqs/what-projection-horizontal-datum-vertical-datum-and-resolution-a-usgs-digital-elevation-model",
+      "evidence": "DEM resolution, horizontal/vertical reference and projection distinctions; explicit frame metadata."
+    },
+    {
+      "id": "S439",
+      "title": "FHWA Earthwork Design",
+      "url": "https://highways.dot.gov/federal-lands/pddm/dpg/earthwork-design",
+      "evidence": "Bank/loose/compacted volume differences and variable swell/shrink; coefficients must be measured, not imported as universal constants."
+    },
+    {
+      "id": "S440",
+      "title": "buildingSMART IFC 4.3",
+      "url": "https://www.buildingsmart.org/standards/bsi-standards/industry-foundation-classes/",
+      "evidence": "IFC 4.3.2.0 and ISO 16739-1:2024 built-asset exchange; later optional importer, not a core dependency."
+    },
+    {
+      "id": "S441",
+      "title": "IFC earthworks cuttings semantics",
+      "url": "https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/concepts/Object_Composition/Element_Voiding/Earthworks_Cuttings/content.html",
+      "evidence": "Cut geometry, voided elements, fill relationships; potential project exchange semantics."
+    },
+    {
+      "id": "S442",
+      "title": "ISO 19014-1:2026",
+      "url": "https://www.iso.org/standard/87988.html",
+      "evidence": "October 2026 replacement edition of earthmoving functional safety methodology; public abstract, full text and applicability review required."
+    },
+    {
+      "id": "S443",
+      "title": "ISO 15817:2012",
+      "url": "https://www.iso.org/standard/46237.html",
+      "evidence": "Remote operator control, excludes autonomous control; scope separation and confirmation 2023."
+    },
+    {
+      "id": "S444",
+      "title": "ISO 20474-1:2017",
+      "url": "https://www.iso.org/standard/60734.html",
+      "evidence": "General earthmoving safety and machine family parts; ISO 17757 separate autonomous requirements."
+    },
+    {
+      "id": "S445",
+      "title": "ISO/CD 6135",
+      "url": "https://www.iso.org/standard/84505.html",
+      "evidence": "Committee draft on intended functionality safety; not a published standard, monitor only; explicit scope exclusions."
+    },
+    {
+      "id": "S446",
+      "title": "Chrono terrain model documentation",
+      "url": "https://api.projectchrono.org/development/vehicle_terrain.html",
+      "evidence": "SCM, DEM, FEA and CRM terrain alternatives; computational fidelity tradeoff, no game runtime integration."
+    }
+  ],
+  "prior_sources_reused": [
+    "S55",
+    "S112",
+    "S211",
+    "S382",
+    "S383",
+    "S384",
+    "S385",
+    "S387",
+    "S388",
+    "S389",
+    "S390",
+    "S391"
+  ]
+}

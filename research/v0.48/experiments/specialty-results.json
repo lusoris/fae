@@ -1,0 +1,143 @@
+{
+  "scope": "synthetic finite reference, no FS25, crop protection, actual greenhouse, safety or economics validation",
+  "seed": 1601,
+  "field": {
+    "priors": [
+      0.9,
+      0.7,
+      0.4,
+      0.2,
+      0.1,
+      0.8,
+      0.3,
+      0.0
+    ],
+    "budget": 8,
+    "blanket": {
+      "actions": [
+        "treat",
+        "treat",
+        "treat",
+        "treat",
+        "treat",
+        "treat",
+        "treat",
+        "treat"
+      ],
+      "expected_cost": 53.8,
+      "reserved_work_slots": 8,
+      "expected_treated_cells": 8.0,
+      "expected_untreated_weed_cells": 0.0,
+      "expected_treated_clean_cells": 4.6
+    },
+    "selective_no_scout": {
+      "actions": [
+        "treat",
+        "treat",
+        "skip",
+        "skip",
+        "skip",
+        "treat",
+        "skip",
+        "skip"
+      ],
+      "expected_cost": 28.8,
+      "reserved_work_slots": 3,
+      "expected_treated_cells": 3.0,
+      "expected_untreated_weed_cells": 1.0,
+      "expected_treated_clean_cells": 0.6
+    },
+    "selective_with_scout": {
+      "actions": [
+        "treat",
+        "scout_then_treat_positive",
+        "scout_then_treat_positive",
+        "skip",
+        "skip",
+        "treat",
+        "scout_then_treat_positive",
+        "skip"
+      ],
+      "expected_cost": 26.24,
+      "reserved_work_slots": 8,
+      "expected_treated_cells": 3.28,
+      "expected_untreated_weed_cells": 0.58,
+      "expected_treated_clean_cells": 0.46
+    },
+    "independent_comparisons": 200
+  },
+  "climate": {
+    "loss": [
+      1,
+      2,
+      2,
+      1,
+      2,
+      1
+    ],
+    "tariffs": [
+      1,
+      1,
+      7,
+      8,
+      6,
+      2
+    ],
+    "initial": 1,
+    "bounds": [
+      0,
+      3
+    ],
+    "max_heat_per_slot": 3,
+    "terminal_minimum": 1,
+    "reactive": {
+      "heat_units": [
+        0,
+        2,
+        2,
+        1,
+        2,
+        2
+      ],
+      "states": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "total_heat_units": 9,
+      "cost": 40
+    },
+    "optimized": {
+      "heat_units": [
+        2,
+        3,
+        0,
+        0,
+        2,
+        2
+      ],
+      "states": [
+        2,
+        3,
+        1,
+        0,
+        0,
+        1
+      ],
+      "total_heat_units": 9,
+      "cost": 21
+    },
+    "independent_comparisons": 160,
+    "infeasible_cases": 48
+  },
+  "footprint": {
+    "unique_cells": 4,
+    "total_confirmed_cell_passes": 5,
+    "overlap_cells": 1,
+    "duplicate_receipts_ignored": 1
+  },
+  "status": "passed"
+}

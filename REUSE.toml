@@ -13,3 +13,13 @@ path = ["**"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Lusoris"
 SPDX-License-Identifier = "EUPL-1.2"
+
+# research/ holds the FAE research archive v0.48 byte for byte (sha256
+# cd76817b8b35, receipt docs/research/v048-members.tsv), so its files carry no
+# header. The archive's README predates the licence choice; in this
+# repository the text is EUPL-1.2 like every other file.
+[[annotations]]
+path = ["research/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Lusoris"
+SPDX-License-Identifier = "EUPL-1.2"

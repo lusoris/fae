@@ -1,0 +1,54 @@
+{
+  "compound": {
+    "action_disagreements_independence": 245,
+    "example": {
+      "expected_loss": [
+        0,
+        5,
+        10
+      ],
+      "joint": [
+        "0",
+        "1/4",
+        "1/2"
+      ],
+      "marginals": [
+        "1/2",
+        "1/2"
+      ],
+      "protective_cost": 5
+    },
+    "independence_overestimates": 829,
+    "independence_underestimates": 829,
+    "max_absolute_expected_loss_error": "5",
+    "reference_disagreements": 0,
+    "tables": 1771
+  },
+  "incident": {
+    "cases": 256,
+    "reference_disagreements": 0,
+    "review_admitted": 1,
+    "warning_end_only_false_admissions": 127
+  },
+  "insurance": {
+    "conflicting_replays": 272,
+    "identical_replays": 272,
+    "index_loss_pairs": 42,
+    "loss_without_payout": 18,
+    "naive_double_count_traces": 256,
+    "payout_differs_from_loss": 36,
+    "payout_without_loss": 3,
+    "receipt_traces": 256,
+    "reference_disagreements": 0
+  },
+  "scope": "synthetic reference only; no native runtime, physical safety or insurance qualification",
+  "spatiotemporal_routes": {
+    "complete_paths_enumerated": 27947,
+    "departure_only_false_earlier_or_cheaper": 55,
+    "departure_only_false_feasible": 7,
+    "departure_only_feasible": 235,
+    "fixtures": 240,
+    "full_interval_feasible": 228,
+    "reference_disagreements": 0
+  }
+}

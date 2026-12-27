@@ -1,0 +1,388 @@
+{
+  "status": "pass",
+  "scope": "synthetic 2x2 allocation and finite discrete grading, no FS25 or real engineering validation",
+  "balanced": {
+    "greedy_cost": 88,
+    "greedy_flow": [
+      [
+        8,
+        0
+      ],
+      [
+        0,
+        8
+      ]
+    ],
+    "optimal": {
+      "cost": 48,
+      "flow": [
+        [
+          0,
+          8
+        ],
+        [
+          8,
+          0
+        ]
+      ],
+      "imported": [
+        0,
+        0
+      ],
+      "disposed": [
+        0,
+        0
+      ],
+      "cut_mass_units": [
+        8,
+        8
+      ],
+      "fill_mass_units": [
+        8,
+        8
+      ]
+    }
+  },
+  "random_cross_checks": 250,
+  "infeasible_cases": 99,
+  "grading": {
+    "mass_unit_kg": 600,
+    "candidates": [
+      {
+        "cut_target_m": 1.5,
+        "fill_target_m": 1.5,
+        "cut_bank_m3": 12,
+        "fill_compacted_m3": 4,
+        "target_penalty": 16,
+        "total_cost": 136,
+        "cost": 120,
+        "flow": [
+          [
+            6,
+            6
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "imported": [
+          0,
+          0
+        ],
+        "disposed": [
+          3,
+          15
+        ],
+        "cut_mass_units": [
+          15,
+          15
+        ],
+        "fill_mass_units": [
+          6,
+          6
+        ]
+      },
+      {
+        "cut_target_m": 1.5,
+        "fill_target_m": 2.0,
+        "cut_bank_m3": 12,
+        "fill_compacted_m3": 8,
+        "target_penalty": 8,
+        "total_cost": 107,
+        "cost": 99,
+        "flow": [
+          [
+            3,
+            12
+          ],
+          [
+            9,
+            0
+          ]
+        ],
+        "imported": [
+          0,
+          0
+        ],
+        "disposed": [
+          0,
+          6
+        ],
+        "cut_mass_units": [
+          15,
+          15
+        ],
+        "fill_mass_units": [
+          12,
+          12
+        ]
+      },
+      {
+        "cut_target_m": 2.0,
+        "fill_target_m": 1.5,
+        "cut_bank_m3": 8,
+        "fill_compacted_m3": 4,
+        "target_penalty": 8,
+        "total_cost": 80,
+        "cost": 72,
+        "flow": [
+          [
+            4,
+            6
+          ],
+          [
+            2,
+            0
+          ]
+        ],
+        "imported": [
+          0,
+          0
+        ],
+        "disposed": [
+          0,
+          8
+        ],
+        "cut_mass_units": [
+          10,
+          10
+        ],
+        "fill_mass_units": [
+          6,
+          6
+        ]
+      },
+      {
+        "cut_target_m": 2.0,
+        "fill_target_m": 2.0,
+        "cut_bank_m3": 8,
+        "fill_compacted_m3": 8,
+        "target_penalty": 0,
+        "total_cost": 106,
+        "cost": 106,
+        "flow": [
+          [
+            2,
+            8
+          ],
+          [
+            10,
+            0
+          ]
+        ],
+        "imported": [
+          0,
+          4
+        ],
+        "disposed": [
+          0,
+          0
+        ],
+        "cut_mass_units": [
+          10,
+          10
+        ],
+        "fill_mass_units": [
+          12,
+          12
+        ]
+      },
+      {
+        "cut_target_m": 2.0,
+        "fill_target_m": 2.5,
+        "cut_bank_m3": 8,
+        "fill_compacted_m3": 12,
+        "target_penalty": 8,
+        "total_cost": 252,
+        "cost": 244,
+        "flow": [
+          [
+            8,
+            2
+          ],
+          [
+            10,
+            0
+          ]
+        ],
+        "imported": [
+          0,
+          16
+        ],
+        "disposed": [
+          0,
+          0
+        ],
+        "cut_mass_units": [
+          10,
+          10
+        ],
+        "fill_mass_units": [
+          18,
+          18
+        ]
+      },
+      {
+        "cut_target_m": 2.5,
+        "fill_target_m": 2.0,
+        "cut_bank_m3": 4,
+        "fill_compacted_m3": 8,
+        "target_penalty": 8,
+        "total_cost": 201,
+        "cost": 193,
+        "flow": [
+          [
+            5,
+            0
+          ],
+          [
+            5,
+            0
+          ]
+        ],
+        "imported": [
+          2,
+          12
+        ],
+        "disposed": [
+          0,
+          0
+        ],
+        "cut_mass_units": [
+          5,
+          5
+        ],
+        "fill_mass_units": [
+          12,
+          12
+        ]
+      },
+      {
+        "cut_target_m": 2.5,
+        "fill_target_m": 2.5,
+        "cut_bank_m3": 4,
+        "fill_compacted_m3": 12,
+        "target_penalty": 16,
+        "total_cost": 353,
+        "cost": 337,
+        "flow": [
+          [
+            5,
+            0
+          ],
+          [
+            5,
+            0
+          ]
+        ],
+        "imported": [
+          8,
+          18
+        ],
+        "disposed": [
+          0,
+          0
+        ],
+        "cut_mass_units": [
+          5,
+          5
+        ],
+        "fill_mass_units": [
+          18,
+          18
+        ]
+      }
+    ],
+    "fixed": {
+      "cut_target_m": 2.0,
+      "fill_target_m": 2.0,
+      "cut_bank_m3": 8,
+      "fill_compacted_m3": 8,
+      "target_penalty": 0,
+      "total_cost": 106,
+      "cost": 106,
+      "flow": [
+        [
+          2,
+          8
+        ],
+        [
+          10,
+          0
+        ]
+      ],
+      "imported": [
+        0,
+        4
+      ],
+      "disposed": [
+        0,
+        0
+      ],
+      "cut_mass_units": [
+        10,
+        10
+      ],
+      "fill_mass_units": [
+        12,
+        12
+      ]
+    },
+    "best": {
+      "cut_target_m": 2.0,
+      "fill_target_m": 1.5,
+      "cut_bank_m3": 8,
+      "fill_compacted_m3": 4,
+      "target_penalty": 8,
+      "total_cost": 80,
+      "cost": 72,
+      "flow": [
+        [
+          4,
+          6
+        ],
+        [
+          2,
+          0
+        ]
+      ],
+      "imported": [
+        0,
+        0
+      ],
+      "disposed": [
+        0,
+        8
+      ],
+      "cut_mass_units": [
+        10,
+        10
+      ],
+      "fill_mass_units": [
+        6,
+        6
+      ]
+    }
+  },
+  "survey": {
+    "bank_m3": 100,
+    "dry_t": 150.0,
+    "loose_m3": 125.0,
+    "compacted_m3": 83.33333333333333,
+    "effective_dry_payload_t": 12.0,
+    "minimum_loaded_trips": 13,
+    "observed_signed_change_m3": 2.0,
+    "bounded_interval_m3": [
+      -4.0,
+      8.0
+    ],
+    "survey_sign_identifiable": false
+  },
+  "limitations": [
+    "homogeneous material dry mass; incompatible routes represented by absent edges",
+    "no time, congestion, stockpiles, route motion, slope stability, groundwater, legal design or structural checks",
+    "invented costs/densities and discrete grade alternatives; no field measurements",
+    "exact only for the finite toy formulation; no benchmark against real mods"
+  ]
+}

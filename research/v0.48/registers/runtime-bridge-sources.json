@@ -1,0 +1,73 @@
+{
+  "version": "0.31",
+  "scope": "Targeted public documentation; no installed runtime evidence",
+  "sources": [
+    {
+      "id": "S948",
+      "title": "GIANTS PlayerSystem v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=69&class=602&version=script",
+      "evidence": "Server player XML save sequence; no bound or atomic publication guarantee."
+    },
+    {
+      "id": "S949",
+      "title": "GIANTS community data-export thread (2022)",
+      "url": "https://gdn.giants-software.com/thread.php?categoryId=3&threadId=10065",
+      "evidence": "Historical Lua profile-path and file export advice, not FS25 runtime or certification evidence."
+    },
+    {
+      "id": "S950",
+      "title": "Rust std::fs::rename",
+      "url": "https://doc.rust-lang.org/std/fs/fn.rename.html",
+      "evidence": "Same-mount requirement and platform differences; no native Lua equivalence."
+    },
+    {
+      "id": "S951",
+      "title": "Rust std::fs::File",
+      "url": "https://doc.rust-lang.org/std/fs/struct.File.html",
+      "evidence": "sync_all and sync_data semantics; not an engine transaction or tested durability."
+    },
+    {
+      "id": "S952",
+      "title": "Rust std::sync::mpsc",
+      "url": "https://doc.rust-lang.org/std/sync/mpsc/index.html",
+      "evidence": "Bounded and unbounded standard channels; compare blocking/nonblocking behavior; no dependency admission."
+    },
+    {
+      "id": "S953",
+      "title": "Tokio bounded mpsc channel",
+      "url": "https://docs.rs/tokio/latest/tokio/sync/mpsc/fn.channel.html",
+      "evidence": "Bounded buffer and backpressure; asynchronous wait is not permission to block native callbacks."
+    },
+    {
+      "id": "S954",
+      "title": "Linux kernel PSI",
+      "url": "https://docs.kernel.org/accounting/psi.html",
+      "evidence": "CPU, memory and I/O pressure and stall measurements; no game-specific metric."
+    },
+    {
+      "id": "S955",
+      "title": "Linux perf stat manual",
+      "url": "https://man7.org/linux/man-pages/man1/perf-stat.1.html",
+      "evidence": "Performance counters and elapsed/CPU times; availability and permissions platform-specific."
+    },
+    {
+      "id": "S956",
+      "title": "Windows Performance Recorder resource profiles",
+      "url": "https://learn.microsoft.com/en-us/windows-hardware/test/wpt/recording-for-resource-based-analysis",
+      "evidence": "CPU, file/disk I/O, heap and power tracing; separate native validation."
+    },
+    {
+      "id": "S957",
+      "title": "SQLite WAL documentation",
+      "url": "https://www3.sqlite.org/wal.html",
+      "evidence": "Same-host shared-memory constraint; no network-filesystem WAL or game save transaction guarantee."
+    }
+  ],
+  "reused": [
+    "S07",
+    "S61",
+    "S102",
+    "S143",
+    "S303"
+  ]
+}

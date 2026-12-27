@@ -1,0 +1,49 @@
+{
+  "seed": 20261129,
+  "scope": "Synthetic planar point/2R geometry and uniform cell evidence; no motion control, hydraulic, full collision, agronomic, FS25 or real-world validation",
+  "ik": {
+    "fixtures": 600,
+    "geometrically_reachable": 480,
+    "joint_feasible": 226,
+    "reachable_but_joint_infeasible": 254,
+    "one_branch_false_negative": 48,
+    "both_branches_feasible": 121,
+    "disagreements": 0,
+    "max_fk_error": 2.5121479338940403e-15,
+    "exact_boundary_cases": 2,
+    "example": {
+      "links": [
+        2,
+        1
+      ],
+      "target": [
+        2,
+        1
+      ],
+      "branches_deg": [
+        [
+          0.0,
+          90.0
+        ],
+        [
+          53.1301,
+          -90.0
+        ]
+      ]
+    }
+  },
+  "swept_point": {
+    "fixtures": 600,
+    "intersections": 76,
+    "endpoint_only_misses": 44,
+    "disagreements": 0,
+    "boundary_cases": 4
+  },
+  "quality": {
+    "fixtures": 300,
+    "coverage_exceeds_confirmed": 300,
+    "uncertainty_nonzero": 291,
+    "duplicate_rows_ignored": 1018,
+    "disagreements": 0
+  }
+}

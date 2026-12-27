@@ -1,0 +1,379 @@
+{
+  "version": "0.41",
+  "pass": "C",
+  "date": "2026-11-29",
+  "baseline": "0.40",
+  "status": "material_discoveries_found_not_saturated",
+  "scope": "Targeted third screen of machinery/soil, manufacturing/repair, group failure and dependencies; not broad saturation.",
+  "query_batches": [
+    {
+      "area": "Machine/soil",
+      "queries": [
+        "agricultural machinery soil compaction wheel load tire pressure repeated passes Terranimo model soil stress precompression field traffic",
+        "FS25 tire pressure soil compaction ground pressure realistic vehicle"
+      ],
+      "disposition": "S145/S149 reused; S1042–S1046 added; PDF results not examined."
+    },
+    {
+      "area": "Durability/manufacturing",
+      "queries": [
+        "agricultural machinery fatigue load spectrum field measurements tractor implement structural durability rainflow",
+        "agricultural machinery manufacturing design repairability remanufacturing tolerances agricultural equipment",
+        "ISO 1101 geometrical product specifications tolerancing ISO 21940 balancing rotors official scope",
+        "NIST manufacturing digital thread STEP AP242 GD&T inspection tolerance"
+      ],
+      "disposition": "S1047–S1052 added; abstract/catalogue/HTML only."
+    },
+    {
+      "area": "Infrastructure",
+      "queries": [
+        "infrastructure network resilience common cause failure shared risk link groups spatially correlated failures utility networks",
+        "shared risk link group common failure RFC",
+        "NIST community resilience planning guide infrastructure dependencies"
+      ],
+      "disposition": "S1053–S1055 added; prior single-edge reference retained."
+    }
+  ],
+  "new_source_ids": [
+    "S1042",
+    "S1043",
+    "S1044",
+    "S1045",
+    "S1046",
+    "S1047",
+    "S1048",
+    "S1049",
+    "S1050",
+    "S1051",
+    "S1052",
+    "S1053",
+    "S1054",
+    "S1055"
+  ],
+  "reused_sources": [
+    "S13",
+    "S145",
+    "S149",
+    "S161",
+    "S913"
+  ],
+  "findings": [
+    {
+      "id": "DC01",
+      "title": "Dynamic wheel load, traction, repeated traffic and provider scope",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G03",
+        "G04",
+        "G05",
+        "G07",
+        "G14",
+        "G22",
+        "G29",
+        "G37",
+        "G39"
+      ],
+      "packages": [
+        "P01",
+        "P04",
+        "P06",
+        "P09",
+        "P11",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M02",
+        "M03",
+        "M04",
+        "M05",
+        "M09",
+        "M11",
+        "M12",
+        "M14"
+      ],
+      "facets": [
+        "K02",
+        "K03",
+        "K04",
+        "K05",
+        "K10",
+        "K11",
+        "K13",
+        "K14",
+        "K16",
+        "K17"
+      ],
+      "existing_operations": [
+        "soil_sample",
+        "surface_compaction",
+        "validate_partial_axle_load",
+        "design_permanent_rows"
+      ],
+      "sources": [
+        "S13",
+        "S145",
+        "S149",
+        "S161",
+        "S1042",
+        "S1043",
+        "S1044",
+        "S1045",
+        "S1046"
+      ],
+      "novelty": "Existing compaction and soil-aware coverage already cover load/moisture/pass count. Add dynamic axle/wheel load observations, traction and depth-resolved cumulative state, versioned competing provider ownership and route evaluation. New mod candidates not validated."
+    },
+    {
+      "id": "DC02",
+      "title": "Duty spectra, as-built tolerances and repair/remanufacture qualification",
+      "priority": "P2",
+      "material": true,
+      "tracks": [
+        "G05",
+        "G08",
+        "G09",
+        "G20",
+        "G28",
+        "G30",
+        "G37",
+        "G38",
+        "G39"
+      ],
+      "packages": [
+        "P04",
+        "P09",
+        "P10",
+        "P11",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M03",
+        "M06",
+        "M08",
+        "M09",
+        "M11",
+        "M12",
+        "M16",
+        "M18"
+      ],
+      "facets": [
+        "K01",
+        "K03",
+        "K05",
+        "K06",
+        "K07",
+        "K10",
+        "K11",
+        "K13",
+        "K14",
+        "K18",
+        "K20"
+      ],
+      "existing_operations": [
+        "inspect_asset",
+        "component_diagnosis",
+        "component_overhaul",
+        "return_to_service_check",
+        "asset_replacement_proposal"
+      ],
+      "sources": [
+        "S913",
+        "S1047",
+        "S1048",
+        "S1049",
+        "S1050",
+        "S1051",
+        "S1052"
+      ],
+      "novelty": "Existing maintenance and bio-inspired fatigue research retained. Add measured duty spectra, material/process/part revision, tolerances and as-built inspection, independent qualification after repair or remanufacture. No automatic real design acceptance; Tornus geometry admission remains conditional."
+    },
+    {
+      "id": "DC03",
+      "title": "Shared hazard groups and coupled service recovery",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G06",
+        "G08",
+        "G09",
+        "G10",
+        "G11",
+        "G21",
+        "G22",
+        "G28",
+        "G29",
+        "G37",
+        "G39"
+      ],
+      "packages": [
+        "P04",
+        "P08",
+        "P11",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M02",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M11",
+        "M12",
+        "M15",
+        "M16"
+      ],
+      "facets": [
+        "K02",
+        "K06",
+        "K09",
+        "K10",
+        "K11",
+        "K13",
+        "K14",
+        "K17",
+        "K18"
+      ],
+      "existing_operations": [
+        "facility_layout_preview",
+        "drainage_design_preview",
+        "energy_capacity_plan",
+        "yard_circulation_design",
+        "abstract_recovery_request"
+      ],
+      "sources": [
+        "S1053",
+        "S1054",
+        "S1055"
+      ],
+      "novelty": "Prior biomimetic reference tested single-edge failures and noted common-cause limitations. Add overlapping shared hazard groups, shared source/corridor constraints, cross-utility dependency and recovery service objectives; no claim of new generic network algorithm."
+    }
+  ],
+  "candidate_operation_refinements": [
+    {
+      "id": "DC-OP01",
+      "name": "observe_dynamic_wheel_load_and_contact",
+      "intent": "observation",
+      "finding": "DC01",
+      "related_legacy_operation": "validate_partial_axle_load",
+      "constraint": "Time and configuration scoped observation; native support unknown.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DC-OP02",
+      "name": "forecast_depth_scoped_traffic_impact",
+      "intent": "planning",
+      "finding": "DC01",
+      "related_legacy_operation": "design_permanent_rows",
+      "constraint": "Optional calibrated prediction, never an observed native effect.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DC-OP03",
+      "name": "review_tire_configuration_provider_scope",
+      "intent": "verification",
+      "finding": "DC01",
+      "related_legacy_operation": "validate_partial_axle_load",
+      "constraint": "Distinguish tire animation, traction and compaction effect owners.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DC-OP04",
+      "name": "record_component_duty_spectrum",
+      "intent": "observation",
+      "finding": "DC02",
+      "related_legacy_operation": "inspect_asset",
+      "constraint": "Retain load history, measurement scope and missing samples.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DC-OP05",
+      "name": "review_as_built_tolerance_evidence",
+      "intent": "verification",
+      "finding": "DC02",
+      "related_legacy_operation": "return_to_service_check",
+      "constraint": "No nominal-only acceptance or real certification.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DC-OP06",
+      "name": "plan_repair_remanufacture_alternative",
+      "intent": "planning",
+      "finding": "DC02",
+      "related_legacy_operation": "asset_replacement_proposal",
+      "constraint": "Reviewed engineering proposal only for real machinery.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DC-OP07",
+      "name": "observe_shared_hazard_and_service_dependencies",
+      "intent": "observation",
+      "finding": "DC03",
+      "related_legacy_operation": "facility_layout_preview",
+      "constraint": "Retain overlapping hazard identities and evidence.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DC-OP08",
+      "name": "compare_group_failure_and_recovery_scenarios",
+      "intent": "planning",
+      "finding": "DC03",
+      "related_legacy_operation": "energy_capacity_plan",
+      "constraint": "No actual infrastructure control; topology alone does not establish capacity.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    }
+  ],
+  "gate_routes": {
+    "DC-G01": "DC01",
+    "DC-G02": "DC01",
+    "DC-G03": "DC01",
+    "DC-G04": "DC01",
+    "DC-G05": "DC02",
+    "DC-G06": "DC02",
+    "DC-G07": "DC02",
+    "DC-G08": "DC02",
+    "DC-G09": "DC03",
+    "DC-G10": "DC03",
+    "DC-G11": "DC03",
+    "DC-G12": "DC02"
+  },
+  "closure": {
+    "successive_zero_material_passes": 0,
+    "saturated": false,
+    "prior_five_partial_tracks": [
+      "G01",
+      "G02",
+      "G03",
+      "G30",
+      "G38"
+    ],
+    "controller_submissions": 0,
+    "production_gates_closed": 0
+  },
+  "evidence_overlay": {
+    "path": "experiments/discovery-c-engineering-results.json",
+    "sha256": "ffb6053a8eaf863accc601997ae22f5be1399a2c611ebb8d856ea0575b4e6609",
+    "script": "experiments/discovery_c_engineering_oracle.py",
+    "script_sha256": "5dff140342ccf5c27646f8798cb7c4a511f0194266b4a6a9b11260754af40c9d",
+    "kind": "numerical_reference",
+    "status": "executed_twice_identical_bytes",
+    "candidate_packages": [
+      "P04",
+      "P09",
+      "P11",
+      "P13",
+      "P17"
+    ]
+  }
+}

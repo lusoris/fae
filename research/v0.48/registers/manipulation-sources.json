@@ -1,0 +1,171 @@
+{
+  "version": "0.22",
+  "scope": "Targeted HTML docs, ModHub descriptions, paper abstracts/selected results and standard catalogues; no installed tests or full standards",
+  "sources": [
+    {
+      "id": "S811",
+      "title": "Attach Implements Manually v1.0.1.0",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=340665&title=fs2025",
+      "evidence": "Separate service connections, configurable couplers, brakes/chocks, MP save fixes; ModHub description only."
+    },
+    {
+      "id": "S812",
+      "title": "Manual Attach v1.1.0.0",
+      "url": "https://farming-simulator.com/mod.php?mod_id=340627&title=fs2025",
+      "evidence": "Distinct hitch/PTO/hose prerequisites and special cases; synchronization fixes; installed code/license not reviewed."
+    },
+    {
+      "id": "S813",
+      "title": "Manual Hydraulic Control",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=367607&title=fs2025&country=en&lang=en",
+      "evidence": "Stepless lift, ground contact work-state, load/RPM-dependent movement advertised; not actual hydraulic model evidence."
+    },
+    {
+      "id": "S814",
+      "title": "Manual Machine Hydraulics Control",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=374138&country=dk&lang=en",
+      "evidence": "v1.0.0.1 listing, separate linkage and folding settings, engine requirement; conflicts untested."
+    },
+    {
+      "id": "S815",
+      "title": "GIANTS BaleGrab v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=634&version=script",
+      "evidence": "Configured mounting thresholds, movement override and mount/unmount; not force measurements."
+    },
+    {
+      "id": "S816",
+      "title": "GIANTS PowerTakeOffs v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=779&version=script",
+      "evidence": "Native PTO specialization; candidate service-state integration, no universal hydraulic/physical validation."
+    },
+    {
+      "id": "S817",
+      "title": "GIANTS HookLiftTrailer v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=684&version=engine",
+      "evidence": "Post-attach hooklift identification, recorded attachment object/joint and lock state; probe actual sequence."
+    },
+    {
+      "id": "S818",
+      "title": "Damped least squares comparison (2017)",
+      "url": "https://doi.org/10.1016/j.ifacol.2017.08.1209",
+      "evidence": "Review tests singularities, velocity limits and unreachable targets; limitations remain; abstract screen."
+    },
+    {
+      "id": "S819",
+      "title": "Multi-waypoint IK in harvesting (2026)",
+      "url": "https://doi.org/10.1016/j.measurement.2025.120002",
+      "evidence": "Constrained multi-waypoint IK for redundant tomato manipulator; abstract, no universal feasibility."
+    },
+    {
+      "id": "S820",
+      "title": "OMPL state validity checking",
+      "url": "https://ompl.kavrakilab.org/core/stateValidation.html",
+      "evidence": "Separate state and motion validators; collision geometry supplied by consumer."
+    },
+    {
+      "id": "S821",
+      "title": "MoveIt OMPL planner documentation",
+      "url": "https://moveit.picknik.ai/main/doc/examples/ompl_interface/ompl_interface_tutorial.html",
+      "evidence": "Discretization affects collision checking; document warns default checks are not continuous; no dependency choice."
+    },
+    {
+      "id": "S822",
+      "title": "Richardson-Little and Damaren, excavation compliance (2008)",
+      "url": "https://doi.org/10.1061/(ASCE)0893-1321(2008)21:1(27)",
+      "evidence": "Contact-aware position accommodation and soil-bucket interaction; abstract only."
+    },
+    {
+      "id": "S823",
+      "title": "Zou et al., dynamic digging trajectory (2018)",
+      "url": "https://doi.org/10.1177/1464419318812589",
+      "evidence": "Task-space dynamic digging with soil/bucket interaction; abstract only."
+    },
+    {
+      "id": "S824",
+      "title": "ISO 4413:2010",
+      "url": "https://www.iso.org/standard/44781.html",
+      "evidence": "Hydraulic fluid power rules and safety scope, catalogue only."
+    },
+    {
+      "id": "S825",
+      "title": "ISO 7241:2023",
+      "url": "https://www.iso.org/standard/82510.html",
+      "evidence": "Quick-action coupling interfaces and basic performance; series A/B distinctions; catalogue only."
+    },
+    {
+      "id": "S826",
+      "title": "ISO 11471:2025",
+      "url": "https://www.iso.org/standard/90394.html",
+      "evidence": "Remote hydraulic service and control coding; catalogue only."
+    },
+    {
+      "id": "S827",
+      "title": "ISO 5675:2021",
+      "url": "https://www.iso.org/standard/76702.html",
+      "evidence": "Agricultural quick-action hydraulic couplers, excludes braking lines; catalogue only."
+    },
+    {
+      "id": "S828",
+      "title": "ISO 7256-1:1984",
+      "url": "https://www.iso.org/standard/13910.html",
+      "evidence": "Precision drill test scope includes depth measurement; catalogue only."
+    },
+    {
+      "id": "S829",
+      "title": "UMN Extension corn planting",
+      "url": "https://extension.umn.edu/agriculture/crop-production/corn/strategies-successful-corn-planting",
+      "evidence": "Seed-to-soil contact, depth uniformity and speed effects; crop/region-specific context."
+    },
+    {
+      "id": "S830",
+      "title": "ILVO spray boom distribution",
+      "url": "https://spraytechlab.ilvo.vlaanderen.be/en/accredited-tests/spray-boom-distribution",
+      "evidence": "Standardized ISO 5682-2 lab measurement of distribution and coefficient of variation."
+    },
+    {
+      "id": "S831",
+      "title": "Sprayer boom movements and longitudinal distribution (2003)",
+      "url": "https://doi.org/10.1016/S0261-2194(03)00045-0",
+      "evidence": "Field and laboratory boom-motion/distribution experiment; abstract, no transfer of specific CV values."
+    },
+    {
+      "id": "S832",
+      "title": "Chen et al., Fin Ray gripper with feedback (2022)",
+      "url": "https://doi.org/10.3390/agriculture12111802",
+      "evidence": "25 apples per picking condition; rigid 100% picking/16% skin damage, soft+slip 80%/0%, soft without slip 96%/8%; small study, no zero-risk inference."
+    },
+    {
+      "id": "S833",
+      "title": "Wang et al., soft robotic apple gripper (2023)",
+      "url": "https://doi.org/10.1016/j.compag.2022.107552",
+      "evidence": "Soft fingers and suction, orchard detachment 75.6%, harvesting 70.77%, damage 4.55%; abstract, denominators not pooled."
+    },
+    {
+      "id": "S834",
+      "title": "Li et al., underactuated rigid-flexible apple end effector (2026)",
+      "url": "https://doi.org/10.3390/agriculture16020178",
+      "evidence": "Experiments across fruit sizes and force/grasp time; no identical cross-paper conditions or full field validation."
+    }
+  ],
+  "reused_sources": [
+    "S41",
+    "S105",
+    "S106",
+    "S111",
+    "S139",
+    "S140",
+    "S142",
+    "S165",
+    "S368",
+    "S387",
+    "S426",
+    "S485",
+    "S572",
+    "S583",
+    "S705",
+    "S708",
+    "S709",
+    "S710",
+    "S711"
+  ]
+}

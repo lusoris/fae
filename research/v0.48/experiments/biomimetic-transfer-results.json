@@ -1,0 +1,107 @@
+{
+  "counterexample": {
+    "case": 45,
+    "conventional_cost": 74,
+    "edges": [
+      [
+        0,
+        3,
+        13
+      ],
+      [
+        0,
+        5,
+        8
+      ],
+      [
+        1,
+        2,
+        2
+      ],
+      [
+        1,
+        4,
+        18
+      ],
+      [
+        1,
+        5,
+        17
+      ],
+      [
+        2,
+        3,
+        17
+      ],
+      [
+        2,
+        4,
+        1
+      ],
+      [
+        2,
+        5,
+        17
+      ],
+      [
+        4,
+        5,
+        19
+      ]
+    ],
+    "exact_cost": 58,
+    "reinforced_cost": 76
+  },
+  "counts": {
+    "conventional_optimal": 62,
+    "feasible": 102,
+    "infeasible": 18,
+    "reinforced_better": 11,
+    "reinforced_optimal": 70,
+    "reinforced_worse": 3,
+    "subset_checks": 61440,
+    "tie": 88
+  },
+  "edges_per_graph": 9,
+  "energy_boundary": [
+    {
+      "height_m": 1,
+      "ideal_lift_j_per_kg": 9.81,
+      "illustrative_latent_heat_j_per_kg": 2450000
+    },
+    {
+      "height_m": 3,
+      "ideal_lift_j_per_kg": 29.43,
+      "illustrative_latent_heat_j_per_kg": 2450000
+    },
+    {
+      "height_m": 10,
+      "ideal_lift_j_per_kg": 98.1,
+      "illustrative_latent_heat_j_per_kg": 2450000
+    },
+    {
+      "height_m": 20,
+      "ideal_lift_j_per_kg": 196.2,
+      "illustrative_latent_heat_j_per_kg": 2450000
+    }
+  ],
+  "graphs": 120,
+  "mismatches": 0,
+  "nodes_per_graph": 6,
+  "scope": "Synthetic topology; static undirected links and root-terminal single-edge continuity only; no flow capacity, transient, pressure, biological dynamics or game validation. Energy rows idealized bookkeeping.",
+  "seed": 2801,
+  "terminals": [
+    3,
+    4,
+    5
+  ],
+  "total_cost_feasible_graphs": {
+    "conventional": 5495,
+    "optimum": 5182,
+    "reinforced": 5428
+  },
+  "worst_absolute_gap": {
+    "conventional": 27,
+    "reinforced": 27
+  }
+}

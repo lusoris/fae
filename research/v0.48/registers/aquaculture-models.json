@@ -1,0 +1,232 @@
+{
+  "version": "0.19",
+  "scope": "Candidates; no runtime support or dependency selection",
+  "families": [
+    {
+      "id": "AQ-M01",
+      "family": "native_aquaculture",
+      "scope": "Native and recipe-based providers",
+      "owner": "M06/M14",
+      "sources": [
+        "S723",
+        "S724"
+      ],
+      "gate": "Installed normal workflow, observed lot/custody and unique effect ownership",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "AQ-M02",
+      "family": "cohort_growth",
+      "scope": "Fish stage, count, biomass, growth uncertainty",
+      "owner": "M11/M12",
+      "sources": [
+        "S726"
+      ],
+      "gate": "Held-out cohort/site, units and mortality accounting",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "AQ-M03",
+      "family": "water_quality",
+      "scope": "Well-mixed and spatial oxygen/water quality",
+      "owner": "M11/M12/M15",
+      "sources": [
+        "S731",
+        "S733"
+      ],
+      "gate": "Analytic and held-out measured mass balance, lag, drift",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "AQ-M04",
+      "family": "life_support",
+      "scope": "RAS recirculation, filtration and energy dispatch",
+      "owner": "M06/M08/M12",
+      "sources": [
+        "S726",
+        "S732",
+        "S734",
+        "S735"
+      ],
+      "gate": "Measured service and demand under outages; bounded dispatch oracle only",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "AQ-M05",
+      "family": "aquaponics",
+      "scope": "Fish, bacterial and plant coupling",
+      "owner": "M12",
+      "sources": [
+        "S727",
+        "S728"
+      ],
+      "gate": "Nitrogen, water and energy closure; separate observed effects",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "AQ-M06",
+      "family": "imta",
+      "scope": "Nutrient retention and environmental flux",
+      "owner": "M12/M15",
+      "sources": [
+        "S736",
+        "S737",
+        "S738"
+      ],
+      "gate": "Control sites, species/location/season, mass balance and discharge",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "AQ-M07",
+      "family": "marine_dynamics",
+      "scope": "Kinematic/3DOF/6DOF marine model",
+      "owner": "M03/M04/M11",
+      "sources": [
+        "S166",
+        "S739",
+        "S740"
+      ],
+      "gate": "Loaded vessel motion traces and independent model comparison",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "AQ-M08",
+      "family": "marine_geo",
+      "scope": "Depth, bathymetry, water level, currents",
+      "owner": "M02/M03",
+      "sources": [
+        "S743",
+        "S744"
+      ],
+      "gate": "Datum/uncertainty/time validity and actual reachability",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "AQ-M09",
+      "family": "marine_route",
+      "scope": "Non-FIFO route and explicit waiting",
+      "owner": "M04/M07",
+      "sources": [
+        "S742",
+        "S745"
+      ],
+      "gate": "Finite graph oracle + authorized safe waits and actual marine routing",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "AQ-M10",
+      "family": "berth_and_ferry",
+      "scope": "Dock, ramp, intermodal custody and reservations",
+      "owner": "M06/M07/M14",
+      "sources": [
+        "S723",
+        "S725",
+        "S747"
+      ],
+      "gate": "Physical ramp/pose/receipt and partial recovery",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "AQ-M11",
+      "family": "stowage",
+      "scope": "Deck loading and restraint",
+      "owner": "M03/M06/M09",
+      "sources": [
+        "S746",
+        "S747"
+      ],
+      "gate": "Native observed physical handling; real-world specialist validation separate",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "AQ-M12",
+      "family": "service_vessels",
+      "scope": "Heterogeneous fleet, time windows and synchronization",
+      "owner": "M07/M08",
+      "sources": [
+        "S741",
+        "S742"
+      ],
+      "gate": "Exact tiny reference and scale/fault/forecast tests",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "AQ-M13",
+      "family": "health_and_cold_chain",
+      "scope": "Live vs harvested stock and certification scope",
+      "owner": "M06/M12",
+      "sources": [
+        "S724",
+        "S750",
+        "S751"
+      ],
+      "gate": "Species, live transfer, temperature and actual custody",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "AQ-M14",
+      "family": "marine_biomimetics",
+      "scope": "Flow sensing, fin propulsion, compliance",
+      "owner": "M04/M11/M15",
+      "sources": [
+        "S752",
+        "S753",
+        "S754"
+      ],
+      "gate": "Conventional equal-budget benchmark, real observations",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "AQ-M15",
+      "family": "regulatory_interop",
+      "scope": "Applicability and versioned hydrographic/maritime interfaces",
+      "owner": "M01/M09/M16",
+      "sources": [
+        "S743",
+        "S745",
+        "S748",
+        "S749"
+      ],
+      "gate": "Jurisdiction-specific expert review; no certification",
+      "status": "candidate_not_runtime_validated"
+    }
+  ],
+  "effect_conflicts": [
+    {
+      "effect": "native_feed_vs_shadow_feed",
+      "rule": "One effect owner, observed receipts, explicit mode and authorization; never silent overwrite or repeat"
+    },
+    {
+      "effect": "native_growth_vs_shadow_growth",
+      "rule": "One effect owner, observed receipts, explicit mode and authorization; never silent overwrite or repeat"
+    },
+    {
+      "effect": "recipe_vs_cohort_inventory",
+      "rule": "One effect owner, observed receipts, explicit mode and authorization; never silent overwrite or repeat"
+    },
+    {
+      "effect": "boat_player_vs_autonomy",
+      "rule": "One effect owner, observed receipts, explicit mode and authorization; never silent overwrite or repeat"
+    },
+    {
+      "effect": "crane_player_vs_autonomy",
+      "rule": "One effect owner, observed receipts, explicit mode and authorization; never silent overwrite or repeat"
+    },
+    {
+      "effect": "ferry_vs_road_movement",
+      "rule": "One effect owner, observed receipts, explicit mode and authorization; never silent overwrite or repeat"
+    },
+    {
+      "effect": "utility_dispatch_vs_welfare_constraint",
+      "rule": "One effect owner, observed receipts, explicit mode and authorization; never silent overwrite or repeat"
+    },
+    {
+      "effect": "forecast_vs_native_observation",
+      "rule": "One effect owner, observed receipts, explicit mode and authorization; never silent overwrite or repeat"
+    },
+    {
+      "effect": "duplicate_delivery_vs_reconciliation",
+      "rule": "One effect owner, observed receipts, explicit mode and authorization; never silent overwrite or repeat"
+    }
+  ]
+}

@@ -1,0 +1,170 @@
+{
+  "version": "0.21",
+  "scope": "Public listing and selected documented source/abstract screen, no installed assets, pinned third-party tree, builds or runtime tests. Previously registered URLs reused.",
+  "sources": [
+    {
+      "id": "S790",
+      "title": "Interactive Control v1.2.0.1",
+      "url": "https://farming-simulator.com/mod.php?mod_id=323135&title=fs2025",
+      "evidence": "ModHub describes cab/outside switches, animations, engine and implement functions; earlier multiplayer join synchronization fix. No source audit or universal vehicle support."
+    },
+    {
+      "id": "S791",
+      "title": "Headtracking MouseControl for IC",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=357308&title=fs2025",
+      "evidence": "Mode-specific remappable cursor toggle/hold for headtracking users, requires IC and active device."
+    },
+    {
+      "id": "S792",
+      "title": "Mouse Steering v1.4.0.0",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=334353",
+      "evidence": "Listing describes mouse steering, differential steering and multiplayer/re-entry sync improvements. Actual source/license and compatibility pending."
+    },
+    {
+      "id": "S793",
+      "title": "Mouse Click Actions v1.0.1.0",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=366477",
+      "evidence": "When IC is present, delegates interaction and provides labels; standalone has persistent interactions per author. Explicit redistribution restriction; no code used."
+    },
+    {
+      "id": "S794",
+      "title": "Precision Track",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=374157&title=fs2025",
+      "evidence": "Describes straight parallel guidance from chosen heading plus gear and differential modes; no field-boundary dependency claimed."
+    },
+    {
+      "id": "S795",
+      "title": "GPS Locks The Steering Wheel",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=314942",
+      "evidence": "Virtual wheel animation behavior during guidance; NOT evidence of actual force-feedback hardware or authority."
+    },
+    {
+      "id": "S796",
+      "title": "Passenger Seat in Singleplayer",
+      "url": "https://www.farming-simulator.com/mod.php?country=cl&lang=en&mod_id=371121",
+      "evidence": "Author describes enabling native passenger-seat system in singleplayer; vehicle preparation required; no runtime validation."
+    },
+    {
+      "id": "S797",
+      "title": "Continue Driving After Exit",
+      "url": "https://www.farming-simulator.com/mod.php?country=at&lang=de&mod_id=368798",
+      "evidence": "Author describes continued cruise when exiting under particular conditions; occupancy is not motion or authority. Never infer stopped from empty cab."
+    },
+    {
+      "id": "S798",
+      "title": "SDL3 RumbleJoystick",
+      "url": "https://wiki.libsdl.org/SDL3/SDL_RumbleJoystick",
+      "evidence": "Optional finite rumble effects, each call replaces previous effect; zero intensity cancels. No game-side adapter or hardware compatibility established."
+    },
+    {
+      "id": "S799",
+      "title": "GIANTS ControlBarDisplay v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=1&class=20&version=script",
+      "evidence": "Control definitions associate action, availability and touch-trigger conditions; candidate action-context evidence, no universal binding support."
+    },
+    {
+      "id": "S800",
+      "title": "Shared versus traded control in driving (2023)",
+      "url": "https://doi.org/10.1080/00140139.2022.2153175",
+      "evidence": "Review distinguishes shared physical/haptic versus decoupled input and traded control, including per-input arrangements."
+    },
+    {
+      "id": "S801",
+      "title": "Báez et al., Haptic Shared Planning and Control (2026)",
+      "url": "https://doi.org/10.1177/00187208261483656",
+      "evidence": "Abstract: steering conflicts and haptic intent negotiation; no agricultural/game replication or full paper review."
+    },
+    {
+      "id": "S802",
+      "title": "Xbox Accessibility Guideline 107 Input",
+      "url": "https://learn.microsoft.com/en-us/xbox/accessibility/xbox-accessibility-guidelines/107",
+      "evidence": "Game-specific input flexibility and accessible alternatives; feasibility requires platform tests, no conformance claim."
+    },
+    {
+      "id": "S803",
+      "title": "Xbox Accessibility Guidelines catalogue",
+      "url": "https://learn.microsoft.com/en-us/xbox/accessibility/guidelines",
+      "evidence": "Input, cues, navigation, focus, errors, motion, communications and documentation; candidate test scope, not a certificate."
+    },
+    {
+      "id": "S804",
+      "title": "Game Accessibility Guidelines: remapping",
+      "url": "https://gameaccessibilityguidelines.com/allow-controls-to-be-remapped-reconfigured/",
+      "evidence": "Game-level remapping important independent of system-level remapping; general guidance."
+    },
+    {
+      "id": "S805",
+      "title": "SDL3 GetJoystickAxis",
+      "url": "https://wiki.libsdl.org/SDL3/SDL_GetJoystickAxis",
+      "evidence": "Axis index meaning unspecified, signed samples, jitter tolerance; zero also possible on error. No direct FS25 integration established."
+    },
+    {
+      "id": "S806",
+      "title": "SDL3 GetJoystickProperties",
+      "url": "https://wiki.libsdl.org/SDL3/SDL_GetJoystickProperties",
+      "evidence": "Explicit read-only capability properties for LED and rumble; optional adapter discovery, not guaranteed force feedback."
+    },
+    {
+      "id": "S807",
+      "title": "SDL3 HapticEffect",
+      "url": "https://wiki.libsdl.org/SDL3/SDL_HapticEffect",
+      "evidence": "Typed effects and durations including indefinite effects; proposed FAE policy prohibits unbounded effects. Native hardware adapter not verified."
+    },
+    {
+      "id": "S808",
+      "title": "SDL3 StopHapticEffects",
+      "url": "https://wiki.libsdl.org/SDL3/SDL_StopHapticEffects",
+      "evidence": "Stop call may fail; local watchdog/finite duration and independent verification required if supported."
+    },
+    {
+      "id": "S809",
+      "title": "Linux kernel force-feedback documentation",
+      "url": "https://docs.kernel.org/6.15/input/ff.html",
+      "evidence": "Device-dependent EV_FF features, spring/damping/constant/periodic effects and gain; no supported device or game path inferred."
+    },
+    {
+      "id": "S810",
+      "title": "Kleppmann, How to do distributed locking (2016)",
+      "url": "https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html",
+      "evidence": "Resource-side fencing prevents delayed old-lease writes only if checked at the actual resource. Conceptual reference, no external lock service requirement."
+    }
+  ],
+  "reused_sources": [
+    "S76",
+    "S99",
+    "S102",
+    "S143",
+    "S270",
+    "S271",
+    "S272",
+    "S273",
+    "S274",
+    "S275",
+    "S276",
+    "S277",
+    "S278",
+    "S279",
+    "S280",
+    "S281",
+    "S282",
+    "S283",
+    "S284",
+    "S285",
+    "S286",
+    "S287",
+    "S288",
+    "S289",
+    "S290",
+    "S291",
+    "S292",
+    "S293",
+    "S294",
+    "S295",
+    "S296",
+    "S297",
+    "S298",
+    "S299",
+    "S300",
+    "S301"
+  ]
+}

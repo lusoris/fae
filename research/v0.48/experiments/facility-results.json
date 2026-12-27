@@ -1,0 +1,589 @@
+{
+  "scope": "synthetic discrete reference only; no FS25 measurement or real infrastructure design",
+  "layout": {
+    "legal_pad_assignments": 1536,
+    "manhattan_baseline": {
+      "layout": {
+        "silo": 2,
+        "dryer": 1,
+        "barn": 5,
+        "workshop": 3,
+        "reserve": 4,
+        "gate": 0
+      },
+      "estimated_cost": 116,
+      "actual_cost_without_upgrade": null
+    },
+    "options": [
+      {
+        "upgrade": null,
+        "feasible_layouts": 324,
+        "cost": 136,
+        "layout": {
+          "silo": 4,
+          "dryer": 3,
+          "barn": 5,
+          "workshop": 7,
+          "reserve": 6,
+          "gate": 0
+        }
+      },
+      {
+        "upgrade": [
+          0,
+          1
+        ],
+        "feasible_layouts": 788,
+        "cost": 128,
+        "layout": {
+          "silo": 4,
+          "dryer": 3,
+          "barn": 5,
+          "workshop": 1,
+          "reserve": 6,
+          "gate": 0
+        }
+      },
+      {
+        "upgrade": [
+          1,
+          2
+        ],
+        "feasible_layouts": 324,
+        "cost": 148,
+        "layout": {
+          "silo": 4,
+          "dryer": 3,
+          "barn": 5,
+          "workshop": 7,
+          "reserve": 6,
+          "gate": 0
+        }
+      },
+      {
+        "upgrade": [
+          1,
+          4
+        ],
+        "feasible_layouts": 788,
+        "cost": 148,
+        "layout": {
+          "silo": 4,
+          "dryer": 3,
+          "barn": 5,
+          "workshop": 1,
+          "reserve": 6,
+          "gate": 0
+        }
+      },
+      {
+        "upgrade": [
+          2,
+          5
+        ],
+        "feasible_layouts": 672,
+        "cost": 148,
+        "layout": {
+          "silo": 4,
+          "dryer": 3,
+          "barn": 5,
+          "workshop": 7,
+          "reserve": 6,
+          "gate": 0
+        }
+      }
+    ],
+    "best": {
+      "upgrade": [
+        0,
+        1
+      ],
+      "feasible_layouts": 788,
+      "cost": 128,
+      "layout": {
+        "silo": 4,
+        "dryer": 3,
+        "barn": 5,
+        "workshop": 1,
+        "reserve": 6,
+        "gate": 0
+      }
+    },
+    "random_distance_comparisons": 16200,
+    "assumptions": {
+      "slots": {
+        "silo": [
+          1,
+          2,
+          4,
+          5,
+          7,
+          8
+        ],
+        "dryer": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "barn": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "workshop": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "reserve": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ]
+      },
+      "edges": [
+        [
+          0,
+          1,
+          1,
+          1
+        ],
+        [
+          1,
+          2,
+          1,
+          1
+        ],
+        [
+          0,
+          3,
+          1,
+          2
+        ],
+        [
+          1,
+          4,
+          1,
+          1
+        ],
+        [
+          2,
+          5,
+          1,
+          1
+        ],
+        [
+          3,
+          4,
+          1,
+          2
+        ],
+        [
+          4,
+          5,
+          1,
+          2
+        ],
+        [
+          3,
+          6,
+          1,
+          2
+        ],
+        [
+          4,
+          7,
+          1,
+          2
+        ],
+        [
+          5,
+          8,
+          1,
+          2
+        ],
+        [
+          6,
+          7,
+          1,
+          2
+        ],
+        [
+          7,
+          8,
+          1,
+          2
+        ]
+      ],
+      "flows": [
+        [
+          "gate",
+          "dryer",
+          30,
+          2
+        ],
+        [
+          "dryer",
+          "silo",
+          24,
+          2
+        ],
+        [
+          "silo",
+          "gate",
+          16,
+          2
+        ],
+        [
+          "silo",
+          "barn",
+          12,
+          1
+        ],
+        [
+          "gate",
+          "workshop",
+          10,
+          2
+        ],
+        [
+          "barn",
+          "workshop",
+          4,
+          1
+        ]
+      ],
+      "upgrade_cost": 12
+    }
+  },
+  "buffer": {
+    "arrivals": [
+      12,
+      18,
+      25,
+      20,
+      15,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "cases": {
+      "normal": {
+        "rate": 15,
+        "minimum_no_queue_bin_capacity": 33,
+        "capacity_25": {
+          "peak_bin_before_processing": 25,
+          "peak_vehicle_queue": 8,
+          "processed": 90,
+          "ending_bin": 0,
+          "ending_vehicle_queue": 0,
+          "trace": [
+            {
+              "admitted": 12,
+              "processed": 12,
+              "bin_end": 0,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 18,
+              "processed": 15,
+              "bin_end": 3,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 22,
+              "processed": 15,
+              "bin_end": 10,
+              "vehicle_queue_end": 3
+            },
+            {
+              "admitted": 15,
+              "processed": 15,
+              "bin_end": 10,
+              "vehicle_queue_end": 8
+            },
+            {
+              "admitted": 15,
+              "processed": 15,
+              "bin_end": 10,
+              "vehicle_queue_end": 8
+            },
+            {
+              "admitted": 8,
+              "processed": 15,
+              "bin_end": 3,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 3,
+              "bin_end": 0,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 0,
+              "bin_end": 0,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 0,
+              "bin_end": 0,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 0,
+              "bin_end": 0,
+              "vehicle_queue_end": 0
+            }
+          ]
+        },
+        "adequate_capacity": {
+          "peak_bin_before_processing": 33,
+          "peak_vehicle_queue": 0,
+          "processed": 90,
+          "ending_bin": 0,
+          "ending_vehicle_queue": 0,
+          "trace": [
+            {
+              "admitted": 12,
+              "processed": 12,
+              "bin_end": 0,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 18,
+              "processed": 15,
+              "bin_end": 3,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 25,
+              "processed": 15,
+              "bin_end": 13,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 20,
+              "processed": 15,
+              "bin_end": 18,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 15,
+              "processed": 15,
+              "bin_end": 18,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 15,
+              "bin_end": 3,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 3,
+              "bin_end": 0,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 0,
+              "bin_end": 0,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 0,
+              "bin_end": 0,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 0,
+              "bin_end": 0,
+              "vehicle_queue_end": 0
+            }
+          ]
+        }
+      },
+      "reduced": {
+        "rate": 10,
+        "minimum_no_queue_bin_capacity": 50,
+        "capacity_25": {
+          "peak_bin_before_processing": 25,
+          "peak_vehicle_queue": 25,
+          "processed": 90,
+          "ending_bin": 0,
+          "ending_vehicle_queue": 0,
+          "trace": [
+            {
+              "admitted": 12,
+              "processed": 10,
+              "bin_end": 2,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 18,
+              "processed": 10,
+              "bin_end": 10,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 15,
+              "processed": 10,
+              "bin_end": 15,
+              "vehicle_queue_end": 10
+            },
+            {
+              "admitted": 10,
+              "processed": 10,
+              "bin_end": 15,
+              "vehicle_queue_end": 20
+            },
+            {
+              "admitted": 10,
+              "processed": 10,
+              "bin_end": 15,
+              "vehicle_queue_end": 25
+            },
+            {
+              "admitted": 10,
+              "processed": 10,
+              "bin_end": 15,
+              "vehicle_queue_end": 15
+            },
+            {
+              "admitted": 10,
+              "processed": 10,
+              "bin_end": 15,
+              "vehicle_queue_end": 5
+            },
+            {
+              "admitted": 5,
+              "processed": 10,
+              "bin_end": 10,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 10,
+              "bin_end": 0,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 0,
+              "bin_end": 0,
+              "vehicle_queue_end": 0
+            }
+          ]
+        },
+        "adequate_capacity": {
+          "peak_bin_before_processing": 50,
+          "peak_vehicle_queue": 0,
+          "processed": 90,
+          "ending_bin": 0,
+          "ending_vehicle_queue": 0,
+          "trace": [
+            {
+              "admitted": 12,
+              "processed": 10,
+              "bin_end": 2,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 18,
+              "processed": 10,
+              "bin_end": 10,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 25,
+              "processed": 10,
+              "bin_end": 25,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 20,
+              "processed": 10,
+              "bin_end": 35,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 15,
+              "processed": 10,
+              "bin_end": 40,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 10,
+              "bin_end": 30,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 10,
+              "bin_end": 20,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 10,
+              "bin_end": 10,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 10,
+              "bin_end": 0,
+              "vehicle_queue_end": 0
+            },
+            {
+              "admitted": 0,
+              "processed": 0,
+              "bin_end": 0,
+              "vehicle_queue_end": 0
+            }
+          ]
+        }
+      }
+    },
+    "assumptions": "Single period batch arrivals before processing; abstract mass units; no travel/service time, quality or losses. Waiting material remains on trucks."
+  },
+  "map_patch": {
+    "case_comparisons": 240,
+    "explicit_checks": [
+      "successful commit",
+      "idempotent duplicate",
+      "changed payload rejection",
+      "invalid batch no publication"
+    ],
+    "scope": "pure in-memory proposal approval, scope and occupancy checks; no real game side effects, auth or rollback proof"
+  }
+}

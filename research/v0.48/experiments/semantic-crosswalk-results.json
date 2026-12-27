@@ -1,0 +1,63 @@
+{
+  "facets": 20,
+  "gaps": 186,
+  "illustrative_schema_validation": {
+    "passed": 2,
+    "scope": "Schema shape only; original ambiguous ID example retained; new example IDs checked separately",
+    "validator": "jsonschema Draft202012Validator (local optional tooling; not admitted dependency)"
+  },
+  "intent_classes": {
+    "authority_or_policy": 21,
+    "compound_or_scope_review": 32,
+    "financial_or_legal": 16,
+    "interchange_or_authoring": 4,
+    "leisure_or_manual_intent": 4,
+    "machine_configuration": 31,
+    "material_transfer": 59,
+    "motion": 10,
+    "observation_or_discovery": 44,
+    "physical_work": 77,
+    "planning_or_prediction": 36,
+    "process_or_transformation": 10,
+    "projection_or_input": 12,
+    "reconciliation_or_receipt": 17,
+    "reservation": 7,
+    "verification": 14
+  },
+  "model_references": 125,
+  "model_registers": 24,
+  "model_routes": {
+    "existing_owner_normalized": 256,
+    "explicit_proposed_route_from_contract": 40
+  },
+  "model_rows": 296,
+  "negative_fixtures": {
+    "names": [
+      "missing_operation",
+      "duplicate_operation",
+      "authority_promotion",
+      "evidence_promotion",
+      "relation_direction",
+      "relation_inheritance",
+      "unreviewed_alias",
+      "unknown_model_owner",
+      "missing_model",
+      "wrong_gap_facet",
+      "lost_gap_experiment",
+      "unresolved_model_reference",
+      "unresolved_example_id"
+    ],
+    "refused": 13,
+    "tested": 13
+  },
+  "operations": 394,
+  "promoted_operations": 0,
+  "relations": {
+    "composed_of": 38,
+    "related_to": 146,
+    "variant_of": 21
+  },
+  "repeated_structural_check_byte_identical": true,
+  "scope": "Structural and evidence-preservation checks only; subjective classifications not validated, no runtime evidence.",
+  "state_axes": 11
+}

@@ -1,0 +1,46 @@
+{
+  "coalition": {
+    "equal_share_coalition_stability_failures": 314,
+    "equal_share_individual_rationality_failures": 204,
+    "exact_share_comparisons": 1200,
+    "fixtures": 400,
+    "permutation_evaluations": 2400,
+    "reference_disagreements": 0,
+    "shapley_coalition_stability_failures": 123,
+    "shapley_individual_rationality_failures": 0,
+    "total_cost_saving_cases": 348
+  },
+  "landscape": {
+    "enumerated_layouts": 19200,
+    "fixtures": 300,
+    "positive_total_improvement": 300,
+    "reference_disagreements": 0,
+    "regional_optimum_has_private_loss": 194
+  },
+  "scope": "constructed finite references; no actual tenure, water law, ecological forecast or cooperative recommendation",
+  "tenure": {
+    "admitted": 139,
+    "first_cell_time_false_admissions": 363,
+    "fixtures": 400,
+    "owner_only_false_admissions": 382,
+    "owner_only_false_refusals": 77,
+    "reference_disagreements": 0,
+    "scope_checks": 1600
+  },
+  "water": {
+    "accounting_comparisons": 4750,
+    "delay_blind_false_feasibilities": 210,
+    "depletion_reduction_pairs": 0,
+    "example": {
+      "after_return": 10,
+      "after_withdrawal": 70,
+      "before_return": 40,
+      "before_withdrawal": 100,
+      "consumption": 60
+    },
+    "immediate_return_offset_pairs": 1819,
+    "reference_disagreements": 0,
+    "timing_cases": 960,
+    "withdrawal_reduction_pairs": 3638
+  }
+}
