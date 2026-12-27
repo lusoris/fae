@@ -88,15 +88,16 @@ allow string `build-mode`, `category`, `languages`, `path`, `python-version`,
 `allow-unsafe-pr-checkout` and `persist-credentials`. Step environment keys
 allow string `ARCHIVE_SHA256`, `FAE_REQUIRE_GITLEAKS`, `FAE_REQUIRE_SEMGREP`,
 `FAE_REQUIRE_TRIVY`, `FAE_SECRET_SCAN_ROOT`, `FAE_TRIVY_CACHE`, `MESSAGE`,
-`RULES_COMMIT`, `RULES_SHA256`, `SCAN_REFS` and `TITLE`. In a required
+`RULES_COMMIT`, `RULES_SHA256`, `SCAN_REFS`, `SITE_REVISION` and `TITLE`. In a required
 workflow, a sibling job whose rendered name matches no required check also
 allows job string `if`, string or string-sequence `needs`, mapped `outputs`
 (only string `current`), mapped `concurrency` (required string `group`, which
 must be a literal without `${{`, and optional boolean `cancel-in-progress`,
 which must not be `true`, so a sibling group cannot match and cancel a required
 run's group), string or mapped `environment` (`name`, `url`), job permissions
-`id-token` and `pages`, and step string `id`, while keeping those keys off
-every required job. A sibling that declares `environment`, has effective write access, or omits
+`id-token` and `pages`, and step string `id`, except that the required Pages build
+also accepts a step ID and a string output named `revision`. Only siblings
+with an environment and explicit `pages: write` may use job concurrency. A sibling that declares `environment`, has effective write access, or omits
 permissions at both job and workflow level must carry
 `if` equal to the exact string `github.event_name == 'push'` or
 `github.event_name == 'push' && needs.newest.outputs.current == 'true'`.

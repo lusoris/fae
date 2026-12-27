@@ -650,6 +650,17 @@ class NegativeTests(unittest.TestCase):
         svg = '<svg><style><![CDATA[/* </style> */ @import "https://cdn.example.invalid/x.css";]]></style></svg>'
         self.assertIn("a.svg: external css @import (https://cdn.example.invalid/x.css)", site_check.scan_markup(svg, "a.svg"))
 
+    def test_svg_comments_do_not_hide_loads(self) -> None:
+        """Treat CDATA markers inside XML comments as ordinary text."""
+        svg = '<svg><!-- <![CDATA[ --><image href="https://cdn.example.invalid/p.png"/><!-- ]]> --></svg>'
+        self.assertTrue(any("cdn.example.invalid" in item for item in site_check.scan_markup(svg, "a.svg")))
+
+    def test_unchecked_css_imports(self) -> None:
+        """Refuse nested stylesheets that cannot be checked without interpreting a URL."""
+        for css in ('@import "data:text/css,a{}";', '@import url("javascript:void(0)");'):
+            with self.subTest(css=css):
+                self.assertIn("a.css: unchecked stylesheet", site_check.scan_css(css, "a.css"))
+
     def test_cdata_refused_in_html_and_scanned_in_svg_style(self) -> None:
         """CDATA faults in .html/.htm while SVG <style> CDATA is scanned as CSS and SVG text CDATA passes."""
         assert_clean_site(

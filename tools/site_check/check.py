@@ -100,7 +100,6 @@ IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012
 HTML_SPACE = " \t\n\r\f"
 HTML_SPACE_OR_COMMA = " \t\n\r\f,"
 CDATA_OPEN = "<![CDATA["
-CDATA_CLOSE = "]]>"
 ENTITY_OPEN = "<!entity"
 _BG_IMAGE_RULE: tuple[tuple[tuple[str, ...], str], ...] = ((("background",), "external image"),)
 TAG_ATTR_RULES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
@@ -388,7 +387,9 @@ def _consume_css_import(css: str, state: _CssState, rel_path: str, faults: list[
     """Consume the target after @import at css[state.pos:] and append a fault when external."""
     pos = _skip_css_trivia(css, state.pos)
     target, matched = _consume_css_string_or_url(css, pos, state)
-    if matched and is_external_url(target):
+    if matched and _is_unchecked_embed_url(target):
+        faults.append(_format_fault(rel_path, "unchecked stylesheet"))
+    elif matched and is_external_url(target):
         faults.append(_format_fault(rel_path, "external css @import", target))
 
 
@@ -679,6 +680,11 @@ class _SiteHTMLParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.rel_path = rel_path
         self._is_svg = Path(rel_path).suffix.lower() == ".svg"
+        if self._is_svg:
+            # In XML a style element contains parsed text and CDATA sections.
+            # Let the parser distinguish comments and CDATA before scanning CSS.
+            self.CDATA_CONTENT_ELEMENTS = ()
+            self.RCDATA_CONTENT_ELEMENTS = ()
         self.faults: list[str] = []
         self._in_style = False
         self._style_chunks: list[str] = []
@@ -752,8 +758,7 @@ class _SiteHTMLParser(HTMLParser):
         """Collect <style> text, without the CDATA markers in an SVG file."""
         if not self._in_style:
             return
-        text = data.replace(CDATA_OPEN, "").replace(CDATA_CLOSE, "") if self._is_svg else data
-        self._append_style_chunk(text)
+        self._append_style_chunk(data)
 
     def unknown_decl(self, data: str) -> None:
         """Collect SVG CDATA sections inside <style> (HTML CDATA is faulted in scan_markup)."""
@@ -802,10 +807,6 @@ def scan_markup(text: str, rel_path: str) -> list[str]:
             parser.faults.append(_format_fault(rel_path, "CDATA section in HTML is not checked"))
     if parser._is_svg and ENTITY_OPEN in text.lower():
         parser.faults.append(_format_fault(rel_path, "entity declaration in SVG is not checked"))
-    if parser._is_svg and CDATA_OPEN in text:
-        # HTMLParser treats </style> in XML character data as markup.
-        # Shield angle brackets until _scan_style_css reads the decoded text.
-        text = re.sub(r"<!\[CDATA\[.*?\]\]>", lambda m: "<" + m[0][1:].replace("<", "&lt;"), text, flags=re.S)
     parser.feed(text)
     parser.close()
     return parser.faults
