@@ -14,7 +14,7 @@ permissions: {}
 
 concurrency:
   # Draft and ready runs for the same pull request head use separate groups.
-  # Serialize main before checkout. Each build uses its triggering commit.
+  # A delayed push can replace a newer pending run before checkout.
   group: >-
     ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
     github.event.pull_request.draft }}-${{
@@ -58,6 +58,22 @@ jobs:
         with:
           python-version: '3.14'
 
+      - name: Select current main for publication
+        id: publish_source
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          timeout 60 git fetch --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main
+          if ! git diff --quiet HEAD FETCH_HEAD -- .github/workflows/pages.yml; then
+            echo "::error::Pages workflow changed. Run the workflow from current main."
+            exit 1
+          fi
+          git switch --detach FETCH_HEAD
+          revision=$(git rev-parse --verify HEAD)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
       - name: Build and check the site
         if: github.event.pull_request.draft != true
         shell: bash
@@ -78,7 +94,7 @@ jobs:
         with:
           path: build/site
     outputs:
-      revision: ${{ steps.source.outputs.commit }}
+      revision: ${{ steps.publish_source.outputs.revision }}
 
   newest:
     name: Check for a newer merge
@@ -126,9 +142,9 @@ jobs:
       pages: write
       id-token: write
     concurrency:
-      # A delayed older job must not replace the newest pending deployment.
-      # Keep pending jobs and check main again once each job gets its turn.
-      # Admission to this job occurs inside the main workflow lock.
+      # Only one pending workflow survives. Its push build fetches main
+      # before rendering. Check main again here because another push
+      # may have arrived while the site was building.
       group: pages-deploy
       cancel-in-progress: false
     environment:

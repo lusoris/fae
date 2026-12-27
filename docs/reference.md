@@ -166,8 +166,8 @@ warning and the recovery notice.
 | English text | When it appears |
 | --- | --- |
 | `FAE: job board NOT saved. Save again or into another slot; see log.txt.` | Saving failed, a save directory was missing, or saving was skipped to protect an unread board file. |
-| `FAE: the job board cannot be saved in this session; log.txt names the reason.` | The save hook could not be installed, or `delete` or `fileExists` was missing at load. A missing `saveXMLFile` instead causes a failed write and the “NOT saved” notice. |
-| `FAE: board not read. Before saving, back up faeJobBoard.xml and faeJobBoardPrevious.xml (log.txt).` | A saved board file exists (or the savegame directory could not be read from the engine) and could not be loaded. A load error also triggers this notice. Saving with no board loaded shows it again. |
+| `FAE: the job board cannot be saved in this session; log.txt names the reason.` | The save hook could not be installed, or `delete` or `fileExists` was missing at load. A missing XML write function (`createXMLFile`, `setXMLString`, `setXMLInt` or `saveXMLFile`) instead causes a failed write and the “NOT saved” notice when called. |
+| `FAE: board not read. Before saving, back up faeJobBoard.xml and faeJobBoardPrevious.xml (log.txt).` | A saved board file exists (or the savegame directory could not be read from the engine) and could not be loaded. A load error, such as a missing `loadXMLFile` when a saved file exists, also triggers this notice. Saving with no board loaded shows it again. |
 | `FAE: saved board missing or damaged, loaded the board of the save before; see log.txt.` | `faeJobBoard.xml` was missing or failed checks, and `faeJobBoardPrevious.xml` loaded cleanly. |
 
 ## Log lines
@@ -184,10 +184,10 @@ cannot start a forged log line.
 | `FAE: <path> was not read: <reason>; the board of the save before was loaded from <previous>` | Primary board file was missing or damaged; backup file loaded instead. |
 | `FAE: <previous> was not read: <reason>` | Primary board file failed and the backup file also failed to read. |
 | `FAE: <path> was not read: <reason>; the job board and saving are off; copy the file before the game saves, then leave without saving to keep it` | Saved board could not be read (including a different format version); the board and saving stay off for the session. |
-| `FAE: the board was not saved: <path> holds a board that was not read` | Save skipped so an unreadable saved board file is not overwritten. |
+| `FAE: the board was not saved: <path> holds a board that was not read` | The session never read this existing board and has not yet written to this slot. This can happen when no save directory was available at load. The file may be intact. |
 | `FAE: the board was not saved: the earlier board was not kept in <previous>: <reason>` | Copying the previous board to `faeJobBoardPrevious.xml` failed, so `faeJobBoard.xml` was left untouched. |
 | `FAE: the board was not saved to <path>: <reason>` | Writing or read-back verification of `faeJobBoard.xml` failed. |
 | `FAE: the older board was not put back into <previous>: <reason>` | Restoring `faeJobBoardPrevious.xml` after a failed save did not succeed. |
-| `FAE: <name> is missing in this game version, <what> is off` | An expected game engine global or method is missing; the affected feature is disabled (logged once per name). If the entire `TextInputDialog` is missing, adding jobs is unavailable without this log line. |
+| `FAE: <name> is missing in this game version, <what> is off` | An expected game engine global or method is missing; the affected feature is disabled (logged once per name). If the entire `TextInputDialog` is missing, adding jobs is unavailable without this log line. If `g_i18n` is absent, text falls back to translation keys without this line either. |
 | `FAE: <what> failed: <problem>` | An unexpected runtime error was caught without crashing the game (drawing errors log once). |
 | `FAE: JobBoard, BoardSave or BoardView is not loaded, the job board is off` | Required FAE Lua script was not loaded before `FaeMod.lua`. |
