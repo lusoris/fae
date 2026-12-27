@@ -27,8 +27,9 @@ except `Left Ctrl + J` work only while the board is open.
 
 ## One job from add to clear
 
-This example records a delivery of 18,000 litres of wheat from your farm silo
-to the bakery, drives it, and clears the finished entry.
+Record a delivery of 18,000 litres of wheat from your farm silo to the bakery.
+You drive the load yourself. When you arrive, mark the job as finished on the
+board and clear the entry.
 
 ### 1. Open the board
 
