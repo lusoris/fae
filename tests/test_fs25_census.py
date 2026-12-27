@@ -173,6 +173,18 @@ class CensusLogVersions(unittest.TestCase):
         self.assertTrue(doc["profile"]["log"]["applies_to_installed_version"])
         self.assertTrue(any(g.startswith("moddesc_version") for g in doc["unknown"]))
 
+    def test_next_section_cannot_supply_or_replace_game_fields(self) -> None:
+        """A component header ends the game block even within its length limit."""
+        component = "Physics Runtime\n  Version: 1.26.0.0 b999\n  ModDesc Version: 999\n"
+        for header in (LOG, CURRENT_LOG, "Farming Simulator 25 (Steam)\n"):
+            with self.subTest(header=header):
+                self.assertEqual(census.log_header(header + component), census.log_header(header))
+
+    def test_blank_line_ends_the_header(self) -> None:
+        """An empty section separator leaves the following version unassociated."""
+        log = census.log_header("Farming Simulator 25 (Steam)\n\n  Game-Version: 1.26.0.0\n")
+        self.assertNotIn("game_version", log)
+
 
 class CensusPositive(unittest.TestCase):
     """The census reports the allow-listed facts of a complete tree."""

@@ -7,8 +7,9 @@ SPDX-License-Identifier: EUPL-1.2
 
 ## Career check on 27 December 2026
 
-The [latest census](fs25-census.json) matches the installed version to the
-Steam header from the [save and reload check](https://github.com/lusoris/fae/issues/237).
+The [December census](https://github.com/lusoris/fae/blob/ab9a8b78a98cf7b2e21a7befb012f62dbce02299/docs/p01/fs25-census.json)
+matched the installed version to the Steam header from the
+[save and reload check](https://github.com/lusoris/fae/issues/237).
 These are the relevant lines from `log.txt`, with other fields omitted.
 
 ```text
@@ -20,18 +21,17 @@ Farming Simulator 25 (Steam)
 ```
 
 The game reported descriptor level 117 and loaded FAE with descriptor 104.
-The census reports `profile.log.applies_to_installed_version` as `true` and
-clears the `moddesc_version` gap. This does not establish a rejection
+The census reported `profile.log.applies_to_installed_version` as `true` and
+cleared the `moddesc_version` gap. This does not establish a rejection
 boundary or describe the older build below.
 
 ## First read-only pass on 30 November 2026
 
-This is the first read-only census of an installed Farming Simulator 25 for
+This was the first read-only census of an installed Farming Simulator 25 for
 work package P01 ([handoff/registries/work-packages.json](../../handoff/registries/work-packages.json)).
-It records what the install, the bundled SDK and the last game log show, and
-it names what they cannot show. Facts that need a running game are left as
-probes, with a plan below. No game file was changed and the game was not
-started.
+It recorded the installation, the bundled SDK and the last game log.
+The census left runtime questions for later probes. It changed no game
+files and did not start the game.
 
 - Checked: 2026-11-30, on the maintainer's workstation.
 - Raw output: [original census](https://github.com/lusoris/fae/blob/b1b868d4cfa3947db10045bd0ffb53168bc91670/docs/p01/fs25-census.json),
@@ -40,6 +40,9 @@ started.
   tested by [tests/test_fs25_census.py](../../tests/test_fs25_census.py).
 
 ## Reproduce
+
+The command refreshes the [working census](fs25-census.json). The dated
+links above point to the original results.
 
 ```sh
 python3 -I tools/fs25_census/census.py \
@@ -74,9 +77,9 @@ A dedicated server binary ships with the game, so the multiplayer
 client/server split is a real target for P01's server/client fields. How mod
 code behaves on each side is still unobserved (see the probe plan).
 
-## Modding interface on this build
+## November modding interface
 
-| Source | What it holds | Version it describes |
+| Source | What it held | Version it described |
 | :--- | :--- | :--- |
 | `sdk/debugger/scriptBinding.xml` | 819 engine functions in 32 categories (names, parameters, return values) | file dated 2026-10-17 |
 | `sdk/debugger/gameSource.zip` | 1053 entries, 961 Lua files of the game's own scripts (vehicles 351, gui 130, placeables 97, ai 61, missions 6) | archive dated 2026-11-07 |
@@ -85,15 +88,15 @@ code behaves on each side is still unobserved (see the probe plan).
 | GDN online LuaDoc | class reference for the game scripts | script v1.20.0.0 |
 
 The online LuaDoc (gdn.giants-software.com, "LUADOC - FARMING SIMULATOR 25")
-documents script version 1.20.0.0, five minor versions behind the installed
-1.25.1.0. The bundled `gameSource.zip` is newer and is the closer reference
-for this build. It is a local API reference only: fae never copies it into
+documented script version 1.20.0.0, five minor versions behind the November
+installation of 1.25.1.0. The bundled `gameSource.zip` was the closer
+reference for that build. FAE uses it locally and never copies it into
 this repository, quotes it or sends it to a hosted service.
 
-No Lua file in `gameSource.zip` reads `descVersion`, and neither
-`scriptBinding.xml` nor `scriptBindingChanges.txt` mentions it, so the game's
-mod loader is not part of the SDK. The modDesc version the build accepts
-cannot be read from these files and needs probe A below.
+No Lua file in the November `gameSource.zip` read `descVersion`. Neither
+`scriptBinding.xml` nor `scriptBindingChanges.txt` mentioned it. Those files
+could not establish the descriptor level for 1.25.1.0, and the December
+career log applies only to 1.26.0.0.
 
 ## Gaps in the November census
 

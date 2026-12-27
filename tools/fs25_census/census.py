@@ -258,6 +258,8 @@ def header_fields(edition: str, block: list) -> dict:
     game_version = None
     build_id = None
     for line in block:
+        if not line.strip() or not line[0].isspace():
+            break
         game_version = LOG_GAME_VERSION.fullmatch(line) or game_version
         build_id = LOG_BUILD.fullmatch(line) or build_id
         version = LOG_VERSION.fullmatch(line)
