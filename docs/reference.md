@@ -108,8 +108,9 @@ of the save before.
 
 - A new career without a folder starts with an empty board. If the game cannot
   supply valid mission information, the board starts empty with a warning.
-  Until this session has written its own board, FAE protects existing files
-  it could not inspect. Without `delete` or `fileExists`, FAE skips loading
+  Until a board save succeeds in any slot, FAE protects existing files
+  it could not inspect. A failed write that leaves a main file lets FAE
+  retry that slot. Without `delete` or `fileExists`, FAE skips loading
   both files, loads an empty board with the overlay closed and disables saving for the session.
 - A missing or damaged file, including a checksum mismatch, lets FAE try
   the previous board. Check your jobs after recovery. Recent changes may be missing.
@@ -126,6 +127,11 @@ Saving works with the overlay open or closed when saving is enabled.
 FAE copies a readable board to the previous file before replacing the main
 file. It reads each write back and checks the jobs and retired IDs. If the
 backup fails, it leaves the main file alone and tries to restore the older backup.
+
+If an XML function needed during backup, writing or read-back verification
+is missing, the save can fail with the “NOT saved” notice. Writing uses
+`createXMLFile`, `setXMLString`, `setXMLInt` and `saveXMLFile`. Reading uses
+`loadXMLFile` and `getXMLInt`, plus `getXMLString` for jobs and retired IDs.
 
 If writing the main file fails but leaves its original board intact, FAE tries
 to restore the older backup. If that fails and the backup matches neither board,
@@ -174,8 +180,8 @@ warning and the recovery notice.
 | English text | When it appears |
 | --- | --- |
 | `FAE: job board NOT saved. Save again or into another slot; see log.txt.` | Saving failed, a save directory was missing, or saving was skipped to protect an unread board file. |
-| `FAE: the job board cannot be saved in this session; log.txt names the reason.` | The save hook could not be installed, or `delete` or `fileExists` was missing at load. A missing `saveXMLFile` instead causes a failed write and the “NOT saved” notice. |
-| `FAE: board not read. Before saving, back up faeJobBoard.xml and faeJobBoardPrevious.xml (log.txt).` | A saved board file exists (or the savegame directory could not be read from the engine) and could not be loaded. A load error also triggers this notice. Saving with no board loaded shows it again. |
+| `FAE: the job board cannot be saved in this session; log.txt names the reason.` | The save hook could not be installed, or `delete` or `fileExists` was missing at load. For XML failures during a save, see [Saving a loaded board](#saving-a-loaded-board). |
+| `FAE: board not read. Before saving, back up faeJobBoard.xml and faeJobBoardPrevious.xml (log.txt).` | A saved board file exists (or the savegame directory could not be read from the engine) and could not be loaded. A load error, such as a missing `loadXMLFile` when a saved file exists, also triggers this notice. Saving with no board loaded shows it again. |
 | `FAE: saved board missing or damaged, loaded the board of the save before; see log.txt.` | `faeJobBoard.xml` was missing or failed checks, and `faeJobBoardPrevious.xml` loaded cleanly. |
 
 ## Log lines
@@ -192,10 +198,10 @@ cannot start a forged log line.
 | `FAE: <path> was not read: <reason>; the board of the save before was loaded from <previous>` | Primary board file was missing or damaged; backup file loaded instead. |
 | `FAE: <previous> was not read: <reason>` | Primary board file failed and the backup file also failed to read. |
 | `FAE: <path> was not read: <reason>; the job board and saving are off; copy the file before the game saves, then leave without saving to keep it` | Saved board could not be read (including a different format version); the board and saving stay off for the session. |
-| `FAE: the board was not saved: <path> holds a board that was not read` | Save skipped so an unreadable saved board file is not overwritten. |
+| `FAE: the board was not saved: <path> holds a board that was not read` | FAE protected an existing file it could not inspect at load. The path names `faeJobBoard.xml` or, if that file is absent, `faeJobBoardPrevious.xml`. The file may be intact. |
 | `FAE: the board was not saved: the earlier board was not kept in <previous>: <reason>` | Copying the previous board to `faeJobBoardPrevious.xml` failed, so `faeJobBoard.xml` was left untouched. |
 | `FAE: the board was not saved to <path>: <reason>` | Writing or read-back verification of `faeJobBoard.xml` failed. |
 | `FAE: the older board was not put back into <previous>: <reason>` | Restoring `faeJobBoardPrevious.xml` after a failed save did not succeed. |
-| `FAE: <name> is missing in this game version, <what> is off` | An expected game engine global or method is missing; the affected feature is disabled (logged once per name). If the entire `TextInputDialog` is missing, adding jobs is unavailable without this log line. |
+| `FAE: <name> is missing in this game version, <what> is off` | An expected game engine global or method is missing; the affected feature is disabled (logged once per name). If the entire `TextInputDialog` is missing, adding jobs is unavailable without this log line. If `g_i18n` is absent, text falls back to translation keys without this line either. |
 | `FAE: <what> failed: <problem>` | An unexpected runtime error was caught without crashing the game (drawing errors log once). |
 | `FAE: JobBoard, BoardSave or BoardView is not loaded, the job board is off` | Required FAE Lua script was not loaded before `FaeMod.lua`. |
