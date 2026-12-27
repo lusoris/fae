@@ -25,10 +25,13 @@ the repository's lock conventions:
   and once that cap rule passes, `check_range_cap_rule` verifies allow-listed keys in
   order across top level (`$schema`, `extends`, `packageRules`, `customManagers`,
   `pip-compile`, `pip_requirements`; `check_pip_requirements_rule` still faults on any
-  top-level `pip_requirements`), dict `pip-compile` and `pip_requirements` blocks
+  top-level `pip_requirements`), `customManagers` entries (`CUSTOM_MANAGER_KEYS`, with
+  `managerFilePatterns` exactly `CUSTOM_MANAGER_FILE_PATTERNS`, because the cap rule does
+  not bind a custom manager), dict `pip-compile` and `pip_requirements` blocks
   (`managerFilePatterns`, `enabled`), and dict `packageRules` entries in front of the cap
   rule (`description`, `enabled`, `allowedVersions`, `automerge`, `matchManagers`,
-  `matchFileNames`, `matchPackageNames`, `matchUpdateTypes`; earlier rules may carry any
+  `matchFileNames`, `matchPackageNames`, `matchUpdateTypes`, with `enabled` only `false`
+  because `true` could turn `pip_requirements` back on; earlier rules may carry any
   `allowedVersions` because a later matching rule wins in Renovate, while non-dict entries
   in front are skipped and a preset named in `extends` is not read by this check, a known
   limit), faulting once on the first sorted unknown key (`renovate.json: <place> key
@@ -145,6 +148,21 @@ PIP_COMPILE_CAP_RULE_KEYS: frozenset[str] = frozenset(
 RENOVATE_TOP_LEVEL_KEYS: frozenset[str] = frozenset(
     {"$schema", "extends", "packageRules", "customManagers", "pip-compile", "pip_requirements"}
 )
+CUSTOM_MANAGER_KEYS: frozenset[str] = frozenset(
+    {
+        "currentValueTemplate",
+        "customType",
+        "datasourceTemplate",
+        "depNameTemplate",
+        "description",
+        "managerFilePatterns",
+        "matchStrings",
+        "packageNameTemplate",
+    }
+)
+CUSTOM_MANAGER_FILE_PATTERNS: tuple[str, ...] = (r"/^\.github/workflows/[^/]+\.ya?ml$/",)
+KEY_HINT = "; the reviewed keys and values stand in tests/test_renovate_pip_compile.py"
+ORDER_HINT = "; move it in front of the cap rule"
 PIP_MANAGER_BLOCK_KEYS: frozenset[str] = frozenset({"managerFilePatterns", "enabled"})
 PRIOR_PACKAGE_RULE_KEYS: frozenset[str] = frozenset(
     {
@@ -867,16 +885,41 @@ def _is_other_exact_cap_rule(rule: object, source: str, normalized_name: str) ->
     return packages[0] != normalized_name or files[0].lower() != source.lower()
 
 
+def _find_unreviewed_custom_manager(raw: object) -> tuple[str, str] | None:
+    """Return (place, key) for the first part of a customManagers value that is not reviewed, or None.
+
+    A custom manager runs outside the pip-compile manager, so the cap rule does not bind it.
+    raw must be a list of at most MAX_PATTERNS dict entries (else 'top level',
+    'customManagers'); each entry may hold only CUSTOM_MANAGER_KEYS and must set
+    managerFilePatterns to exactly CUSTOM_MANAGER_FILE_PATTERNS, which match no pip file.
+    """
+    if not isinstance(raw, list) or len(raw) > MAX_PATTERNS:
+        return "top level", "customManagers"
+    for index, entry in enumerate(raw[:MAX_PATTERNS]):  # bound: MAX_PATTERNS custom managers
+        if not isinstance(entry, dict):
+            return "top level", "customManagers"
+        extra = set(entry) - CUSTOM_MANAGER_KEYS
+        if extra:
+            return f"customManagers entry {index}", min(map(str, extra))
+        if entry.get("managerFilePatterns") != list(CUSTOM_MANAGER_FILE_PATTERNS):
+            return f"customManagers entry {index}", "managerFilePatterns"
+    return None
+
+
 def _find_unreviewed_cap_key(
     config: Mapping[str, object], prior_rules: Sequence[object]
 ) -> tuple[str, str] | None:
     """Return (place, key) for the first unreviewed key before the cap rule, or None.
 
     Checks keys in order against allow-lists: top-level config against
-    RENOVATE_TOP_LEVEL_KEYS ('top level'), dict values at 'pip-compile' and
+    RENOVATE_TOP_LEVEL_KEYS ('top level'), a present 'customManagers' value through
+    _find_unreviewed_custom_manager, dict values at 'pip-compile' and
     'pip_requirements' against PIP_MANAGER_BLOCK_KEYS (non-dict or absent manager values
     are skipped), and dict entries in prior_rules (up to MAX_PACKAGE_RULES; non-dict
     entries are skipped) against PRIOR_PACKAGE_RULE_KEYS ('packageRules entry <index>').
+    'enabled' in a prior rule may only be False: True would turn pip_requirements back on
+    for a lock, and the cap rule does not bind that manager. The rule naming
+    pip_requirements is left out here because check_pip_requirements_rule checks it.
     Presets named in 'extends' are not read (known limit). Within each mapping, unknown
     keys are compared as strings in sorted order; returns None when all checked keys are
     allow-listed.
@@ -884,6 +927,10 @@ def _find_unreviewed_cap_key(
     top_extra = set(config) - RENOVATE_TOP_LEVEL_KEYS
     if top_extra:
         return "top level", min(map(str, top_extra))
+    if "customManagers" in config:
+        custom = _find_unreviewed_custom_manager(config["customManagers"])
+        if custom is not None:
+            return custom
     for manager in ("pip-compile", "pip_requirements"):  # bound: two pip manager keys
         block = config.get(manager)
         if isinstance(block, dict):
@@ -895,6 +942,10 @@ def _find_unreviewed_cap_key(
             rule_extra = set(entry) - PRIOR_PACKAGE_RULE_KEYS
             if rule_extra:
                 return f"packageRules entry {index}", min(map(str, rule_extra))
+            managers = entry.get("matchManagers")
+            names_pip = isinstance(managers, list) and "pip_requirements" in managers
+            if not names_pip and entry.get("enabled", False) is not False:
+                return f"packageRules entry {index}", "enabled"
     return None
 
 
@@ -936,7 +987,8 @@ def check_range_cap_rule(config: Mapping[str, object], source: str, req: Version
     returns one fault naming renovate.json, source, and req.raw_line when zero or multiple
     candidates match or _check_cap_rule_values rejects description or allowedVersions. Once
     the candidate passes, runs _find_unreviewed_cap_key once across top-level keys
-    (RENOVATE_TOP_LEVEL_KEYS), dict 'pip-compile' and 'pip_requirements' blocks
+    (RENOVATE_TOP_LEVEL_KEYS), customManagers entries, dict 'pip-compile' and
+    'pip_requirements' blocks
     (PIP_MANAGER_BLOCK_KEYS), and dict packageRules entries in front of the cap rule
     (PRIOR_PACKAGE_RULE_KEYS; earlier rules may carry any allowedVersions because later
     rules win in Renovate, and presets named in extends are not read, a known limit),
@@ -967,14 +1019,14 @@ def check_range_cap_rule(config: Mapping[str, object], source: str, req: Version
         place, bad_key = unreviewed
         return [
             f"renovate.json: {place} key '{bad_key}' is not reviewed and could override "
-            f"the pip-compile cap rule for {req.raw_line} in {source}"
+            f"the pip-compile cap rule for {req.raw_line} in {source}{KEY_HINT}"
         ]
     after = rules[cap_index + 1 :]
     for offset, entry in enumerate(after[:MAX_PACKAGE_RULES], start=1):  # bound: MAX_PACKAGE_RULES rules
         if not _is_other_exact_cap_rule(entry, source, normalized):
             return [
                 f"renovate.json: packageRules entry {cap_index + offset} can override the "
-                f"pip-compile cap rule for {req.raw_line} in {source}"
+                f"pip-compile cap rule for {req.raw_line} in {source}{ORDER_HINT}"
             ]
     return []
 
@@ -1158,6 +1210,19 @@ def fixture_cap_rule(**changes: object) -> dict[str, object]:
     }
     rule.update(changes)
     return rule
+
+
+def fixture_custom_manager(**changes: object) -> dict[str, object]:
+    """Return a fresh reviewed customManagers entry (workflow engine pin), with changes applied."""
+    entry: dict[str, object] = {
+        "customType": "regex",
+        "managerFilePatterns": list(CUSTOM_MANAGER_FILE_PATTERNS),
+        "matchStrings": ["(?<currentDigest>[0-9a-f]{40})"],
+        "depNameTemplate": "engine-pin",
+        "datasourceTemplate": "git-refs",
+    }
+    entry.update(changes)
+    return entry
 
 
 def fixture_tree() -> tuple[dict[str, str], dict[str, str], dict[str, object]]:
@@ -1706,7 +1771,7 @@ class Negative(unittest.TestCase):
         )
         expected = (
             "renovate.json: packageRules entry 2 can override the pip-compile cap rule "
-            "for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in"
+            "for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in" + ORDER_HINT
         )
         for label, later_rule in cases:  # bound: eighteen later overriding packageRules cases
             with self.subTest(case=label):
@@ -1760,7 +1825,7 @@ class Negative(unittest.TestCase):
         )
         expected = (
             "renovate.json: packageRules entry 2 can override the pip-compile cap rule "
-            "for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in"
+            "for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in" + ORDER_HINT
         )
         for label, later_entry in cases:  # bound: ten non-cap entries behind the cap rule
             with self.subTest(case=label):
@@ -1787,13 +1852,13 @@ class Negative(unittest.TestCase):
             with self.subTest(case=label):
                 expected = (
                     f"renovate.json: {place} key '{bad_key}' is not reviewed and could override "
-                    "the pip-compile cap rule for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in"
+                    "the pip-compile cap rule for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in" + KEY_HINT
                 )
                 self.assertEqual(plant_config_edit(mutator), [expected])
         nested_pip_req = {"packageRules": nested_rules}
         expected_pip_req = (
             "renovate.json: pip_requirements key 'packageRules' is not reviewed and could override "
-            "the pip-compile cap rule for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in"
+            "the pip-compile cap rule for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in" + KEY_HINT
         )
         direct_req = VersionRange(
             raw_line="mcp>=1.30.0,<2",
@@ -1817,6 +1882,52 @@ class Negative(unittest.TestCase):
             ],
         )
 
+    def test_unreviewed_custom_managers_fault(self) -> None:
+        """A custom manager that could read a pip file, or an unreadable customManagers value, faults."""
+        lock_reader = fixture_custom_manager(
+            managerFilePatterns=[r"/^tools/ge_mcp/requirements\.txt$/"],
+            matchStrings=["(?<depName>mcp)==(?<currentValue>[0-9.]+)"],
+            depNameTemplate="mcp",
+            datasourceTemplate="pypi",
+        )
+        source_reader = {**lock_reader, "managerFilePatterns": [r"/^tools/ge_mcp/requirements\.in$/"]}
+        added = [*CUSTOM_MANAGER_FILE_PATTERNS, r"/^tools/ge_mcp/requirements\.txt$/"]
+        no_patterns = fixture_custom_manager()
+        no_patterns.pop("managerFilePatterns")
+        reviewed = fixture_custom_manager()
+        cases: tuple[tuple[str, object, str, str], ...] = (
+            ("lock file", [lock_reader], "customManagers entry 0", "managerFilePatterns"),
+            (
+                ".in file behind a reviewed entry",
+                [reviewed, source_reader],
+                "customManagers entry 1",
+                "managerFilePatterns",
+            ),
+            (
+                "second pattern",
+                [fixture_custom_manager(managerFilePatterns=added)],
+                "customManagers entry 0",
+                "managerFilePatterns",
+            ),
+            ("no patterns", [no_patterns], "customManagers entry 0", "managerFilePatterns"),
+            (
+                "old key fileMatch",
+                [fixture_custom_manager(fileMatch=["requirements"])],
+                "customManagers entry 0",
+                "fileMatch",
+            ),
+            ("not a list", reviewed, "top level", "customManagers"),
+            ("non-dict entry", ["not a dict"], "top level", "customManagers"),
+            ("too many", [reviewed] * (MAX_PATTERNS + 1), "top level", "customManagers"),
+        )
+        for label, value, place, bad_key in cases:  # bound: eight custom manager cases
+            with self.subTest(case=label):
+                expected = (
+                    f"renovate.json: {place} key '{bad_key}' is not reviewed and could override "
+                    "the pip-compile cap rule for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in" + KEY_HINT
+                )
+                self.assertEqual(plant_config_edit({"customManagers": value}), [expected])
+
     def test_unreviewed_prior_package_rule_keys_fault(self) -> None:
         """Unreviewed keys in a packageRules entry in front of the cap rule fault naming its entry index."""
         cases: tuple[tuple[str, dict[str, object], str], ...] = (
@@ -1833,12 +1944,14 @@ class Negative(unittest.TestCase):
             ("matchPaths", {"matchPaths": ["tools/ge_mcp/**"], "allowedVersions": "<3"}, "matchPaths"),
             ("packageNames", {"packageNames": ["mcp"], "allowedVersions": "<3"}, "packageNames"),
             ("extends", {"extends": ["github>plurano/horistes"]}, "extends"),
+            ("enabled true on the lock", {"matchFileNames": [GE_MCP_LOCK], "enabled": True}, "enabled"),
+            ("enabled null", {"matchFileNames": [GE_MCP_LOCK], "enabled": None}, "enabled"),
         )
-        for label, prior_rule, bad_key in cases:  # bound: five unreviewed prior-rule key cases
+        for label, prior_rule, bad_key in cases:  # bound: seven unreviewed prior-rule cases
             with self.subTest(case=label):
                 expected = (
                     f"renovate.json: packageRules entry 1 key '{bad_key}' is not reviewed and could override "
-                    "the pip-compile cap rule for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in"
+                    "the pip-compile cap rule for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in" + KEY_HINT
                 )
                 faults = plant_config_edit(
                     {"packageRules": [fixture_pip_rule(), prior_rule, fixture_cap_rule()]}
@@ -2088,6 +2201,13 @@ class Boundary(unittest.TestCase):
         ]
         self.assertEqual(plant_config_edit({"packageRules": rules}), [])
 
+    def test_reviewed_custom_managers_pass(self) -> None:
+        """No entry, one reviewed entry and MAX_PATTERNS reviewed entries pass."""
+        for count in (0, 1, MAX_PATTERNS):  # bound: three entry counts
+            with self.subTest(count=count):
+                value = [fixture_custom_manager()] * count
+                self.assertEqual(plant_config_edit({"customManagers": value}), [])
+
     def test_cap_override_at_last_allowed_index_and_first_hit_faults(self) -> None:
         """Sole/last cap rule and MAX_PACKAGE_RULES exact caps pass; last-index and first-hit overrides fault."""
         direct_req = VersionRange(
@@ -2117,7 +2237,7 @@ class Boundary(unittest.TestCase):
             at_last,
             [
                 f"renovate.json: packageRules entry {last_index} can override the "
-                "pip-compile cap rule for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in"
+                "pip-compile cap rule for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in" + ORDER_HINT
             ],
         )
         first_hit = plant_config_edit(
@@ -2135,7 +2255,7 @@ class Boundary(unittest.TestCase):
             first_hit,
             [
                 "renovate.json: packageRules entry 3 can override the "
-                "pip-compile cap rule for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in"
+                "pip-compile cap rule for mcp>=1.30.0,<2 in tools/ge_mcp/requirements.in" + ORDER_HINT
             ],
         )
 
