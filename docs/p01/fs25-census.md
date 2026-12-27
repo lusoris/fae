@@ -3,7 +3,28 @@ SPDX-FileCopyrightText: 2026 Lusoris
 SPDX-License-Identifier: EUPL-1.2
 -->
 
-# P01: FS25 census, first read-only pass
+# P01: FS25 census
+
+## Career check on 27 December 2026
+
+The [latest census](fs25-census.json) matches the installed version to the
+Steam header from the [save and reload check](https://github.com/lusoris/fae/issues/237).
+These are the relevant lines from `log.txt`, with other fields omitted.
+
+```text
+Farming Simulator 25 (Steam)
+  Game-Version: 1.26.0.0
+  Build-Id: b42740
+  Time: 2026-12-27 15:20:28
+  ModDesc Version: 117
+```
+
+The game reported descriptor level 117 and loaded FAE with descriptor 104.
+The census reports `profile.log.applies_to_installed_version` as `true` and
+clears the `moddesc_version` gap. This does not establish a rejection
+boundary or describe the older build below.
+
+## First read-only pass on 30 November 2026
 
 This is the first read-only census of an installed Farming Simulator 25 for
 work package P01 ([handoff/registries/work-packages.json](../../handoff/registries/work-packages.json)).
@@ -13,7 +34,8 @@ probes, with a plan below. No game file was changed and the game was not
 started.
 
 - Checked: 2026-11-30, on the maintainer's workstation.
-- Raw output: [fs25-census.json](fs25-census.json), schema `fae.p01.census/1`.
+- Raw output: [original census](https://github.com/lusoris/fae/blob/b1b868d4cfa3947db10045bd0ffb53168bc91670/docs/p01/fs25-census.json),
+  schema `fae.p01.census/1`.
 - Tool: [tools/fs25_census/census.py](../../tools/fs25_census/census.py),
   tested by [tests/test_fs25_census.py](../../tests/test_fs25_census.py).
 
@@ -32,7 +54,7 @@ file (`extraContent.xml`) or game settings, and it reports paid DLC as a
 count, not by name. The tests plant a fake account id, home path, licence key
 and DLC name and check that none of them reach the output.
 
-## Installed build
+## November installation
 
 | Fact | Value | Source |
 | :--- | :--- | :--- |
@@ -73,7 +95,7 @@ No Lua file in `gameSource.zip` reads `descVersion`, and neither
 mod loader is not part of the SDK. The modDesc version the build accepts
 cannot be read from these files and needs probe A below.
 
-## What stays unknown
+## Gaps in the November census
 
 | Fact | Last observation | Why unknown | Probe |
 | :--- | :--- | :--- | :--- |
@@ -89,17 +111,12 @@ with game updates, so 104 must not be assumed for 1.25.1.0.
 
 ## Probe plan
 
-Every probe uses a disposable save in an unused save slot and an empty mods
-folder except for the probe mod. None of them mutates an existing save. Each
-probe records the game version line, the build number and the time from
-`log.txt`, plus the redacted census JSON, so the evidence is tied to one
-build. The maintainer runs the game; agents only read the resulting logs.
+For the remaining probes, use a disposable save in an unused slot with only
+the probe mod installed. Keep the game version, build number and time from
+`log.txt` alongside the redacted census JSON.
 
-- **A. modDesc version (blocks the first mod slice).** Start the game once on
-  1.25.1.0 with no mods, quit at the main menu, and run the census again.
-  The `ModDesc Version` line in the new `log.txt` is the value the mod
-  skeleton's `modDesc.xml` declares. Exit test: `profile.log.applies_to_installed_version`
-  is `true` and `unknown` no longer lists `moddesc_version`.
+- **A. Descriptor level.** The December career log supplies the level for
+  1.26.0.0. No matching log was available for the November build.
 - **B. Load order, hooks and native AI.** Load a probe mod that only logs:
   which of its source files load and in which order, which mission and
   vehicle events reach it, and which AI job types the game registers. The
@@ -109,6 +126,5 @@ build. The maintainer runs the game; agents only read the resulting logs.
   dedicated server binary or an in-game host, join from a second client,
   and record which side runs each hook from probe B.
 
-The census JSON is regenerated after each probe and committed with the probe
-log excerpt (redacted the same way). Until probe A lands, the mod skeleton
-declares no `descVersion` it has not observed.
+After each probe, regenerate the census JSON and commit it with the
+redacted log excerpt.

@@ -54,7 +54,10 @@ MANIFEST_KEYS = {
 }
 KV_LINE = re.compile(r'\s*"([^"]+)"\s+"([^"]*)"\s*')
 GAME_HEADER = re.compile(r"Farming Simulator 25 \(([A-Za-z]+)\)\s*")
-LOG_VERSION = re.compile(r"\s+Version: (\d+\.\d+\.\d+\.\d+)(?: b(\d+))?\s*")
+VERSION_NUMBER = r"(\d+\.\d+\.\d+\.\d+)"
+LOG_VERSION = re.compile(rf"\s+Version: {VERSION_NUMBER}(?: b(\d+))?\s*")
+LOG_GAME_VERSION = re.compile(rf"\s+Game-Version: {VERSION_NUMBER}\s*")
+LOG_BUILD = re.compile(r"\s+Build-Id: b(\d+)\s*")
 LOG_MODDESC = re.compile(r"\s+ModDesc Version: (\d+)\s*")
 LOG_TIME = re.compile(r"\s+Time: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*")
 UNKNOWN = "unknown"
@@ -251,7 +254,12 @@ def log_header(text: str) -> dict:
 def header_fields(edition: str, block: list) -> dict:
     """Extract version, build, time and ModDesc version from a header block."""
     fields: dict = {"game_header_found": True, "edition": edition}
+    # Prefer the explicit game version over a generic component version.
+    game_version = None
+    build_id = None
     for line in block:
+        game_version = LOG_GAME_VERSION.fullmatch(line) or game_version
+        build_id = LOG_BUILD.fullmatch(line) or build_id
         version = LOG_VERSION.fullmatch(line)
         moddesc = LOG_MODDESC.fullmatch(line)
         stamp = LOG_TIME.fullmatch(line)
@@ -262,6 +270,9 @@ def header_fields(edition: str, block: list) -> dict:
             fields["moddesc_version"] = int(moddesc.group(1))
         elif stamp:
             fields["local_time"] = stamp.group(1)
+    if game_version:
+        fields["game_version"] = game_version.group(1)
+        fields["game_build"] = build_id.group(1) if build_id else UNKNOWN
     return fields
 
 
@@ -272,7 +283,7 @@ def profile_facts(profile: pathlib.Path | None, installed_version: str) -> dict:
     log = profile / "log.txt"
     header = log_header(read_text(log)) if log.is_file() else {"game_header_found": False}
     observed = header.get("game_version", UNKNOWN)
-    header["applies_to_installed_version"] = observed == installed_version
+    header["applies_to_installed_version"] = observed != UNKNOWN and observed == installed_version
     mods = profile / "mods"
     return {
         "present": True,
@@ -286,7 +297,7 @@ def unknowns(game: dict, profile: dict) -> list:
     """Name the facts this census could not observe for the installed build."""
     gaps = []
     log = profile.get("log", {})
-    if not log.get("applies_to_installed_version"):
+    if not log.get("applies_to_installed_version") or "moddesc_version" not in log:
         gaps.append(
             "moddesc_version for installed version "
             f"{game['version_file']} (last observed: {log.get('moddesc_version', UNKNOWN)}"

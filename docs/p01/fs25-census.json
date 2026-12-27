@@ -6,16 +6,16 @@
     "name": "Farming Simulator 25",
     "state_flags": "4",
     "installdir": "Farming Simulator 25",
-    "size_on_disk_bytes": 58064318861,
-    "buildid": "26406045",
-    "target_buildid": "26406045",
-    "last_updated_utc": "2026-11-07T14:39:30Z"
+    "size_on_disk_bytes": 59637010216,
+    "buildid": "26894553",
+    "target_buildid": "0",
+    "last_updated_utc": "2026-12-11T15:29:47Z"
   },
   "platform": {
-    "proton_prefix_version": "10.0-105"
+    "proton_prefix_version": "11.0-100"
   },
   "install": {
-    "version_file": "1.25.1.0",
+    "version_file": "1.26.0.0",
     "executables": [
       "FarmingSimulator2025.exe",
       "dedicatedServer.exe"
@@ -26,7 +26,7 @@
       "mapEU",
       "mapUS"
     ],
-    "pdlc_count": 11,
+    "pdlc_count": 13,
     "sdk": {
       "entries": [
         "collisionMasks.txt",
@@ -92,9 +92,9 @@
       },
       "game_source": {
         "present": true,
-        "entries": 1053,
-        "lua_files": 961,
-        "uncompressed_bytes": 12071597,
+        "entries": 1057,
+        "lua_files": 965,
+        "uncompressed_bytes": 12130476,
         "lua_files_by_script_dir": {
           "ai": 61,
           "animals": 29,
@@ -111,7 +111,7 @@
           "forestry": 4,
           "fruits": 2,
           "graphics": 4,
-          "gui": 130,
+          "gui": 131,
           "guidedTour": 1,
           "handTools": 22,
           "i3d": 1,
@@ -131,7 +131,7 @@
           "specialization": 3,
           "triggers": 15,
           "utils": 15,
-          "vehicles": 351
+          "vehicles": 354
         },
         "use": "local API reference only; never copied or redistributed"
       },
@@ -493,17 +493,16 @@
     "log": {
       "game_header_found": true,
       "edition": "Steam",
-      "game_version": "1.14.0.1",
-      "game_build": "36556",
-      "local_time": "2025-11-01 15:28:33",
-      "moddesc_version": 104,
-      "applies_to_installed_version": false
+      "local_time": "2026-12-27 15:20:28",
+      "moddesc_version": 117,
+      "game_version": "1.26.0.0",
+      "game_build": "42740",
+      "applies_to_installed_version": true
     },
-    "mods_dir_entries": 0,
+    "mods_dir_entries": 2,
     "savegame_slots": 20
   },
   "unknown": [
-    "moddesc_version for installed version 1.25.1.0 (last observed: 104 on 1.14.0.1)",
     "client/server role behaviour at runtime (needs a disposable save)",
     "native AI job types available in a running session",
     "mod script load order and event hooks on the installed build"
