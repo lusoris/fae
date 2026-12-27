@@ -100,4 +100,4 @@ python3 tools/release_pack/pack.py --out dist
 
 ## The name
 
-FAE stands for Field Autonomy Engine. "Field" means work out in the field of any kind: farm, forest, transport or building site. The first working title was "Farm Autonomy Engine".
+FAE stands for Field Autonomy Engine and is spoken as one word, like "fay". "Field" means work out in the field of any kind: farm, forest, transport or building site. The first working title was "Farm Autonomy Engine".
