@@ -105,9 +105,19 @@ JOURNAL_MUTANTS = (
         "    if false then\n",
     ),
     (
-        "tolerance at the quantity accepted",
+        "effect seen without a coherent capture called uncertain",
+        ' or entry.state == "effect_observed" then',
+        " then",
+    ),
+    (
+        "tolerance of half the quantity accepted",
+        "expect.tolerance >= expect.quantity - expect.tolerance then",
+        "expect.tolerance > expect.quantity - expect.tolerance then",
+    ),
+    (
+        "tolerance above half the quantity accepted",
+        "expect.tolerance >= expect.quantity - expect.tolerance then",
         "expect.tolerance >= expect.quantity then",
-        "expect.tolerance > expect.quantity then",
     ),
     ("journal metatable read", 'metatableProblem(journal, "journal")', "nil"),
     ("entry metatable read", 'metatableProblem(entry, "entry")', "nil"),
@@ -339,7 +349,11 @@ JOURNAL_CASES = {
         "fromRecords loads requested and accepted entries as ambiguous, so nothing resumes after a reload",
     "records of another scope loaded":
         "fromRecords refuses another scope, a bad state, a malformed or twice-saved entry",
-    "tolerance at the quantity accepted":
+    "effect seen without a coherent capture called uncertain":
+        "the expected change without a coherent capture is only effect_observed until a coherent one",
+    "tolerance of half the quantity accepted":
+        "request refuses a malformed entry or journal",
+    "tolerance above half the quantity accepted":
         "request refuses a malformed entry or journal",
     "journal metatable read":
         "every journal function refuses metatables on each table argument",

@@ -94,16 +94,18 @@ case("request refuses a malformed entry or journal", function()
         { { expect = { quantity = math.huge, unit = "l", tolerance = 0 } }, "expected quantity must be" },
         { { expect = { quantity = 10, unit = "", tolerance = 0 } }, "expected unit must be a non-empty string" },
         { { expect = { quantity = 10, unit = "l", tolerance = -1 } }, "tolerance must be a finite number from zero" },
-        { { expect = { quantity = 10, unit = "l", tolerance = 10 } }, "to below the expected quantity" },
+        { { expect = { quantity = 10, unit = "l", tolerance = 5 } }, "to below half the expected quantity" },
+        { { expect = { quantity = 10, unit = "l", tolerance = 6 } }, "to below half the expected quantity" },
+        { { expect = { quantity = 10, unit = "l", tolerance = 10 } }, "to below half the expected quantity" },
     }
-    for _, entry in ipairs(malformed) do -- bound: twelve malformed requests
+    for _, entry in ipairs(malformed) do -- bound: fourteen malformed requests
         expectRefused(entry[2], Journal.request(journal, request(nil, entry[1])))
     end
     expectRefused("entry id must be a non-empty string", Journal.request(journal, "op-1"))
     expectRefused("not a journal", Journal.request({}, request()))
 end)
 
-case("request takes tolerance zero, tolerance just below the quantity and 32 payload fields", function()
+case("request takes tolerance zero, tolerance just below half the quantity and 32 payload fields", function()
     local journal = assert(Journal.new(SCOPE))
     local full = {}
     for index = 1, 32 do -- bound: 32 fields
@@ -111,7 +113,7 @@ case("request takes tolerance zero, tolerance just below the quantity and 32 pay
     end
     expectEqual(Journal.request(journal, request("a", { expect = { quantity = 10, unit = "l", tolerance = 0 } })),
         "requested", "tolerance zero")
-    expectEqual(Journal.request(journal, request("b", { expect = { quantity = 10, unit = "l", tolerance = 9.99 } })),
+    expectEqual(Journal.request(journal, request("b", { expect = { quantity = 10, unit = "l", tolerance = 4.99 } })),
         "requested", "tolerance just below")
     expectEqual(Journal.request(journal, request("c", { payload = full })), "requested", "32 fields")
 end)
@@ -150,7 +152,9 @@ end)
 case("the expected change without a coherent capture is only effect_observed until a coherent one", function()
     local journal = journalWith("accepted")
     expectEqual(observe(journal, 18000, false), "effect_observed", "not coherent")
-    expectEqual(Journal.mayRepeat(journal, "op-1"), false, "no repeat")
+    local repeatable, reason = Journal.mayRepeat(journal, "op-1")
+    expectEqual(repeatable, false, "no repeat")
+    expectEqual(reason, "entry op-1 already took effect", "reason")
     expectEqual(observe(journal, 18000, true), "verified", "coherent")
 end)
 
@@ -460,8 +464,10 @@ case("quantity, tolerance and change at the integer limits do not wrap", functio
     expectEqual(Journal.request(journal, request(nil, { expect = asFloat })), "requested", "duplicate with floats")
     expectEqual(observe(journal, 5, true), "partial", "a small part of the largest quantity")
     expectEqual(observe(journalWith("accepted"), math.mininteger, true), "ambiguous", "largest negative change")
-    local rounded = { quantity = math.maxinteger, unit = "l", tolerance = math.maxinteger - 1 }
-    expectRefused("to below the expected quantity", Journal.request(journal, request("op-2", { expect = rounded })))
+    -- 2^62 - 1 is below half the quantity as an integer and rounds up to that half as a float.
+    local rounded = { quantity = math.maxinteger, unit = "l", tolerance = 4611686018427387903 }
+    expectRefused("to below half the expected quantity",
+        Journal.request(journal, request("op-2", { expect = rounded })))
 end)
 
 case("a retry with repeats closes mayRepeat on the rejected entry even while the retry is uncertain (VS07)",
@@ -655,22 +661,24 @@ case("fromRecords refuses an invalid, duplicate, mismatched or looping saved rep
     }))
 end)
 
-case("a tolerance of at least half the quantity makes quantity less tolerance count as no effect", function()
+case("a tolerance just below half the quantity keeps no effect, partial and full effect apart (VS07)", function()
     local journal = assert(Journal.new(SCOPE))
-    assert(Journal.request(journal, request("wide", { expect = { quantity = 10, unit = "l", tolerance = 9 } })))
-    expectEqual(Journal.observe(journal, "wide", { change = 1, unit = "l", coherent = true }), "requested",
-        "quantity less tolerance is within tolerance")
-    expectEqual(Journal.observe(journal, "wide", { change = 9, unit = "l", coherent = true }), "requested",
-        "at positive tolerance")
-    expectEqual(Journal.observe(journal, "wide", { change = -9, unit = "l", coherent = true }), "requested",
-        "at negative tolerance")
-    expectEqual(Journal.observe(journal, "wide", { change = 9.1, unit = "l", coherent = true }), "verified",
-        "above tolerance jumps straight to full effect")
-    assert(Journal.request(journal, request("half", { expect = { quantity = 10, unit = "l", tolerance = 5 } })))
-    expectEqual(Journal.observe(journal, "half", { change = 5, unit = "l", coherent = true }), "requested",
-        "exact half tolerance")
-    expectEqual(Journal.observe(journal, "half", { change = 5.01, unit = "l", coherent = true }), "verified",
-        "above half tolerance")
+    local wide = { quantity = 10, unit = "l", tolerance = 4.5 }
+    assert(Journal.request(journal, request("wide", { expect = wide })))
+    assert(Journal.reject(journal, "wide"))
+    local function seen(change)
+        return Journal.observe(journal, "wide", { change = change, unit = "l", coherent = true })
+    end
+    expectEqual(seen(4.5), "rejected", "at positive tolerance")
+    expectEqual(seen(-4.5), "rejected", "at negative tolerance")
+    expectEqual(Journal.mayRepeat(journal, "wide"), true, "no effect seen")
+    expectEqual(seen(5), "partial", "between the two bands")
+    expectEqual(Journal.mayRepeat(journal, "wide"), false, "a part of the effect seen")
+    expectEqual(seen(5.5), "verified", "quantity less tolerance")
+    expectEqual(Journal.mayRepeat(journal, "wide"), false, "the effect seen")
+    local saved = request("half", { expect = { quantity = 10, unit = "l", tolerance = 5 }, state = "rejected" })
+    expectRefused("to below half the expected quantity",
+        Journal.fromRecords({ scope = SCOPE, entries = { saved } }, SCOPE))
 end)
 
 case("missing fields, negative infinity, empty journals and non-table records are handled cleanly", function()

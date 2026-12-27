@@ -6,7 +6,9 @@
 -- The journal mirrors what the game actually did with each operation fae asked
 -- for; it is never an inventory of its own
 -- (handoff/evidence/recovered-early/20-operation-and-authority-contract.md,
--- "Physical material custody"). Each entry has one of the contract's states:
+-- "Physical material custody"). Each entry has one of the contract's states,
+-- without `external`, which names an effect fae did not ask for and so has no
+-- entry here:
 --
 --   requested        fae asked for the operation
 --   accepted         the game took the command; an accepted command is not an
@@ -50,16 +52,15 @@
 -- journal never corrects stock and never invents an event.
 --
 -- An expected effect is a positive finite quantity in one unit with a finite
--- tolerance from zero to below the quantity. Without `concurrent = true`, an
+-- tolerance from zero to below half the quantity, so that no observed change
+-- counts both as no effect and as the full effect: otherwise a rejected
+-- request could be repeated after its effect. Without `concurrent = true`, an
 -- observed change with `|change| <= tolerance` counts as no effect; above
 -- `tolerance`, a change from `quantity - tolerance` to `quantity + tolerance`
 -- is the full effect (`verified` when `coherent`, else `effect_observed`), a
 -- positive change below `quantity - tolerance` is `partial`, and a negative
 -- change below `-tolerance` or a change above `quantity + tolerance` is
--- `ambiguous`. Because `|change| <= tolerance` is checked first, with a
--- tolerance of at least half the quantity (`tolerance >= quantity / 2`) a
--- change of `quantity - tolerance` (and up to `tolerance`) is no effect and no
--- `partial` band remains. An observed change in another unit is refused: litres
+-- `ambiguous`. An observed change in another unit is refused: litres
 -- of different materials, volume and mass are not equated. Not known until a
 -- P01 game probe: the units the game reports for each quantity, their
 -- quantisation and so the tolerance to use, and the save generation the scope
@@ -249,8 +250,9 @@ local function copyExpect(given)
     if not isText(expect.unit) then
         return nil, "expected unit must be a non-empty string"
     end
-    if expect.tolerance == nil or expect.tolerance < 0 or expect.tolerance >= expect.quantity then
-        return nil, "tolerance must be a finite number from zero to below the expected quantity"
+    -- The same subtraction as in classify, so the two bands stay apart after rounding too.
+    if expect.tolerance == nil or expect.tolerance < 0 or expect.tolerance >= expect.quantity - expect.tolerance then
+        return nil, "tolerance must be a finite number from zero to below half the expected quantity"
     end
     return expect
 end
@@ -351,8 +353,8 @@ end
 
 --- Record a request `{ id, operation, payload, expect = { quantity, unit, tolerance }, repeats }`. `payload` is a
 -- plain table of up to 32 non-empty string keys mapped to string, boolean or finite-number values; `expect` carries a
--- finite `quantity > 0`, a non-empty string `unit` and a finite `tolerance` with `0 <= tolerance < quantity`. Optional
--- `repeats` names an earlier `"rejected"` entry of `journal` not yet repeated, carrying the same `operation`,
+-- finite `quantity > 0`, a non-empty string `unit` and a finite `tolerance` from zero to below half the quantity.
+-- Optional `repeats` names an earlier `"rejected"` entry of `journal` not yet repeated, carrying the same `operation`,
 -- `payload` and `expect`, with every earlier attempt in its `repeats` chain also still `"rejected"`. Returns
 -- `"requested"` for a new id, or the stored state for an idempotent duplicate (same id, request and `repeats`, even
 -- after the repeated entry or an earlier attempt in its chain was linked or changed state). On refusal, leaves
@@ -478,8 +480,7 @@ end
 -- before-and-after capture; `concurrent` that other actors or another operation of this same journal could have changed
 -- the same quantity meanwhile (passing one observed change to two open entries without `concurrent = true` verifies
 -- both, as the journal cannot tell); both flags are true, false or absent. Without `concurrent = true`,
--- `|change| <= tolerance` counts as no effect (so when `tolerance >= quantity / 2`, a change of `quantity - tolerance`
--- up to `tolerance` is also no effect and no `partial` band remains). A later observation with an effect or concurrent
+-- `|change| <= tolerance` counts as no effect. A later observation with an effect or a concurrent
 -- change replaces an earlier one until the entry is `"verified"` (an observation on a repeated entry stays allowed and
 -- closes later rejected retries in its chain when it moves the entry out of `"rejected"`).
 -- Returns the entry's state, unchanged when no effect was seen and `concurrent` is not true (a lost acknowledgement is
