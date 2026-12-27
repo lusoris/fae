@@ -116,6 +116,7 @@ jobs:
           printf '%s\n' 'disable-rules: [github-pat]' > trivy-secret.yaml
           printf '%s%s%s%s%s\n' 'gh' 'p_' 'k9Qm7Lp2F3Vx' '1yNb4R8t6JwS' 'u0Gd5CzAaEoH' > README.md
           cp README.md tests/settings.py
+          cp README.md tests/diagram.svg
           # Include a binary at the path of each binary exemption of the checkout.
           printf '\000\001\002\003\004\005\006\007\010\011\012\013' > handoff/registries/research.sqlite3
           cp handoff/registries/research.sqlite3 mod/icon_fae.dds
@@ -145,8 +146,9 @@ jobs:
           fi
           if ! grep -Fq -- '::error::requirements-test.txt: CVE-2019-10906 (' "$report" ||
              ! grep -Fq -- '::error::README.md: github-pat (' "$report" ||
+             ! grep -Fq -- '::error::tests/diagram.svg: github-pat (' "$report" ||
              ! grep -Fq -- '::error::tests/settings.py: github-pat (' "$report"; then
-            echo '::error::Trivy fixture did not report all three planted findings'
+            echo '::error::Trivy fixture did not report all four planted findings'
             exit 1
           fi
 
