@@ -7,6 +7,7 @@ In a new
 single-player career on FS25 1.26.0.0, the game loaded the packaged mod
 and restored a job after saving and reloading. Back up your save before trying it.
 [Issue 237](https://github.com/lusoris/fae/issues/237) records the test results.
+[Issue 253](https://github.com/lusoris/fae/issues/253) tracks further input and recovery checks.
 
 ## What you need
 
@@ -18,9 +19,8 @@ Consoles are not supported: they take mods only from the publisher's ModHub.
 
 ## Install
 
-1. Look for `FS25_FAE.zip` under **Assets** on the
-   [releases page](https://github.com/lusoris/fae/releases).
-   If there is no download, [build the ZIP from source](#build-from-source).
+1. [Download `FS25_FAE.zip` for version 0.1.0](https://github.com/lusoris/fae/releases/download/v0.1.0/FS25_FAE.zip)
+   or [build from source](#build-from-source).
 2. Copy `FS25_FAE.zip` into the game's `mods` folder. Keep the name and leave
    the ZIP packed. On Windows, use `Documents\My Games\FarmingSimulator2025\mods`.
    On Linux with Steam and Proton, use the same path inside the game's Proton
@@ -48,7 +48,7 @@ first: the packer refuses a non-empty output folder or extra untracked files in
 the checkout.
 
 The command creates `dist/FS25_FAE.zip` (alongside a source archive, a manifest
-copy and `SHA256SUMS`).
+copy and `SHA256SUMS`). Continue with [installation step 2](#install).
 
 ## Next steps
 

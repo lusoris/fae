@@ -13,9 +13,9 @@ Haul wheat from the silo to the mill, save halfway through the trip and pick up 
 
 ## Play on PC
 
-**[FAE downloads for single player](https://github.com/lusoris/fae/releases)** · [Release notes](docs/releases/0.1.0.md) · [Build from source](docs/install.md#build-from-source)
+**[Download FAE 0.1.0 for single player](https://github.com/lusoris/fae/releases/download/v0.1.0/FS25_FAE.zip)** · [Release notes](docs/releases/0.1.0.md) · [Build from source](docs/install.md#build-from-source)
 
-1. Look for `FS25_FAE.zip` under **Assets** or build it from source. Put it in your [mods folder](docs/install.md). Leave it zipped. Start a new career or back up your save first.
+1. Put `FS25_FAE.zip` in your [mods folder](docs/install.md). Leave it zipped. Start a new career or back up your save first.
 2. Select **FAE Job Board** (**FAE Auftragstafel** in German) when you open the career.
 3. Press **Left Ctrl + J** to open the board. Press **Left Ctrl + N** to add cargo, quantity, pickup and destination.
 

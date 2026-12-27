@@ -21,6 +21,7 @@ and the [issue list](https://github.com/lusoris/fae/issues).
   After adding a job, saving and returning to the menu, the same career
   reloaded with one job. The board file stayed unchanged during reload.
   [Issue 237](https://github.com/lusoris/fae/issues/237) records the test results.
+  [Issue 253](https://github.com/lusoris/fae/issues/253) tracks further input and recovery checks.
 
 ## 0.1.0
 

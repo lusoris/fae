@@ -39,7 +39,7 @@ python3 tools/release_pack/pack.py --out dist
 
 <div class="fae-status" markdown>
 
-**Try it in a new single-player career.** Look for `FS25_FAE.zip` on the [releases page](https://github.com/lusoris/fae/releases) or build it with the commands above. On PC, Farming Simulator 25 version 1.26.0.0 loaded the ZIP and restored a job after saving and reloading the career. Back up an existing save before testing. [Issue 237](https://github.com/lusoris/fae/issues/237) records the test results.
+**Try it in a new single-player career.** [Download `FS25_FAE.zip`](https://github.com/lusoris/fae/releases/download/v0.1.0/FS25_FAE.zip) or build it with the commands above. On PC, Farming Simulator 25 version 1.26.0.0 loaded the ZIP and restored a job after saving and reloading the career. Back up an existing save before testing. [Issue 237](https://github.com/lusoris/fae/issues/237) records the test results.
 
 </div>
 
@@ -94,7 +94,7 @@ python3 tools/release_pack/pack.py --out dist
 
 - [Roadmap](roadmap.md): what 0.1.0, 0.2.0 and later versions cover. No dates are set.
 - [Release notes](releases/0.1.0.md): what 0.1.0 contains.
-- [Issue list on GitHub](https://github.com/lusoris/fae/issues): open checks (including [issue 237](https://github.com/lusoris/fae/issues/237)) and bug reports.
+- [Issue list on GitHub](https://github.com/lusoris/fae/issues): [input and recovery checks](https://github.com/lusoris/fae/issues/253) and bug reports.
 - [Source repository on GitHub](https://github.com/lusoris/fae): Lua mod code, packer and tests under EUPL-1.2.
 
 ## The name
