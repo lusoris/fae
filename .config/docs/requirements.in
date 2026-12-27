@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Source of .config/docs/requirements.txt. Regenerate from the repository root:
+# uv pip compile --generate-hashes --universal --python-version=3.14 --exclude-newer=P3D --output-file=.config/docs/requirements.txt .config/docs/requirements.in
+mkdocs==1.6.1
+mkdocs-material==9.8.3
