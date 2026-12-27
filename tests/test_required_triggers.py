@@ -95,8 +95,8 @@ must be a literal without `${{`, and optional boolean `cancel-in-progress`,
 which must not be `true`, so a sibling group cannot match and cancel a required
 run's group), string or mapped `environment` (`name`, `url`), job permissions
 `id-token` and `pages`, and step string `id`, while keeping those keys off
-every required job. Any such sibling job that declares `environment` or has an
-effective job or inherited workflow permission with value `write` must carry
+every required job. A sibling that declares `environment`, has effective write access, or omits
+permissions at both job and workflow level must carry
 `if` equal to the exact string `github.event_name == 'push'` or
 `github.event_name == 'push' && needs.newest.outputs.current == 'true'`.
 
@@ -2010,8 +2010,12 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertEqual(jobs["deploy"]["concurrency"], {"group": "pages-deploy", "cancel-in-progress": False})
         steps = jobs["build"]["steps"]
         self.assertEqual([s.get("if") for s in steps if s.get("name") == "Upload Pages artifact"], [push])
-        self.assertTrue(any("--only-binary=:all:" in s.get("run", "") and
-                            "-r .config/docs/requirements.txt" in s["run"] for s in steps))
+        builds = [step["run"] for step in steps if step.get("name") == "Build and check the site"]
+        self.assertEqual(len(builds), 1)
+        install = [line.strip() for line in builds[0].replace("\\\n", "").splitlines() if "pip install" in line]
+        self.assertEqual([" ".join(line.split()) for line in install], [
+            '"$venv/bin/python" -I -m pip install --require-hashes --only-binary=:all: -r .config/docs/requirements.txt',
+        ])
         newest_step = doc["jobs"]["newest"]["steps"][0]
         deploy_step = doc["jobs"]["deploy"]["steps"][0]
         self.assertEqual(newest_step["id"], "newest")

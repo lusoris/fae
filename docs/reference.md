@@ -101,7 +101,8 @@ of the save before.
 - A new career without a folder starts with an empty board. If the game cannot
   supply valid mission information, the board starts empty with a warning.
   Until this session has written its own board, FAE protects existing files
-  it could not inspect. Without `delete` or `fileExists`, saving is disabled.
+  it could not inspect. Without `delete` or `fileExists`, FAE skips loading
+  both files, opens an empty board and disables saving for the session.
 - A missing or damaged file, including a checksum mismatch, lets FAE try
   the previous board. Check your jobs after recovery. Recent changes may be missing.
 - A different format version in the main file rules out that fallback.
@@ -121,12 +122,8 @@ to restore the older backup. If that fails and the backup matches neither board,
 FAE tries once to write the intact board to the backup. A later save may replace
 a failed file this session wrote. FAE keeps an unverified write out of the backup.
 
-The mod also says this in one line on the screen, above the place of the board,
-also while the board is closed. There are four such lines: the board was not
-saved with this game, the board cannot be saved in this session, the saved
-board was not read, or the board of the save before was loaded. `Left Ctrl + J`
-hides the line. You may only see it after the menu closes, so save, return to
-the game, look, and only then leave.
+Check for a yellow notice when the menu closes after a save. If saving
+failed, keep the game open while you check the log and back up your files.
 
 ## On-screen lines
 
@@ -156,12 +153,14 @@ Drawn on the left side of the screen:
 
 ### Notice lines above the board (shown even while closed)
 
-Drawn in bold yellow one line above the board until `Left Ctrl + J` hides them:
+A notice appears in yellow above the board. `Left Ctrl + J` dismisses it.
+A successful save also clears the notice. A later failed or blocked save can
+show it again.
 
 | English text | When it appears |
 | --- | --- |
 | `FAE: job board NOT saved. Save again or into another slot; see log.txt.` | Saving failed, a save directory was missing, or saving was skipped to protect an unread board file. |
-| `FAE: the job board cannot be saved in this session; log.txt names the reason.` | A required save hook or XML/file engine function is missing in this game build. |
+| `FAE: the job board cannot be saved in this session; log.txt names the reason.` | The save hook could not be installed, or `delete` or `fileExists` was missing at load. A missing `saveXMLFile` instead causes a failed write and the “NOT saved” notice. |
 | `FAE: board not read. Before saving, back up faeJobBoard.xml and faeJobBoardPrevious.xml (log.txt).` | A saved board file exists (or the savegame directory could not be read from the engine) and could not be loaded. |
 | `FAE: saved board missing or damaged, loaded the board of the save before; see log.txt.` | `faeJobBoard.xml` was missing or failed checks, and `faeJobBoardPrevious.xml` loaded cleanly. |
 

@@ -15,16 +15,15 @@ tracks the remaining in-game checks.
 
 ## The name
 
-"fae" is the working name carried over from the project handoff pack, whose
-title is "FAE — coding-agent handoff" ([handoff/README.md](handoff/README.md)).
-The handoff does not expand or define it. Its meaning, origin and
-pronunciation are open until the maintainer records them; this section will
-state them then.
+FAE stands for Field Autonomy Engine and sounds like “fay”. The original
+name was Farm Autonomy Engine. “Field” also covers work in forests,
+transport and construction.
 
 ## Start here
 
-- [docs/install.md](docs/install.md): for players, how to install, use, update
-  and remove the mod.
+- [Installation](docs/install.md) covers setup, updates and removal.
+- [Player guide](docs/guide.md) shows how to add and complete a job.
+- [Reference](docs/reference.md) lists controls, limits and save recovery.
 - [docs/releases/0.1.0.md](docs/releases/0.1.0.md): what the first version
   does and does not do.
 - [handoff/README.md](handoff/README.md): what the handoff pack is and what it

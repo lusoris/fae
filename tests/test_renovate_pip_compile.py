@@ -1276,7 +1276,7 @@ def fixture_tree() -> tuple[dict[str, str], dict[str, str], dict[str, object]]:
     }
     tracked = {
         path: "100644"
-        for path in FIXTURE_TRACKED[:MAX_TRACKED_FILES]  # bound: eleven fixture tracked paths
+        for path in FIXTURE_TRACKED[:MAX_TRACKED_FILES]  # bound: MAX_TRACKED_FILES paths
     }
     return files, tracked, config
 
