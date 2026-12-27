@@ -58,7 +58,7 @@ python3 tools/release_pack/pack.py --out dist
 
 <div class="grid cards fae-cards" markdown>
 
-- **Today (0.1.0 in progress)**
+- ### Today (0.1.0 in progress)
 
     ---
 
@@ -68,7 +68,7 @@ python3 tools/release_pack/pack.py --out dist
     - Saved in the savegame folder with a backup file from the save before and a checksum check.
     - English and German text; keys can be changed in the game's control settings.
 
-- **Not yet**
+- ### Not yet
 
     ---
 
@@ -87,7 +87,7 @@ python3 tools/release_pack/pack.py --out dist
 ![Job states: open moves to claimed, active and finished with Left Ctrl + Enter; claimed and active return to open with Left Ctrl + Backspace; finished jobs are removed with Left Ctrl + Delete.](assets/figures/job-flow.light.svg#only-light)
 ![Job states: open moves to claimed, active and finished with Left Ctrl + Enter; claimed and active return to open with Left Ctrl + Backspace; finished jobs are removed with Left Ctrl + Delete.](assets/figures/job-flow.dark.svg#only-dark)
 
-<figcaption markdown>A new job starts as `open`. `Left Ctrl + Enter` steps the selected job forward (`claim`, `start`, `finish`), `Left Ctrl + Backspace` hands a `claimed` or `active` job back to `open`, and `Left Ctrl + Delete` removes all `finished` jobs from the board.</figcaption>
+<figcaption markdown>A new job starts as `open`. `Left Ctrl + Enter` steps the selected job forward (`claim`, `start`, `finish`), `Left Ctrl + Backspace` hands a `claimed` or `active` job back to `open`, and `Left Ctrl + Delete` removes all `finished` jobs from the board. On a small screen, [open the figure on its own](assets/figures/job-flow.light.svg) to zoom in.</figcaption>
 
 </figure>
 

@@ -5,55 +5,33 @@
  *
  * Derived from vidiko/vmafx docs/stylesheets/vmafx.css
  * (commit 2f0dc75f6db1e03848c25850b5fc013bb08e7329, EUPL-1.2).
- * Changes for lusoris/fae: dropped the @font-face blocks for fonts not
- * vendored here (InterVariable-Italic, JetBrainsMono-Italic,
- * JetBrainsMono-Bold) and the charts section; kept the vx- classes and
+ * Changes for lusoris/fae: dropped the web fonts (the fonts section, the
+ * --md-text-font and --md-code-font custom properties, and the body
+ * font-feature-settings rule) and the charts section; kept the vx- classes and
  * tokens unchanged so a shared preset can replace this file.
  *
- * VMAFx documentation site design (ADR-1508).
+ * VMAFx documentation site design (vmafx ADR-1508).
  *
  * One stylesheet on top of Material for MkDocs: it sets Material's colour and
- * font custom properties and overrides its size selectors. It uses no template
- * override, so Zensical's `classic` variant, which renders the same HTML,
- * takes it unchanged.
+ * shadow custom properties, leaves Material's system font stacks in place, and
+ * overrides its size and component selectors. It uses no template override, so
+ * Zensical's `classic` variant, which renders the same HTML, takes it
+ * unchanged.
  *
- * Sections: fonts, tokens, light scheme, dark scheme, page frame (header, tabs,
+ * Sections: tokens, light scheme, dark scheme, page frame (header, tabs,
  * sidebars, footer), typography, prose measure, links, code, tables,
  * admonitions, content tabs, buttons, cards, landing page, accessibility.
  *
  * Sizes: Material sets the root to 20 px (22 px from 1600 px, 24 px from
  * 2000 px), so `.8rem` is 16 px at the default width. Prose widths are in
- * `em` of the text they hold, not `ch` (ADR-1508, Typography targets).
+ * `em` of the text they hold, not `ch` (vmafx ADR-1508, Typography targets).
  */
-
-/* ---------------------------------------------------------------- fonts */
-
-/* Inter 4.1 and JetBrains Mono 2.304, SIL OFL 1.1, served from this site and
- * subset to the ranges recorded in each vendor.json (docs/assets/fonts/,
- * licences beside the files). No font CDN. */
-@font-face {
-  font-family: "Inter";
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-  src: url("../assets/fonts/inter/InterVariable.woff2") format("woff2");
-}
-
-@font-face {
-  font-family: "JetBrains Mono";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.woff2") format("woff2");
-}
 
 /* --------------------------------------------------------------- tokens */
 
 :root {
-  --md-text-font: "Inter";
-  --md-code-font: "JetBrains Mono";
-
-  /* Prose measure: 33 em of Inter holds a median of about 65 characters. */
+  /* Prose measure: maximum width of prose blocks, in em of the text they hold
+   * (admonitions and details add 2.4 em for their padding and border). */
   --vx-measure: 33em;
 
   /* Spacing scale (rem; 1 rem is 20 px at the default width). */
@@ -253,10 +231,6 @@
 }
 
 /* ----------------------------------------------------------- page frame */
-
-body {
-  font-feature-settings: "cv11";
-}
 
 .md-header {
   background-color: var(--vx-ink);

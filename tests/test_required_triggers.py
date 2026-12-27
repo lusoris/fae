@@ -41,7 +41,8 @@ and secrets.yml adds `github.event_name` after the workflow span
 for different pull requests, draft states or heads in separate groups, and
 the workflow span keeps two workflows apart.
 Context paths are compared case-insensitively, with whitespace ignored at
-span edges and around `||`. Job-level concurrency is prohibited. Effective
+span edges and around `||`. Job-level concurrency is prohibited except on
+non-required sibling jobs in a required workflow. Effective
 workflow names are literal strings or, when absent, repository-relative
 paths. Compare names with casefold and report every colliding pair.
 
@@ -88,9 +89,13 @@ allow string `ARCHIVE_SHA256`, `FAE_REQUIRE_GITLEAKS`, `FAE_REQUIRE_SEMGREP`,
 `FAE_REQUIRE_TRIVY`, `FAE_SECRET_SCAN_ROOT`, `FAE_TRIVY_CACHE`, `MESSAGE`,
 `RULES_COMMIT`, `RULES_SHA256`, `SCAN_REFS` and `TITLE`. In a required
 workflow, a sibling job whose rendered name matches no required check also
-allows job string `if`, string or string-sequence `needs`, string or mapped
-`environment` (`name`, `url`), job permissions `id-token` and `pages`, and step
-string `id`, while keeping those keys off every required job.
+allows job string `if`, string or string-sequence `needs`, mapped `concurrency`
+(required string `group` and optional boolean `cancel-in-progress`), string or
+mapped `environment` (`name`, `url`), job permissions `id-token` and `pages`,
+and step string `id`, while keeping those keys off every required job. Any such
+sibling job that declares `environment` or has an effective job or inherited
+workflow permission with value `write` must carry `if` equal to
+`github.event_name == 'push'`.
 
 The schema compares decoded types exactly. Its diagnostics are
 `key is outside the required-workflow allow-list`,
@@ -178,7 +183,7 @@ import re
 import sys
 import tempfile
 import unittest
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from functools import partial
 from typing import NamedTuple
 from unittest import mock
@@ -504,13 +509,15 @@ def _job_concurrency_fault(workflow: str, job_id: str) -> str:
     return f"{_job_location(workflow, job_id)}: job-level concurrency is not allowed; use the workflow-level group"
 
 
-def _job_pattern_or_fault(workflow: str, job_id: object, job: dict) -> re.Pattern[str] | str | None:
+def _job_pattern_or_fault(
+    workflow: str, job_id: object, job: dict, *, allow_concurrency: bool = False,
+) -> re.Pattern[str] | str | None:
     """Validate the decoded job ID before checking policy or rendering its check name."""
     if not isinstance(job_id, str):
         return f"{_job_location(workflow, job_id)}: job ID is not a string; quote it"
     if JOB_ID.fullmatch(job_id) is None:
         return f"{_job_location(workflow, job_id)}: job ID must match {IDENTIFIER}"
-    if "concurrency" in job:
+    if "concurrency" in job and not allow_concurrency:
         return _job_concurrency_fault(workflow, job_id)
     if "uses" in job:
         return None
@@ -735,23 +742,32 @@ def _top_level_group_faults(document: dict, name: str, keys: tuple[str, ...] = G
     return _concurrency_faults(document["concurrency"], name, keys)
 
 
-def _group_faults(document: object, name: str, keys: tuple[str, ...] = GROUP_KEYS) -> list[str]:
-    """Check top-level concurrency policy and refuse a concurrency key on any job."""
+def _group_faults(
+    document: object,
+    name: str,
+    keys: tuple[str, ...] = GROUP_KEYS,
+    contexts: Sequence[str] = (),
+) -> list[str]:
+    """Check top-level concurrency policy and refuse job concurrency outside required-workflow siblings."""
     if not isinstance(document, dict):
         return [f"{name}: missing top-level concurrency"]
     faults = _top_level_group_faults(document, name, keys)
     jobs = document.get("jobs")
     if isinstance(jobs, dict):
-        for job_id, job in jobs.items():
+        matched = _matching_job_ids(document, name, contexts, allow_concurrency=True) if contexts else frozenset()
+        for job_id, job in jobs.items():  # bound: MAX_NODES jobs
             if isinstance(job, dict) and "concurrency" in job:
-                faults.append(_job_concurrency_fault(name, job_id))
+                if not (matched and isinstance(job_id, str) and job_id not in matched):
+                    faults.append(_job_concurrency_fault(name, job_id))
     return faults
 
 
-def group_faults(text: str, name: str, keys: tuple[str, ...] = GROUP_KEYS) -> list[str]:
+def group_faults(
+    text: str, name: str, keys: tuple[str, ...] = GROUP_KEYS, *, contexts: Sequence[str] = (),
+) -> list[str]:
     """Return a YAML parsing fault or the workflow's concurrency faults against the template for keys."""
     document, faults = _parse_workflow(text, name)
-    return faults or _group_faults(document, name, keys)
+    return faults or _group_faults(document, name, keys, contexts)
 
 
 def trigger_and_group_faults(
@@ -912,8 +928,20 @@ _REQUIRED_JOB_KEYS: dict[str, _Schema] = {
     }),
     "timeout-minutes": _Schema((int,)),
 }
+PUSH_ONLY_IF = "github.event_name == 'push'"
+# The leading newline keeps a test edit off the deeper step-level `if` of the build job.
+JOB_PUSH_ONLY_LINE = f"\n    if: {PUSH_ONLY_IF}\n"
+SIBLING_PUSH_ONLY_FAULT = (
+    f"sibling job with environment or write permission must set if to {PUSH_ONLY_IF}"
+)
+_SIBLING_CONCURRENCY = _Schema(
+    (dict,),
+    required=("group",),
+    keys={"group": _STRING, "cancel-in-progress": _Schema((bool,))},
+)
 _SIBLING_JOB_SCHEMA = _Schema((dict,), required=("runs-on", "steps"), keys={
     **_REQUIRED_JOB_KEYS,
+    "concurrency": _SIBLING_CONCURRENCY,
     "environment": _Schema((str, dict), keys={"name": _STRING, "url": _STRING}),
     "if": _STRING,
     "needs": _Schema((str, list), item=_STRING),
@@ -959,6 +987,29 @@ def _schema_value_faults(schema: _Schema, value: object) -> Iterator[str]:
         yield fault
 
 
+def _has_write_permission(permissions: object) -> bool:
+    """Return True when permissions grants write access in a mapping or write-all shorthand."""
+    if isinstance(permissions, str):
+        return permissions.strip().lower() == "write-all"
+    if not isinstance(permissions, dict):
+        return False
+    for value in permissions.values():  # bound: MAX_NODES permission entries
+        if isinstance(value, str) and value.strip().lower() == "write":
+            return True
+    return False
+
+
+def _sibling_push_only_fault(job: dict, workflow_permissions: object) -> str | None:
+    """Require exact push-only if on a sibling job with environment or effective write permissions."""
+    effective_perms = job["permissions"] if "permissions" in job else workflow_permissions
+    if "environment" not in job and not _has_write_permission(effective_perms):
+        return None
+    job_if = job.get("if")
+    if type(job_if) is str and job_if == PUSH_ONLY_IF:
+        return None
+    return SIBLING_PUSH_ONLY_FAULT
+
+
 def _walk_schema(
     document: dict | None,
     source: YamlSource,
@@ -968,8 +1019,8 @@ def _walk_schema(
     """Check decoded values in source order and report explicit tags even below rejected keys."""
     faults = []
     accepted = {}
-    for path, key, node in _source_nodes(source):
-        for tagged_node in (key, node):
+    for path, key, node in _source_nodes(source):  # bound: source.node_count nodes
+        for tagged_node in (key, node):  # bound: two nodes per entry
             if tagged_node in source.tags:
                 faults.append(_shape_fault(filename, path, tagged_node, f"explicit YAML tags are {OUTSIDE_ALLOW_LIST}"))
         if document is None:
@@ -995,8 +1046,12 @@ def _walk_schema(
                 filename, path, node, f"{_TYPE_NAMES[actual]} is {OUTSIDE_ALLOW_LIST}; the schema lists {expected}",
             ))
             continue
-        for reason in _schema_value_faults(schema, value):
+        for reason in _schema_value_faults(schema, value):  # bound: required keys + one check
             faults.append(_shape_fault(filename, path, node, reason))
+        if schema is _SIBLING_JOB_SCHEMA and isinstance(document, dict):
+            sibling_fault = _sibling_push_only_fault(value, document.get("permissions"))
+            if sibling_fault is not None:
+                faults.append(_shape_fault(filename, path, node, sibling_fault))
         accepted[path] = schema, value
     return faults
 
@@ -1009,7 +1064,9 @@ def _add_group_owner(owners: dict[str, list[str]], name: str, filename: str, fau
     existing.append(filename)
 
 
-def _matching_job_ids(document: dict, filename: str, contexts: list[str]) -> frozenset[str]:
+def _matching_job_ids(
+    document: dict, filename: str, contexts: Sequence[str], *, allow_concurrency: bool = False,
+) -> frozenset[str]:
     """Return the string IDs of jobs in document whose rendered names match at least one required context."""
     jobs = document.get("jobs")
     if not isinstance(jobs, dict):
@@ -1018,10 +1075,31 @@ def _matching_job_ids(document: dict, filename: str, contexts: list[str]) -> fro
     for job_id, job in jobs.items():  # bound: MAX_NODES jobs
         if not isinstance(job, dict) or not isinstance(job_id, str):
             continue
-        result = _job_pattern_or_fault(filename, job_id, job)
+        result = _job_pattern_or_fault(filename, job_id, job, allow_concurrency=allow_concurrency)
         if isinstance(result, re.Pattern) and any(result.fullmatch(ctx) for ctx in contexts):
             matched.add(job_id)
     return frozenset(matched)
+
+
+def _workflow_job_patterns_and_faults(
+    document: dict, filename: str, sibling_ids: frozenset[str],
+) -> tuple[list[re.Pattern[str]], list[str]]:
+    """Render job patterns and faults, allowing job-level concurrency only on sibling_ids."""
+    jobs = document.get("jobs")
+    if not isinstance(jobs, dict):
+        return [], []
+    patterns: list[re.Pattern[str]] = []
+    faults: list[str] = []
+    for job_id, job in jobs.items():  # bound: MAX_NODES jobs
+        if not isinstance(job, dict):
+            continue
+        allow_conc = isinstance(job_id, str) and job_id in sibling_ids
+        result = _job_pattern_or_fault(filename, job_id, job, allow_concurrency=allow_conc)
+        if isinstance(result, str):
+            faults.append(result)
+        elif result is not None:
+            patterns.append(result)
+    return patterns, faults
 
 
 def _workflow_match(
@@ -1031,12 +1109,24 @@ def _workflow_match(
     if not isinstance(document, dict):
         return None, set(), [], [], []  # Actionlint reports a malformed workflow root.
     workflow_faults, group_name = _workflow_group_policy(document, filename)
-    patterns, job_faults = _job_patterns_and_faults(document, filename)
+    all_matched_ids = (
+        _matching_job_ids(document, filename, contexts, allow_concurrency=True)
+        if not workflow_faults
+        else frozenset()
+    )
+    jobs_map = document.get("jobs")
+    sibling_ids = (
+        frozenset(jid for jid in jobs_map if isinstance(jid, str) and jid not in all_matched_ids)
+        if all_matched_ids and isinstance(jobs_map, dict)
+        else frozenset()
+    )
+    patterns, job_faults = _workflow_job_patterns_and_faults(document, filename, sibling_ids)
     found = set() if workflow_faults else {
         context for context in contexts if any(pattern.fullmatch(context) for pattern in patterns)
     }
-    matched_ids = _matching_job_ids(document, filename, contexts) if found and strict else None
-    shape_faults = _walk_schema(document if strict else None, source, filename, matched_ids) if found else []
+    inspect_schema = bool(all_matched_ids)
+    matched_ids = all_matched_ids if inspect_schema and strict else None
+    shape_faults = _walk_schema(document if strict else None, source, filename, matched_ids) if inspect_schema else []
     return group_name if strict else None, found, workflow_faults, job_faults, shape_faults
 
 
@@ -1639,8 +1729,8 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertEqual(_parse_workflow(text, "pages.yml", source)[1], [])
         doc = construct_strict_yaml(source)
         self.assertEqual(_walk_schema(doc, source, "pages.yml", frozenset({"build"})), [])
+        self.assertEqual(required_workflow_faults({"pages.yml": text}, ["main", "lts-*"], ["Site build"]), [])
         with mock.patch(f"{__name__}._staged_workflow_findings", return_value={}):
-            self.assertEqual(required_workflow_faults({"pages.yml": text}, ["main", "lts-*"], ["Site build"]), [])
             float_py = text.replace("python-version: '3.14'", "python-version: 3.14", 1)
             self.assertNotEqual(float_py, text)
             self.assertEqual(
@@ -1661,6 +1751,83 @@ class RequiredTriggerTest(unittest.TestCase):
             self.assertIn(
                 f"pages.yml:80: jobs.deploy.continue-on-error: key is {OUTSIDE_ALLOW_LIST}",
                 required_workflow_faults({"pages.yml": sibling_coe}, ["main"], ["Site build"]),
+            )
+
+    def test_pages_sibling_push_guard_permissions_and_build_concurrency(self) -> None:
+        """Refuse missing or non-push deploy if, unknown sibling permissions and concurrency on build."""
+        text = _read_workflow_text(WORKFLOWS / "pages.yml")
+        missing = "required checks no workflow holds: Site build"
+        no_if = text.replace(JOB_PUSH_ONLY_LINE, "\n", 1)
+        self.assertNotEqual(no_if, text)
+        self.assertEqual(
+            required_workflow_faults({"pages.yml": no_if}, ["main"], ["Site build"]),
+            [f"pages.yml:79: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
+        )
+        always_if = text.replace(JOB_PUSH_ONLY_LINE, "\n    if: always()\n", 1)
+        self.assertNotEqual(always_if, text)
+        self.assertEqual(
+            required_workflow_faults({"pages.yml": always_if}, ["main"], ["Site build"]),
+            [f"pages.yml:79: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
+        )
+        unknown_perm = text.replace("      pages: write\n", "      deployments: write\n", 1)
+        self.assertNotEqual(unknown_perm, text)
+        self.assertEqual(
+            required_workflow_faults({"pages.yml": unknown_perm}, ["main"], ["Site build"]),
+            [f"pages.yml:85: jobs.deploy.permissions.deployments: key is {OUTSIDE_ALLOW_LIST}", missing],
+        )
+        build_conc = text.replace(
+            "    name: Site build\n",
+            "    name: Site build\n    concurrency:\n      group: pages-build\n      cancel-in-progress: false\n",
+            1,
+        )
+        self.assertNotEqual(build_conc, text)
+        self.assertEqual(
+            required_workflow_faults({"pages.yml": build_conc}, ["main"], ["Site build"]),
+            [
+                "pages.yml: jobs.build: job-level concurrency is not allowed; use the workflow-level group",
+                f"pages.yml:26: jobs.build.concurrency: key is {OUTSIDE_ALLOW_LIST}",
+                missing,
+            ],
+        )
+        bad_sibling_conc = text.replace("      cancel-in-progress: false\n", "      cancel-in-progress: 'false'\n", 1)
+        with mock.patch(f"{__name__}._staged_workflow_findings", return_value={}):
+            self.assertEqual(
+                required_workflow_faults({"pages.yml": bad_sibling_conc}, ["main"], ["Site build"]),
+                [
+                    f"pages.yml:90: jobs.deploy.concurrency.cancel-in-progress: string is {OUTSIDE_ALLOW_LIST}; "
+                    "the schema lists boolean",
+                    missing,
+                ],
+            )
+
+    def test_sibling_push_only_rule_triggers_on_environment_or_write_alone(self) -> None:
+        """Either environment alone or write permission alone requires exact push-only if on a sibling job."""
+        text = _read_workflow_text(WORKFLOWS / "pages.yml")
+        missing = "required checks no workflow holds: Site build"
+        no_env = text.replace(
+            "    environment:\n      name: github-pages\n      url: ${{ steps.deployment.outputs.page_url }}\n",
+            "",
+            1,
+        ).replace(JOB_PUSH_ONLY_LINE, "\n", 1)
+        read_only_with_env = (
+            text.replace("      pages: write\n      id-token: write\n", "      contents: read\n", 1)
+            .replace(JOB_PUSH_ONLY_LINE, "\n", 1)
+        )
+        read_only_no_env = no_env.replace(
+            "      pages: write\n      id-token: write\n", "      contents: read\n", 1,
+        )
+        with mock.patch(f"{__name__}._staged_workflow_findings", return_value={}):
+            self.assertEqual(
+                required_workflow_faults({"pages.yml": no_env}, ["main"], ["Site build"]),
+                [f"pages.yml:79: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
+            )
+            self.assertEqual(
+                required_workflow_faults({"pages.yml": read_only_with_env}, ["main"], ["Site build"]),
+                [f"pages.yml:79: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
+            )
+            self.assertEqual(
+                required_workflow_faults({"pages.yml": read_only_no_env}, ["main"], ["Site build"]),
+                [],
             )
 
     def test_schema_accepts_target_trigger_checkout_inputs_and_scan_keys(self) -> None:
@@ -2215,7 +2382,11 @@ class RequiredTriggerTest(unittest.TestCase):
             holding = {context for context in contexts if holds_check(text, context)}
             held |= holding
             if holding:
-                faults.extend(group_faults(text, path.name, GROUP_KEYS_BY_WORKFLOW.get(path.name, GROUP_KEYS)))
+                faults.extend(
+                    group_faults(
+                        text, path.name, GROUP_KEYS_BY_WORKFLOW.get(path.name, GROUP_KEYS), contexts=contexts,
+                    )
+                )
         # Every required check is held by a workflow, so no group goes unchecked because no workflow matched.
         self.assertEqual(held, set(contexts))
         self.assertEqual(faults, [])

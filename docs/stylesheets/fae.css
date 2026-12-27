@@ -34,7 +34,7 @@
   max-width: none;
 }
 
-/* Job flow SVG figure: full column width up to its viewBox, crisp at 360 px. */
+/* Figure container at full column width. */
 .md-typeset figure.fae-figure {
   display: block;
   margin: 1.6em 0;

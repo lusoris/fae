@@ -37,8 +37,8 @@ CLEAN_INDEX = """<!doctype html>
 
 CLEAN_CSS = """/* Comment mentioning https://cdn.example.invalid/ignored.css */
 @font-face {
-  font-family: "Inter";
-  src: url("../fonts/inter/InterVariable.woff2") format("woff2");
+  font-family: "Sample";
+  src: url("../fonts/sample/sample.woff2") format("woff2");
 }
 .icon {
   background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27/%3E");
@@ -87,7 +87,7 @@ class PositiveTests(unittest.TestCase):
             "install/index.html": '<a href="../">Home</a>',
             "assets/stylesheets/theme.css": CLEAN_CSS,
             "assets/figures/job-flow.light.svg": CLEAN_SVG,
-            "assets/fonts/inter/InterVariable.woff2": b"\x00\x01\x02woff2",
+            "assets/fonts/sample/sample.woff2": b"\x00\x01\x02woff2",
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -98,18 +98,75 @@ class PositiveTests(unittest.TestCase):
         self.assertEqual(stdout, "")
         self.assertEqual(stderr, "")
 
+    def test_clean_neighbours_stay_fault_free(self) -> None:
+        """Local backslash paths, local media/base/refresh/SVG attrs and non-URL CSS strings pass."""
+        clean_neighbors_html = (
+            "<!doctype html><html><head>"
+            '<base href="../">'
+            '<meta http-equiv="refresh" content="0; url=install/index.html">'
+            '<meta http-equiv="refresh" content="30">'
+            '<meta name="description" content="0; url=https://example.invalid/not-refresh">'
+            '</head><body background="assets/bg.png">'
+            r'<img src="assets\a.png" alt="Backslash relative">'
+            '<video src="assets/clip.mp4" poster="assets/poster.jpg"><track src="assets/en.vtt"></video>'
+            '<audio src="assets/clip.ogg"></audio>'
+            '<iframe src="assets/local.html"></iframe>'
+            "</body></html>"
+        )
+        clean_neighbors_svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+            '<rect width="10" height="10" fill="#0b1020" stroke="url(#grad)" filter="url(#f)" '
+            'mask="url(#m)" clip-path="url(#c)" marker="url(#mk)" marker-start="url(#ms)" '
+            'marker-mid="url(#mm)" marker-end="url(#me)" cursor="pointer"/>'
+            '<circle cx="5" cy="5" r="4" fill="url(#grad)"/>'
+            "</svg>"
+        )
+        clean_neighbors_css = "\n".join((
+            '@\\69mport "local.css";',
+            '@font-f\\61 ce { font-family: "Sample"; src: u\\72l("../fonts/sample/sample.woff2"); }',
+            r".a\'b { color: red }",
+            '.c::after { content: "https://x"; }',
+            '.d { background-image: image-set("local-1x.png" 1x type("image/png"), "local-2x.png" 2x); }',
+            '.e { background-image: -webkit-image-set("local.png" 1x); }',
+            '.f { background-image: image("local.png"); }',
+            '.g { background-image: cross-fade("a.png", "b.png", 50%); }',
+            '.h { background-image: -webkit-cross-fade("a.png", "b.png", 50%); }',
+            '.i { background-image: src("local.png"); }',
+            '.j { content: "escaped\\\nurl(https://cdn.example.invalid/inside-string.png)"; }',
+            '.k { content: "broken\n} .l { background: url("local.png"); }',
+        ))
+        self.assertEqual(site_check.scan_css(r".a\'b { color: red }", "alone.css"), [])
+        self.assertEqual(site_check.scan_css('.c { content: "https://x"; }', "content.css"), [])
+        files: dict[str, str | bytes] = {
+            "index.html": clean_neighbors_html,
+            "assets/flow.svg": clean_neighbors_svg,
+            "assets/extra.css": clean_neighbors_css,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            write_tree(root, files)
+            self.assertEqual(site_check.check_site(root), [])
+            code, _stdout, stderr = run_cli([str(root)])
+        self.assertEqual(code, 0, stderr)
+
 
 class NegativeTests(unittest.TestCase):
     """Missing index.html, symlinks, and one planted external of each kind fail with exit 1."""
 
-    def assert_site_faults(self, files: dict[str, str | bytes], expected_substring: str) -> str:
-        """Build a site from files, assert CLI exits 1, and check stderr contains expected_substring."""
+    def assert_site_faults(self, files: dict[str, str | bytes], expected_kind: str) -> str:
+        """Build a site from files and assert exactly one fault of expected_kind via library and CLI."""
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             write_tree(root, files)
+            faults = site_check.check_site(root)
             code, _stdout, stderr = run_cli([str(root)])
-        self.assertEqual(code, 1, f"expected exit 1 for {expected_substring!r}, got stderr={stderr!r}")
-        self.assertIn(expected_substring, stderr)
+        self.assertEqual(code, 1, f"expected exit 1 for {expected_kind!r}, got stderr={stderr!r}")
+        self.assertEqual(len(faults), 1, faults)
+        err_lines = stderr.splitlines()
+        self.assertEqual(len(err_lines), 1, stderr)
+        _rel, body = faults[0].split(": ", 1)
+        actual_kind = body.split(" (", 1)[0]
+        self.assertEqual(actual_kind, expected_kind, faults)
         return stderr
 
     def test_missing_root_index_html_faults(self) -> None:
@@ -132,8 +189,6 @@ class NegativeTests(unittest.TestCase):
         for rel_path, snippet, label in cases:  # bound: four planted script cases
             with self.subTest(rel_path=rel_path, snippet=snippet):
                 files: dict[str, str | bytes] = {"index.html": CLEAN_INDEX, rel_path: snippet}
-                if rel_path != "index.html":
-                    files["index.html"] = CLEAN_INDEX
                 self.assert_site_faults(files, label)
 
     def test_planted_external_stylesheet_faults(self) -> None:
@@ -142,7 +197,10 @@ class NegativeTests(unittest.TestCase):
             ('<link rel="stylesheet" href="https://cdn.example.invalid/site.css">', "external stylesheet"),
             ('<link rel="canonical stylesheet" href="https://cdn.example.invalid/both.css">', "external stylesheet"),
             ('<link rel="preload" as="style" href="//cdn.example.invalid/p.css">', "external stylesheet"),
-            ('<?xml-stylesheet type="text/css" href="http://cdn.example.invalid/pi.css"?><h1>Hi</h1>', "stylesheet"),
+            (
+                '<?xml-stylesheet type="text/css" href="http://cdn.example.invalid/pi.css"?><h1>Hi</h1>',
+                "external stylesheet",
+            ),
         )
         for snippet, label in cases:  # bound: four planted stylesheet cases
             with self.subTest(snippet=snippet):
@@ -152,7 +210,7 @@ class NegativeTests(unittest.TestCase):
         """External font preload links, @font-face urls, and SVG font-face-uri elements each fail."""
         cases: tuple[tuple[dict[str, str | bytes], str], ...] = (
             (
-                {"index.html": '<link rel="preload" as="font" href="https://fonts.example.invalid/inter.woff2">'},
+                {"index.html": '<link rel="preload" as="font" href="https://fonts.example.invalid/sample.woff2">'},
                 "external font",
             ),
             (
@@ -180,7 +238,10 @@ class NegativeTests(unittest.TestCase):
         cases: tuple[tuple[dict[str, str | bytes], str], ...] = (
             ({"index.html": '<img src="http://img.example.invalid/shot.png" alt="x">'}, "external image"),
             ({"index.html": '<img srcset="local.png 1x, //img.example.invalid/2x.png 2x" alt="x">'}, "external image"),
-            ({"index.html": '<picture><source srcset="https://img.example.invalid/pic.webp"></picture>'}, "image"),
+            (
+                {"index.html": '<picture><source srcset="https://img.example.invalid/pic.webp"></picture>'},
+                "external image",
+            ),
             ({"index.html": '<video poster="https://img.example.invalid/poster.jpg"></video>'}, "external image"),
             ({"index.html": '<link rel="icon" href="https://img.example.invalid/favicon.ico">'}, "external image"),
             (
@@ -253,7 +314,119 @@ class NegativeTests(unittest.TestCase):
             '<link href="https://cdn.example.invalid/unknown">',
         ):  # bound: two unlisted link cases
             with self.subTest(snippet=snippet):
-                self.assert_site_faults({"index.html": snippet}, "external")
+                self.assert_site_faults({"index.html": snippet}, "external stylesheet or link")
+
+    def test_planted_backslash_external_urls_fault(self) -> None:
+        """Leading backslash authority prefixes (\\\\host and /\\host) fault as external URLs."""
+        cases = (
+            (r'<script src="\\cdn.example.invalid/a.js"></script>', "external script"),
+            (r'<script src="/\cdn.example.invalid/a.js"></script>', "external script"),
+            (r'<img src="https:\\img.example.invalid\a.png" alt="x">', "external image"),
+        )
+        for snippet, kind in cases:  # bound: three planted backslash URL cases
+            with self.subTest(snippet=snippet):
+                self.assert_site_faults({"index.html": snippet}, kind)
+
+    def test_planted_media_body_and_base_attrs_fault(self) -> None:
+        """External video/audio/track src, video poster, body background and base href each fault."""
+        cases = (
+            ('<video src="https://media.example.invalid/v.mp4"></video>', "external media"),
+            ('<video poster="https://img.example.invalid/p.jpg"></video>', "external image"),
+            ('<audio src="//media.example.invalid/a.ogg"></audio>', "external media"),
+            ('<video><track src="http://media.example.invalid/en.vtt"></video>', "external media"),
+            ('<body background="https://img.example.invalid/bg.png"></body>', "external image"),
+            ('<head><base href="https://cdn.example.invalid/root/"></head>', "external base"),
+        )
+        for snippet, kind in cases:  # bound: six planted markup attribute cases
+            with self.subTest(snippet=snippet):
+                self.assert_site_faults({"index.html": snippet}, kind)
+
+    def test_planted_svg_presentation_css_attrs_fault(self) -> None:
+        """External url() inside each SVG CSS presentation attribute faults once as external css url()."""
+        attrs = (
+            "fill",
+            "stroke",
+            "filter",
+            "mask",
+            "clip-path",
+            "marker",
+            "marker-start",
+            "marker-mid",
+            "marker-end",
+            "cursor",
+        )
+        for attr in attrs:  # bound: ten SVG CSS presentation attributes
+            with self.subTest(attr=attr):
+                svg = (
+                    '<svg xmlns="http://www.w3.org/2000/svg">'
+                    f'<rect width="10" height="10" {attr}="url(https://cdn.example.invalid/p.svg#id)"/>'
+                    "</svg>"
+                )
+                self.assert_site_faults({"index.html": CLEAN_INDEX, "assets/p.svg": svg}, "external css url()")
+
+    def test_planted_namespace_prefixed_svg_elements_fault(self) -> None:
+        """Prefixed SVG elements and hrefs under any prefix fault like their unprefixed forms."""
+        cases = (
+            ('<svg:script xlink:href="https://cdn.example.invalid/a.js"/>', "external script"),
+            ('<svg:image l:href="https://img.example.invalid/a.png"/>', "external image"),
+            ('<svg:style>@import "https://cdn.example.invalid/a.css";</svg:style>', "external css @import"),
+        )
+        for snippet, kind in cases:  # bound: three planted namespace-prefix cases
+            with self.subTest(snippet=snippet):
+                svg = (
+                    '<svg:svg xmlns:svg="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+                    f'xmlns:l="http://www.w3.org/1999/xlink">{snippet}</svg:svg>'
+                )
+                self.assert_site_faults({"index.html": CLEAN_INDEX, "assets/n.svg": svg}, kind)
+
+    def test_planted_css_escapes_outside_strings_fault(self) -> None:
+        """Escaped quotes outside strings do not hide url(), and escaped CSS identifiers fault."""
+        cases = (
+            (r".a\'b { background: url(https://cdn.example.invalid/bg.png); }", "external css url()"),
+            (r".x { background: u\72l(https://cdn.example.invalid/bg.png); }", "external css url()"),
+            (r'@\69mport "https://cdn.example.invalid/reset.css";', "external css @import"),
+            (
+                r'@font-f\61 ce { font-family: "Sample"; src: u\72l("https://fonts.example.invalid/raw"); }',
+                "external font",
+            ),
+        )
+        for css_text, kind in cases:  # bound: four planted CSS escape cases
+            with self.subTest(css_text=css_text):
+                self.assert_site_faults({"index.html": CLEAN_INDEX, "assets/e.css": css_text}, kind)
+
+    def test_planted_css_url_string_functions_fault(self) -> None:
+        """External strings inside image-set, image, cross-fade and src calls fault at any bracket depth."""
+        cases = (
+            '.x { background-image: image-set("https://cdn.example.invalid/1x.png" 1x); }',
+            '.x { background-image: -webkit-image-set("//cdn.example.invalid/1x.png" 1x); }',
+            '.x { background-image: image("http://cdn.example.invalid/pic.png"); }',
+            '.x { background-image: cross-fade("https://cdn.example.invalid/a.png", "local.png", 50%); }',
+            '.x { background-image: -webkit-cross-fade("local.png", "https://cdn.example.invalid/b.png", 50%); }',
+            '@font-face { font-family: "Sample"; src: src("https://fonts.example.invalid/sample.woff2"); }',
+            '.x { background-image: image-set("local.png" 1x type("image/png"), "https://cdn.example.invalid/2x.png" 2x); }',
+        )
+        for css_text in cases:  # bound: seven planted URL-string CSS function cases
+            with self.subTest(css_text=css_text):
+                self.assert_site_faults({"index.html": CLEAN_INDEX, "assets/fn.css": css_text}, "external css url()")
+
+    def test_planted_unescaped_newline_ends_css_string_fault(self) -> None:
+        """An unescaped LF, CR or FF ends a broken CSS string so a later url() still faults."""
+        for nl in ("\n", "\r", "\f"):  # bound: three CSS newline characters
+            with self.subTest(nl=repr(nl)):
+                css_text = f'.a {{ content: "broken{nl}}} .b {{ background: url(https://cdn.example.invalid/x.png); }}'
+                self.assert_site_faults({"index.html": CLEAN_INDEX, "assets/nl.css": css_text}, "external css url()")
+
+    def test_planted_meta_refresh_and_iframe_srcdoc_fault(self) -> None:
+        """External meta http-equiv=refresh targets and any iframe srcdoc attribute each fault."""
+        cases = (
+            ('<meta http-equiv="refresh" content="0; url=https://cdn.example.invalid/go">', "external refresh"),
+            ('<meta http-equiv="REFRESH" content="5, \'//cdn.example.invalid/go\'">', "external refresh"),
+            ('<iframe srcdoc="<p>inline</p>"></iframe>', "iframe srcdoc is not checked"),
+            ("<iframe srcdoc></iframe>", "iframe srcdoc is not checked"),
+        )
+        for snippet, kind in cases:  # bound: four planted refresh and srcdoc cases
+            with self.subTest(snippet=snippet):
+                self.assert_site_faults({"index.html": snippet}, kind)
 
     def test_symlinks_in_site_tree_fault(self) -> None:
         """A symlinked root, subdirectory or asset file in the built site fails closed."""

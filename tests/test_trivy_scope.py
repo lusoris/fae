@@ -855,8 +855,6 @@ class TrivyLiveTests(unittest.TestCase):
         self.assertEqual(status, 1, lines)
         self.assertEqual(lines, [
             "::error::.gitattributes: unsupported Git attribute filter: 'lfs'",
-            "::error::docs/assets/fonts/inter/InterVariable.woff2: unsupported Git attribute filter: 'lfs'",
-            "::error::docs/assets/fonts/jetbrains-mono/JetBrainsMono-Regular.woff2: unsupported Git attribute filter: 'lfs'",
             "::error::handoff/registries/research.sqlite3: unsupported Git attribute filter: 'lfs'",
             "::error::mod/icon_fae.dds: unsupported Git attribute filter: 'lfs'",
             "::error::source.py: unsupported Git attribute filter: 'lfs'",
@@ -886,7 +884,7 @@ class TrivyLiveTests(unittest.TestCase):
         self.assertEqual(self.fixture_git("show", ":source.py"), source)
         status, lines = self.module_run()
         self.assertEqual(status, 0, lines)
-        self.assertEqual(lines, ["Trivy scope: 6 tracked paths, 2 coverage targets, 4 exempt paths"])
+        self.assertEqual(lines, ["Trivy scope: 4 tracked paths, 2 coverage targets, 2 exempt paths"])
 
     def test_checkout_paths_skipped_by_trivy_are_refused(self):
         files = {
@@ -914,7 +912,7 @@ class TrivyLiveTests(unittest.TestCase):
         self.stage({"sub/dev/a.py": b"1234567890", "nine.txt": b"123456789"})
         status, lines = self.module_run()
         self.assertEqual(status, 0, lines)
-        self.assertEqual(lines, ["Trivy scope: 6 tracked paths, 1 coverage targets, 5 exempt paths"])
+        self.assertEqual(lines, ["Trivy scope: 4 tracked paths, 1 coverage targets, 3 exempt paths"])
 
     def test_truncated_working_file_still_requires_coverage(self) -> None:
         """A 10-byte index blob requires coverage even after its working file shrinks to 9 bytes."""
@@ -942,7 +940,7 @@ class TrivyLiveTests(unittest.TestCase):
         (self.root / "nine.txt").write_bytes(b"1234567890")
         status, lines = self.module_run()
         self.assertEqual(status, 0, lines)
-        self.assertEqual(lines, ["Trivy scope: 5 tracked paths, 1 coverage targets, 4 exempt paths"])
+        self.assertEqual(lines, ["Trivy scope: 3 tracked paths, 1 coverage targets, 2 exempt paths"])
 
     def test_tracked_sizes_use_larger_file_and_index_sizes(self) -> None:
         """The reader handles a colon and space in a path and keeps the larger size in either direction."""

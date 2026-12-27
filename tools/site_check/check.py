@@ -3,18 +3,43 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Verify a built static documentation site is self-contained and has a root index.html.
 
+Reads HTML (``.html``, ``.htm``), SVG (``.svg``) and CSS (``.css``, ``<style>`` blocks,
+inline ``style`` attributes and SVG CSS presentation attributes ``fill``, ``stroke``,
+``filter``, ``mask``, ``clip-path``, ``marker``, ``marker-start``, ``marker-mid``,
+``marker-end`` and ``cursor``). JavaScript is not read (neither ``.js`` files nor inline
+``<script>`` bodies or event-handler attributes), so a network load started by a script at
+runtime is not found.
+
 Walks the built site directory iteratively without following symlinks (bounded by
 ``MAX_DIRS`` directories, ``MAX_DIR_ENTRIES`` directory entries per folder,
-``MAX_SITE_FILES`` regular files and ``MAX_FILE_BYTES`` bytes per scanned file), requires
-``index.html`` as a regular non-symlink file at the site root, and scans ``.html``,
-``.htm``, ``.svg`` and ``.css`` files for external ``http:``, ``https:`` and
-protocol-relative ``//`` fetches across scripts, stylesheets, fonts, images, iframes and
-CSS ``url()`` or ``@import`` directives (failing closed when an element exceeds
-``MAX_ATTRS`` attributes, a ``srcset`` exceeds ``MAX_SRCSET_PARTS`` candidates, or a
-``<style>`` block exceeds ``MAX_STYLE_CHUNKS`` segments). Plain ``<a href>`` and
-``<area href>`` anchors and ``<link>`` tags whose ``rel`` tokens lie strictly within
-``canonical`` and ``sitemap`` (with no ``as`` attribute) are permitted unless they carry
-an external inline ``style`` ``url()`` or ``imagesrcset``. Sanitizes control and
+``MAX_SITE_FILES`` regular files and ``MAX_FILE_BYTES`` bytes per scanned file) and
+requires ``index.html`` as a regular non-symlink file at the site root. External URLs
+are detected by ``http:``, ``https:`` and protocol-relative ``//`` prefixes after
+stripping outer ASCII C0/space, removing inner tabs/CR/LF and mapping every backslash to
+``/``.
+
+Markup checks cover ``<script>``, ``<link>``, ``<?xml-stylesheet?>``, ``<img>``,
+``<source>``, ``<input>``, ``srcset``, ``imagesrcset``, ``<video poster>``,
+``<video src>``, ``<audio src>``, ``<track src>``, ``<body background>``, ``<base href>``
+(``external base``), ``<meta http-equiv="refresh">`` (``external refresh``), ``<iframe>``,
+``<frame>``, ``<embed>``, ``<object>``, ``<image>``, ``<feImage>``, ``<use>`` and
+``<font-face-uri>``, and refuse any ``<iframe srcdoc>`` attribute
+(``iframe srcdoc is not checked``). Element names are compared without their XML namespace
+prefix, and ``href`` with any prefix counts as ``xlink:href``. Fails closed when an element exceeds ``MAX_ATTRS``
+attributes, a ``srcset`` exceeds ``MAX_SRCSET_PARTS`` candidates, or a ``<style>`` block
+exceeds ``MAX_STYLE_CHUNKS`` segments. Plain ``<a href>`` and ``<area href>`` anchors and
+``<link>`` tags whose ``rel`` tokens lie strictly within ``canonical`` and ``sitemap``
+(with no ``as`` attribute) are permitted unless they carry an external ``imagesrcset`` or
+CSS attribute.
+
+CSS scanning decodes backslash escapes outside strings (so escaped quotes do not open
+strings and escaped identifiers or ``@``-keywords such as ``u\\72l(``, ``@\\69mport`` and
+``@font-f\\61 ce`` match their decoded lower-case names), terminates strings at unescaped
+``\\n``, ``\\r`` or ``\\f``, checks ``@import`` and ``url()`` targets, and faults external
+string URLs at any parenthesis depth inside ``image-set()``, ``-webkit-image-set()``,
+``image()``, ``cross-fade()``, ``-webkit-cross-fade()`` and ``src()`` as
+``external css url()`` while allowing strings outside those calls (such as ``content``)
+and non-URL strings inside them (such as ``type("image/png")``). Sanitizes control and
 non-printable characters in up to ``MAX_REPORTED_FAULTS`` emitted diagnostic lines and
 exits 1 on any fault or CLI usage error.
 """
@@ -46,18 +71,43 @@ ALLOWED_LINK_RELS = frozenset({"canonical", "sitemap"})
 FONT_SUFFIXES = (".woff2", ".woff", ".ttf", ".otf", ".eot")
 HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
-TAG_SINGLE_ATTR_RULES: dict[str, tuple[tuple[str, ...], str]] = {
-    "script": (("src", "href", "xlink:href"), "external script"),
-    "iframe": (("src",), "external iframe"),
-    "frame": (("src",), "external iframe"),
-    "embed": (("src",), "external iframe"),
-    "object": (("data",), "external iframe"),
-    "video": (("poster",), "external image"),
-    "image": (("href", "xlink:href"), "external image"),
-    "feimage": (("href", "xlink:href"), "external image"),
-    "use": (("href", "xlink:href"), "external image"),
-    "font-face-uri": (("href", "xlink:href"), "external font"),
+TAG_ATTR_RULES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
+    "script": ((("src", "href", "xlink:href"), "external script"),),
+    "iframe": ((("src",), "external iframe"),),
+    "frame": ((("src",), "external iframe"),),
+    "embed": ((("src",), "external iframe"),),
+    "object": ((("data",), "external iframe"),),
+    "video": ((("poster",), "external image"), (("src",), "external media")),
+    "audio": ((("src",), "external media"),),
+    "track": ((("src",), "external media"),),
+    "body": ((("background",), "external image"),),
+    "base": ((("href",), "external base"),),
+    "image": ((("href", "xlink:href"), "external image"),),
+    "feimage": ((("href", "xlink:href"), "external image"),),
+    "use": ((("href", "xlink:href"), "external image"),),
+    "font-face-uri": ((("href", "xlink:href"), "external font"),),
 }
+CSS_PRESENTATION_ATTRS = (
+    "style",
+    "fill",
+    "stroke",
+    "filter",
+    "mask",
+    "clip-path",
+    "marker",
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+    "cursor",
+)
+URL_STRING_FUNCTIONS = frozenset({
+    "image-set",
+    "-webkit-image-set",
+    "image",
+    "cross-fade",
+    "-webkit-cross-fade",
+    "src",
+})
 IMAGE_SRCSET_TAGS = frozenset({"img", "source", "input"})
 PI_HREF_RE = re.compile(r"""\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
 C0_AND_SPACE = "".join(chr(code) for code in range(0x21))  # bound: 33 ASCII C0 and space chars
@@ -65,12 +115,25 @@ C0_AND_SPACE = "".join(chr(code) for code in range(0x21))  # bound: 33 ASCII C0 
 
 @dataclasses.dataclass
 class _CssState:
-    """Mutable cursor, brace depth and @font-face scope while scanning one CSS text."""
+    """Mutable cursor, brace/paren depth and @font-face or URL-function scope in one CSS text."""
 
     pos: int = 0
     brace_depth: int = 0
     pending_font_face: bool = False
     font_face_depth: int = 0
+    paren_depth: int = 0
+    url_fn_depth: int = 0
+
+
+def _local_tag(tag: str) -> str:
+    """Return the lower-case element name without its XML namespace prefix (svg:script gives script)."""
+    return tag.lower().rpartition(":")[2]
+
+
+def _attr_name(key: str) -> str:
+    """Lower-case an attribute name and read any prefixed href, whatever its prefix, as xlink:href."""
+    lower = key.lower()
+    return "xlink:href" if lower.endswith(":href") else lower
 
 
 def _escape_char(ch: str) -> str:
@@ -104,9 +167,9 @@ def _format_fault(rel_path: str, kind: str, detail: str = "") -> str:
 
 
 def is_external_url(raw: str) -> bool:
-    """Strip outer C0/space and inner tab/CR/LF; return True for http:, https: or // prefixes."""
+    """Strip outer C0/space and inner tab/CR/LF, map \\ to /, and test http:, https: or // prefixes."""
     trimmed = raw.strip(C0_AND_SPACE)
-    collapsed = trimmed.replace("\t", "").replace("\r", "").replace("\n", "").lower()
+    collapsed = trimmed.replace("\t", "").replace("\r", "").replace("\n", "").replace("\\", "/").lower()
     return collapsed.startswith(("http:", "https:", "//"))
 
 
@@ -153,13 +216,13 @@ def _skip_css_trivia(css: str, pos: int) -> int:
 
 
 def _read_css_string(css: str, pos: int) -> tuple[str, int]:
-    """Read a single- or double-quoted CSS string starting at css[pos]."""
+    """Read a quoted CSS string starting at css[pos], ending early at an unescaped newline."""
     quote = css[pos]
     pos += 1
     limit = len(css)
     chars: list[str] = []
     for _ in range(limit - pos + 1):  # bound: remaining CSS characters
-        if pos >= limit:
+        if pos >= limit or css[pos] in "\r\n\f":
             break
         if css[pos] == quote:
             return "".join(chars), pos + 1
@@ -169,6 +232,39 @@ def _read_css_string(css: str, pos: int) -> tuple[str, int]:
         else:
             chars.append(css[pos])
             pos += 1
+    return "".join(chars), pos
+
+
+def _is_css_escape_start(css: str, pos: int) -> bool:
+    """Return True when css[pos] is a backslash starting a CSS escape outside a string."""
+    return css[pos] == "\\" and (pos + 1 >= len(css) or css[pos + 1] not in "\r\n\f")
+
+
+def _is_ident_char(ch: str) -> bool:
+    """Return True when ch is an unescaped CSS identifier character (ASCII ident or non-ASCII)."""
+    return ch in IDENT_CHARS or ord(ch) >= 0x80
+
+
+def _is_ident_start(css: str, pos: int) -> bool:
+    """Return True when css[pos] starts a CSS identifier or backslash escape sequence."""
+    return _is_ident_char(css[pos]) or _is_css_escape_start(css, pos)
+
+
+def _read_css_ident(css: str, pos: int) -> tuple[str, int]:
+    """Read and decode one CSS identifier (with backslash escapes) starting at css[pos]."""
+    limit = len(css)
+    chars: list[str] = []
+    for _ in range(limit - pos + 1):  # bound: remaining CSS characters
+        if pos >= limit:
+            break
+        if _is_css_escape_start(css, pos):
+            decoded, pos = _consume_css_escape(css, pos + 1)
+            chars.append(decoded)
+        elif _is_ident_char(css[pos]):
+            chars.append(css[pos])
+            pos += 1
+        else:
+            break
     return "".join(chars), pos
 
 
@@ -188,15 +284,16 @@ def _read_unquoted_css_url(css: str, pos: int) -> tuple[str, int]:
     return "".join(chars), pos
 
 
-def _read_css_url_arg(css: str, pos: int) -> tuple[str, int]:
-    """Read the target inside url(...) starting right after 'url(' at css[pos]."""
+def _read_css_url_arg(css: str, pos: int) -> tuple[str, int, bool]:
+    """Read the target inside url(...) after 'url(' at css[pos]; return (value, next_pos, closed)."""
     pos = _skip_css_trivia(css, pos)
     if pos < len(css) and css[pos] in ("'", '"'):
         value, pos = _read_css_string(css, pos)
     else:
         value, pos = _read_unquoted_css_url(css, pos)
     pos = _skip_css_trivia(css, pos)
-    return value, (pos + 1 if pos < len(css) and css[pos] == ")" else pos)
+    closed = pos < len(css) and css[pos] == ")"
+    return value, (pos + 1 if closed else pos), closed
 
 
 def _css_url_kind(in_font_face: bool, url: str) -> str:
@@ -207,34 +304,33 @@ def _css_url_kind(in_font_face: bool, url: str) -> str:
     return "external css url()"
 
 
-def _consume_css_import(css: str, pos: int, rel_path: str, faults: list[str]) -> int:
-    """Consume the target after @import at css[pos:] and append a fault when external."""
-    pos = _skip_css_trivia(css, pos)
+def _consume_css_import(css: str, state: _CssState, rel_path: str, faults: list[str]) -> None:
+    """Consume the target after @import at css[state.pos:] and append a fault when external."""
+    pos = _skip_css_trivia(css, state.pos)
     target = ""
     if pos < len(css) and css[pos] in ("'", '"'):
-        target, pos = _read_css_string(css, pos)
-    elif css[pos : pos + 4].lower() == "url(":
-        target, pos = _read_css_url_arg(css, pos + 4)
+        target, state.pos = _read_css_string(css, pos)
+    elif pos < len(css) and _is_ident_start(css, pos):
+        ident, end_pos = _read_css_ident(css, pos)
+        if ident.lower() == "url" and end_pos < len(css) and css[end_pos] == "(":
+            target, state.pos, closed = _read_css_url_arg(css, end_pos + 1)
+            if not closed:
+                state.paren_depth += 1
     if is_external_url(target):
         faults.append(_format_fault(rel_path, "external css @import", target))
-    return pos
-
-
-def _at_ident_end(css: str, end: int) -> bool:
-    """Return True when css[end] does not continue a CSS identifier."""
-    return end >= len(css) or css[end] not in IDENT_CHARS
 
 
 def _step_css_at_rule(css: str, state: _CssState, rel_path: str, faults: list[str]) -> None:
-    """Advance state across an '@' token, handling @import and @font-face directives."""
-    tail = css[state.pos : state.pos + 10].lower()
-    if tail.startswith("@import") and _at_ident_end(css, state.pos + 7):
-        state.pos = _consume_css_import(css, state.pos + 7, rel_path, faults)
-    elif tail.startswith("@font-face") and _at_ident_end(css, state.pos + 10):
-        state.pending_font_face = True
-        state.pos += 10
-    else:
+    """Decode the keyword after '@' and handle @import and @font-face directives."""
+    if state.pos + 1 >= len(css) or not _is_ident_start(css, state.pos + 1):
         state.pos += 1
+        return
+    at_name, state.pos = _read_css_ident(css, state.pos + 1)
+    lower_at = at_name.lower()
+    if lower_at == "import":
+        _consume_css_import(css, state, rel_path, faults)
+    elif lower_at == "font-face":
+        state.pending_font_face = True
 
 
 def _step_css_brace(ch: str, state: _CssState) -> None:
@@ -254,17 +350,40 @@ def _step_css_brace(ch: str, state: _CssState) -> None:
     state.pos += 1
 
 
-def _is_url_call_start(css: str, pos: int) -> bool:
-    """Return True when css[pos:] starts an identifier-bounded url( call."""
-    if css[pos] not in ("u", "U"):
-        return False
-    if pos > 0 and css[pos - 1] in IDENT_CHARS:
-        return False
-    return css[pos : pos + 4].lower() == "url("
+def _step_css_paren(ch: str, state: _CssState) -> None:
+    """Update parenthesis depth and active URL-string function scope for '(' or ')'."""
+    if ch == "(":
+        state.paren_depth += 1
+    else:
+        if state.url_fn_depth > 0 and state.paren_depth == state.url_fn_depth:
+            state.url_fn_depth = 0
+        state.paren_depth = max(0, state.paren_depth - 1)
+    state.pos += 1
+
+
+def _step_css_ident(css: str, state: _CssState, rel_path: str, faults: list[str]) -> None:
+    """Decode one CSS identifier and handle url() or URL-string function calls."""
+    ident, end_pos = _read_css_ident(css, state.pos)
+    state.pos = end_pos
+    if end_pos >= len(css) or css[end_pos] != "(":
+        return
+    lower_name = ident.lower()
+    if lower_name == "url":
+        target, state.pos, closed = _read_css_url_arg(css, end_pos + 1)
+        if not closed:
+            state.paren_depth += 1
+        if is_external_url(target):
+            kind = _css_url_kind(state.font_face_depth > 0, target)
+            faults.append(_format_fault(rel_path, kind, target))
+    else:
+        state.paren_depth += 1
+        if lower_name in URL_STRING_FUNCTIONS and state.url_fn_depth == 0:
+            state.url_fn_depth = state.paren_depth
+        state.pos = end_pos + 1
 
 
 def scan_css(css: str, rel_path: str) -> list[str]:
-    """Scan CSS text for external @import targets and external url() values."""
+    """Scan CSS text for external @import targets, url() values and URL-string function calls."""
     faults: list[str] = []
     state = _CssState()
     limit = len(css)
@@ -272,19 +391,20 @@ def scan_css(css: str, rel_path: str) -> list[str]:
         if state.pos >= limit:
             break
         ch = css[state.pos]
-        if css.startswith("/*", state.pos):
+        if ch in " \t\r\n\f" or css.startswith("/*", state.pos):
             state.pos = _skip_css_trivia(css, state.pos)
         elif ch in ("'", '"'):
-            _, state.pos = _read_css_string(css, state.pos)
+            value, state.pos = _read_css_string(css, state.pos)
+            if state.url_fn_depth > 0 and is_external_url(value):
+                faults.append(_format_fault(rel_path, "external css url()", value))
         elif ch in "{};":
             _step_css_brace(ch, state)
+        elif ch in "()":
+            _step_css_paren(ch, state)
         elif ch == "@":
             _step_css_at_rule(css, state, rel_path, faults)
-        elif _is_url_call_start(css, state.pos):
-            target, state.pos = _read_css_url_arg(css, state.pos + 4)
-            if is_external_url(target):
-                kind = _css_url_kind(state.font_face_depth > 0, target)
-                faults.append(_format_fault(rel_path, kind, target))
+        elif _is_ident_start(css, state.pos):
+            _step_css_ident(css, state, rel_path, faults)
         else:
             state.pos += 1
     return faults
@@ -329,6 +449,41 @@ def _check_link_attrs(attr_map: dict[str, str], rel_path: str, faults: list[str]
     faults.append(_format_fault(rel_path, _classify_link_fault(rels, as_hint), href))
 
 
+def _extract_refresh_url(content: str) -> str:
+    """Extract the redirect URL portion from an HTML meta refresh content value, or '' if absent."""
+    rest = content.lstrip(C0_AND_SPACE)
+    idx = 0
+    for _ in range(len(rest)):  # bound: len(rest) refresh content characters
+        if rest[idx] in ";, \t\r\n\f":
+            break
+        idx += 1
+    if idx < len(rest):
+        tail = rest[idx:].lstrip(" \t\r\n\f")
+        if tail[:1] in (";", ","):
+            tail = tail[1:].lstrip(" \t\r\n\f")
+    elif rest[:3].lower() == "url" and rest[3:].lstrip(" \t\r\n\f").startswith("="):
+        tail = rest
+    else:
+        return ""
+    if tail[:3].lower() == "url":
+        after_url = tail[3:].lstrip(" \t\r\n\f")
+        if after_url.startswith("="):
+            tail = after_url[1:].lstrip(" \t\r\n\f")
+    if tail[:1] in ("'", '"'):
+        end_quote = tail.find(tail[0], 1)
+        return tail[1:] if end_quote < 0 else tail[1:end_quote]
+    return tail.strip(C0_AND_SPACE)
+
+
+def _check_meta_attrs(attr_map: dict[str, str], rel_path: str, faults: list[str]) -> None:
+    """Fault <meta http-equiv="refresh"> elements whose content names an external URL."""
+    if attr_map.get("http-equiv", "").strip().lower() != "refresh":
+        return
+    target = _extract_refresh_url(attr_map.get("content", ""))
+    if target and is_external_url(target):
+        faults.append(_format_fault(rel_path, "external refresh", target))
+
+
 class _SiteHTMLParser(HTMLParser):
     """Standard-library HTML and SVG parser recording external asset and CSS faults."""
 
@@ -348,35 +503,44 @@ class _SiteHTMLParser(HTMLParser):
             if val and is_external_url(val):
                 self.faults.append(_format_fault(self.rel_path, kind, val))
 
+    def _check_css_attrs(self, attr_map: dict[str, str]) -> None:
+        """Scan inline style and SVG CSS presentation attributes with scan_css."""
+        for name in CSS_PRESENTATION_ATTRS:  # bound: 11 CSS presentation attribute names
+            css_val = attr_map.get(name, "")
+            if css_val:
+                self.faults.extend(scan_css(css_val, self.rel_path))
+
     def _collect_attrs(self, lower_tag: str, attrs: list[tuple[str, str | None]]) -> dict[str, str]:
         """Keep the first value of each lowercase attribute within MAX_ATTRS, faulting on overflow."""
         if len(attrs) > MAX_ATTRS:
             self.faults.append(_format_fault(self.rel_path, f"element <{lower_tag}> exceeds {MAX_ATTRS} attributes"))
         attr_map: dict[str, str] = {}
         for key, val in attrs[:MAX_ATTRS]:  # bound: MAX_ATTRS attributes per element
-            attr_map.setdefault(key.lower(), "" if val is None else val)
+            attr_map.setdefault(_attr_name(key), "" if val is None else val)
         return attr_map
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """Check resource-loading attributes, inline styles and opening <style> blocks."""
-        lower_tag = tag.lower()
+        """Check resource-loading attributes, inline CSS attributes and opening <style> blocks."""
+        lower_tag = _local_tag(tag)
         attr_map = self._collect_attrs(lower_tag, attrs)
-        style_attr = attr_map.get("style", "")
-        if style_attr:
-            self.faults.extend(scan_css(style_attr, self.rel_path))
+        self._check_css_attrs(attr_map)
         if lower_tag == "style":
             self._in_style = True
             self._style_chunks = []
             self._style_overflow = False
-        elif lower_tag in TAG_SINGLE_ATTR_RULES:
-            names, kind = TAG_SINGLE_ATTR_RULES[lower_tag]
-            self._check_urls(attr_map, names, kind)
+        elif lower_tag in TAG_ATTR_RULES:
+            for names, kind in TAG_ATTR_RULES[lower_tag]:  # bound: at most two rules per tag
+                self._check_urls(attr_map, names, kind)
+            if lower_tag == "iframe" and "srcdoc" in attr_map:
+                self.faults.append(_format_fault(self.rel_path, "iframe srcdoc is not checked"))
         elif lower_tag in IMAGE_SRCSET_TAGS:
             self._check_urls(attr_map, ("src",), "external image")
             if "srcset" in attr_map:
                 _check_srcset(attr_map["srcset"], self.rel_path, "external image", self.faults)
         elif lower_tag == "link":
             _check_link_attrs(attr_map, self.rel_path, self.faults)
+        elif lower_tag == "meta":
+            _check_meta_attrs(attr_map, self.rel_path, self.faults)
 
     def handle_data(self, data: str) -> None:
         """Collect inline <style> text up to MAX_STYLE_CHUNKS segments."""
@@ -401,7 +565,7 @@ class _SiteHTMLParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         """Flush and scan CSS when a </style> closing tag is reached."""
-        if tag.lower() == "style":
+        if _local_tag(tag) == "style":
             self._flush_style()
 
     def handle_pi(self, data: str) -> None:
