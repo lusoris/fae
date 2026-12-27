@@ -17,7 +17,8 @@ See the [roadmap](roadmap.md) for the in-game test results.
 | Left Ctrl + Delete | Remove all finished jobs |
 
 You can change the keys, or put them on a gamepad or wheel, in the game's
-control settings. They work on foot and inside a vehicle.
+control settings. The in-game test covered adding a job and reloading the
+career. Key bindings in vehicles and on foot still need separate checks.
 
 Type quantities without a thousands separator: `18000`, not `18.000`, which is
 read as 18 (a decimal point or comma such as `12.5` or `12,5` is read as a

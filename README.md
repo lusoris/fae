@@ -1,17 +1,36 @@
-# fae
+<!-- markdownlint-disable MD013 MD033 MD036 MD041 -->
+# FAE
 
-Offline-first, free and modular operations framework. First target: a
-Farming Simulator 25 (FS25) mod that serves people who want to play the game,
-not only automate it: a manual job board, guided work, mixed human and
-automated work, and full delegation where the game's own state shows the
-vehicle can do the job.
+FAE is a free Farming Simulator 25 mod that gives you a job board for your transport jobs.
 
-Status: first mod slice, not released. The manual job board (work package P05)
-is in `lua/fae/` and `mod/`: add a job, claim it, start it, finish it or hand
-it back, and keep the board in the savegame. Its tests run outside the game
-against stubbed game calls. The packaged board retained one job after saving and reloading a
-single-player career on FS25 1.26.0.0. [Issue 237](https://github.com/lusoris/fae/issues/237)
-tracks the remaining in-game checks.
+[![Site](https://github.com/lusoris/fae/actions/workflows/pages.yml/badge.svg?branch=main)](https://github.com/lusoris/fae/actions/workflows/pages.yml)
+[![Code scanning](https://github.com/lusoris/fae/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/lusoris/fae/actions/workflows/codeql.yml)
+[![REUSE](https://github.com/lusoris/fae/actions/workflows/reuse.yml/badge.svg?branch=main)](https://github.com/lusoris/fae/actions/workflows/reuse.yml)
+
+**[Player site](https://lusoris.github.io/fae/)** · [Installation](docs/install.md) · [Controls](docs/guide.md) · [Roadmap](docs/roadmap.md)
+
+Haul wheat from the silo to the mill, save halfway through the trip and pick up where you left off. You drive and mark each delivery complete. The board keeps the list with your save.
+
+## Play on PC
+
+**[Download FAE 0.1.0 for single player](https://github.com/lusoris/fae/releases/download/v0.1.0/FS25_FAE.zip)** · [Release notes](docs/releases/0.1.0.md) · [Build from source](docs/install.md#build-from-source)
+
+1. Put `FS25_FAE.zip` in your [mods folder](docs/install.md). Leave it zipped. Start a new career or back up your save first.
+2. Select **FAE Job Board** (**FAE Auftragstafel** in German) when you open the career.
+3. Press **Left Ctrl + J** to open the board. Press **Left Ctrl + N** to add cargo, quantity, pickup and destination.
+
+## Your first delivery
+
+Select a job with **Left Ctrl + ↑ / ↓**. Press **Left Ctrl + Enter** to claim it, again to start it and once more to finish. Use **Left Ctrl + Backspace** to hand it back.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/figures/job-flow.dark.svg">
+  <img src="docs/assets/figures/job-flow.light.svg" alt="A job moves from open to claimed to active to finished. Hand back a claimed or active job to reopen it. Left Ctrl plus Delete clears all finished jobs.">
+</picture>
+
+In a [single-player test on FS25 1.26.0.0](https://github.com/lusoris/fae/issues/237), the board restored a job after saving and reloading the career. [Issue 253](https://github.com/lusoris/fae/issues/253) tracks further controls and recovery checks.
+
+See the [reference](docs/reference.md) for save recovery and limits. FAE does not drive, verify loads or pay you.
 
 ## The name
 
@@ -19,77 +38,14 @@ FAE stands for Field Autonomy Engine and sounds like “fay”. The original
 name was [Farm Autonomy Engine](docs/research/v048-import.md). “Field” also covers work in forests,
 transport and construction.
 
-## Start here
+## Contribute
 
-- [Installation](docs/install.md) covers setup, updates and removal.
-- [Player guide](docs/guide.md) shows how to add and complete a job.
-- [Reference](docs/reference.md) lists controls, limits and save recovery.
-- [docs/releases/0.1.0.md](docs/releases/0.1.0.md): what the first version
-  does and does not do.
-- [handoff/README.md](handoff/README.md): what the handoff pack is and what it
-  is missing.
-- [handoff/AGENTS.md](handoff/AGENTS.md): mission and operating rules for
-  coding agents.
-- [handoff/controller/START-HERE.md](handoff/controller/START-HERE.md): the
-  execution sequence (work packages P00 to P17).
-- [handoff/registries/modules.json](handoff/registries/modules.json): the
-  logical module owners M01 to M18.
-- [docs/p01/fs25-census.md](docs/p01/fs25-census.md): what the installed
-  FS25 build and its SDK show, what stays unknown, and the probe plan.
-- [docs/research/v048-import.md](docs/research/v048-import.md): the
-  cumulative research archive v0.48, verified and reconciled against the
-  handoff evidence. It supersedes the v0.48 gap in the handoff's recovery
-  notes.
-- [docs/adr/0001-giants-editor-mcp.md](docs/adr/0001-giants-editor-mcp.md):
-  a proposal, not yet adopted, for which GIANTS Editor MCP server fae would
-  use as development tooling, and why only its read-only tools. Nothing in
-  the tree runs it yet.
+See the [contributor guide](CONTRIBUTING.md), [security policy](SECURITY.md) and [development handoff](handoff/README.md). Run `make verify-all` before submitting changes.
 
-`handoff/` is evidence and stays byte-identical to its manifest, with one
-recorded exception: `handoff/AGENTS.md` was rewritten in the terse agent
-register and its manifest row updated. New work goes outside `handoff/`.
-Research archives imported with `handoff/tools/import_archive.py` land in
-`handoff/imports/`, which git ignores.
+FAE is licensed under the [European Union Public Licence 1.2](LICENSE). It ships no game assets and copies no code from AutoDrive, Courseplay or other mods.
 
-## Check the tree
-
-```sh
-make verify-all
-```
-
-This runs the Praetor gates (agent context, audit, secret scan) and then:
-
-- `python3 -I handoff/tools/verify.py`: every handoff file matches the size
-  and SHA-256 in `handoff/MANIFEST.json`.
-- `reuse lint`: every file has a licence and copyright statement.
-- `python3 -I handoff/tools/run_references.py`: the five synthetic reference
-  experiments in `handoff/evidence/recent/` reproduce their recorded results.
-  These are synthetic test references, not game or real-world data.
-- `python3 -I -m unittest discover -s tests -p 'test_*.py'`: unit tests for
-  the tools in `tools/`, run on synthetic fixtures (no game install needed).
-  The suite needs PyYAML 6 (`python-yaml` from the system packages, or
-  `pip install pyyaml`); the YAML oracle tests fail, not skip, without it.
-
-The targets live in the [Makefile](Makefile).
-
-## Clean room
-
-fae copies no code from AutoDrive, Courseplay or any other FS mod, and ships
-no game assets. Those mods are benchmarks: their observable behaviour, their
-reported problems and measured baselines, which fae aims to beat. Game
-behaviour is taken from the installed game and the publisher's documentation,
-never invented.
-
-## Licence
-
-Licensed under the [European Union Public Licence v. 1.2](LICENSE)
-(EUPL-1.2). Licence and copyright data for every file follow the
-[REUSE](https://reuse.software/) specification; see [REUSE.toml](REUSE.toml)
-and [LICENSES/](LICENSES/).
-
-## Contributing and security
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+<details>
+<summary>Repository checks and governance</summary>
 
 <!-- praetor:readme-governance:start -->
 [![HISS Adopted][praetor-hiss-badge]][praetor-hiss-agents]
@@ -112,3 +68,5 @@ generated agent context against `AGENTS.md`.
 [praetor-hiss-badge]: https://img.shields.io/badge/Standards-HISS%20Adopted%20(2%20baselined)-yellow
 [praetor-hiss-agents]: https://github.com/lusoris/fae/blob/HEAD/AGENTS.md
 <!-- praetor:readme-governance:end -->
+
+</details>

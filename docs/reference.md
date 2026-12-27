@@ -6,9 +6,17 @@ Every rule, limit and message on this page is taken from `mod/modDesc.xml` and
 
 ## Keys and actions
 
-All seven actions register in the `ONFOOT VEHICLE` category, so they work on
-foot and in a vehicle. You can rebind every action to another key, gamepad
-button or steering wheel button in Farming Simulator 25's control settings.
+In the game’s control settings, you can assign a key, gamepad button or
+steering wheel button to each action.
+
+`mod/modDesc.xml` declares all seven actions in the `ONFOOT VEHICLE` category.
+`lua/fae/FaeMod.lua` registers them through
+`PlayerInputComponent.registerGlobalPlayerActionEvents`.
+
+The [career test](https://github.com/lusoris/fae/issues/237) confirmed that a
+player could add a job, save and reload it. It did not check each action on
+foot and in a vehicle. [Issue 253](https://github.com/lusoris/fae/issues/253)
+tracks those checks.
 
 | Default key | Action ID | Control settings label | Behaviour |
 | --- | --- | --- | --- |

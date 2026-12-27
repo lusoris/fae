@@ -25,7 +25,7 @@ If you like to keep track of what still needs hauling, write each job down, clai
 
 <div class="vx-hero__command" markdown>
 
-Build the mod yourself
+Optional build from source
 
 ```bash
 git clone --depth 1 https://github.com/lusoris/fae.git
@@ -39,7 +39,7 @@ python3 tools/release_pack/pack.py --out dist
 
 <div class="fae-status" markdown>
 
-**Try it in a new single-player career.** The three commands above build `dist/FS25_FAE.zip`. On PC, Farming Simulator 25 version 1.26.0.0 loaded the ZIP and restored a job after saving and reloading the career. Back up an existing save before testing. [Issue 237](https://github.com/lusoris/fae/issues/237) tracks the remaining checks.
+**Try it in a new single-player career.** [Download `FS25_FAE.zip`](https://github.com/lusoris/fae/releases/download/v0.1.0/FS25_FAE.zip) or build it with the commands above. On PC, Farming Simulator 25 version 1.26.0.0 loaded the ZIP and restored a job after saving and reloading the career. Back up an existing save before testing. [Issue 237](https://github.com/lusoris/fae/issues/237) records the test results.
 
 </div>
 
@@ -47,7 +47,7 @@ python3 tools/release_pack/pack.py --out dist
 
 <div class="vx-steps" markdown>
 
-1. [Build and install](install.md) `FS25_FAE.zip` into your `mods` folder and enable **FAE Job Board** on a copy of your savegame.
+1. [Install](install.md) `FS25_FAE.zip` into your `mods` folder and enable **FAE Job Board** on a copy of your savegame.
 2. [Follow the guide](guide.md) to open the board (`Left Ctrl + J`), add a job, and take it from open to finished.
 3. [Check the reference](reference.md) for every key, state rule, limit, save file, screen notice and `log.txt` line.
 4. [Read the roadmap](roadmap.md) to see what is planned next, or [report a problem](https://github.com/lusoris/fae/issues).
@@ -58,7 +58,7 @@ python3 tools/release_pack/pack.py --out dist
 
 <div class="grid cards fae-cards" markdown>
 
-- ### Today (0.1.0 in progress)
+- ### Job board (0.1.0)
 
     ---
 
@@ -72,7 +72,6 @@ python3 tools/release_pack/pack.py --out dist
 
     ---
 
-    - Build from source until the first release is available.
     - Does not drive vehicles, guide you on the map or run helpers.
     - Does not check what cargo you loaded and does not pay money.
     - Does not run in multiplayer.
@@ -95,7 +94,7 @@ python3 tools/release_pack/pack.py --out dist
 
 - [Roadmap](roadmap.md): what 0.1.0, 0.2.0 and later versions cover. No dates are set.
 - [Release notes](releases/0.1.0.md): what 0.1.0 contains.
-- [Issue list on GitHub](https://github.com/lusoris/fae/issues): open checks (including [issue 237](https://github.com/lusoris/fae/issues/237)) and bug reports.
+- [Issue list on GitHub](https://github.com/lusoris/fae/issues): [input and recovery checks](https://github.com/lusoris/fae/issues/253) and bug reports.
 - [Source repository on GitHub](https://github.com/lusoris/fae): Lua mod code, packer and tests under EUPL-1.2.
 
 ## The name
