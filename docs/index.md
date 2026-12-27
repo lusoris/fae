@@ -14,9 +14,9 @@ hide:
 
 FAE is a free Farming Simulator 25 mod that gives you a job board for your transport jobs.
 
-The aim is wider: Field Autonomy Engine should one day help plan real work on farms, in forests, in transport and on building sites, and the game is its first test world. It can't do any of that today.
+Haul wheat from the silo to the mill, save halfway through the trip and pick up where you left off. You drive and mark each delivery complete. The board keeps the list with your save.
 
-If you like to keep track of what still needs hauling, write each job down, claim it and tick it off. The board is saved with your game. It doesn't drive for you, check your load or pay you.
+Play in a single-player career on [Farming Simulator 25 for PC](https://www.farming-simulator.com/about.php?platform=pc&game=fs25).
 
 [Install](install.md){ .md-button .md-button--primary }
 [How it works](guide.md){ .md-button }
@@ -95,8 +95,11 @@ python3 tools/release_pack/pack.py --out dist
 - [Roadmap](roadmap.md): what 0.1.0, 0.2.0 and later versions cover. No dates are set.
 - [Release notes](releases/0.1.0.md): what 0.1.0 contains.
 - [Issue list on GitHub](https://github.com/lusoris/fae/issues): [input and recovery checks](https://github.com/lusoris/fae/issues/253) and bug reports.
-- [Source repository on GitHub](https://github.com/lusoris/fae): Lua mod code, packer and tests under EUPL-1.2.
+- [Source repository on GitHub](https://github.com/lusoris/fae) with the [Lua](https://www.lua.org/) mod code, packer and tests under EUPL-1.2.
+- The [GIANTS scripting reference for FS25](https://gdn.giants-software.com/documentation_scripting_fs25.php) describes script version 1.20.0.0. We tested the mod on game version 1.26.0.0. Check version-specific behavior against the SDK bundled with your game. See the [runtime checks in FaeMod.lua](https://github.com/lusoris/fae/blob/main/lua/fae/FaeMod.lua) for calls the reference omits.
 
 ## The name
+
+The long-term aim is to help plan work on real farms, in forests, in transport and on building sites. The game is the first test environment. Today's mod only tracks jobs in the game.
 
 FAE stands for Field Autonomy Engine and is spoken as one word, like "fay". "Field" means work out in the field of any kind: farm, forest, transport or building site. The first working title was "Farm Autonomy Engine".
