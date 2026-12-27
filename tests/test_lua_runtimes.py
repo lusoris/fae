@@ -4,7 +4,8 @@
 
 LuaRuntimeTests check FAE_LUA_REQUIRED="1" against unset and seven non-"1" strings in Lua54SpecCase, plus
 isolated test_lua_units.py discovery with lua5.4 hidden from PATH.
-CiRuleTests check the main ruleset entry for the lua job, Make dry-run FAE_LUA_REQUIRED forwarding, parsed
+CiRuleTests check the main ruleset entry for the lua job, Make dry-run FAE_LUA_REQUIRED forwarding,
+active_pins extraction and fault checks on .github/workflows/lua.yml text, parsed
 .github/workflows/lua.yml against tests/fixtures/lua_workflow.json (including rotated 40-lowercase-hex
 checkout and LuaJIT commits, planted edits, type/key/NaN/bound checks, and duplicate JSON key refusal),
 independent LUA_SHA256 and ACTIONLINT_SHA256 step checks, and AST checks of spec classes in tests/test_lua_*.py.
@@ -53,11 +54,14 @@ LUA_SHA256 = {
 # sha256 of the actionlint 1.7.12 linux_amd64 archive, as in tests/actionlint_gate.py.
 ACTIONLINT_SHA256 = "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
 ON_READY = "github.event.pull_request.draft != true"
-CHECKOUT_COMMIT = "3d3c42e5aac5ba805825da76410c181273ba90b1"
-LUAJIT_COMMIT = "b82d612fe6d4d9901e63cb9fb9d7ddd201b03180"
 KEY_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 CHECKOUT_PIN = re.compile(r"actions/checkout@[0-9a-f]{40}")
+CHECKOUT_LINE = re.compile(r"\A[ \t]*(?:-[ \t]+)?uses:[ \t]*actions/checkout@")
+CHECKOUT_LINE_PIN = re.compile(r"\A[ \t]*uses: actions/checkout@([0-9a-f]{40})  # (v[0-9][0-9A-Za-z._+-]*)\Z")
 COMMIT_PIN = re.compile(r"[0-9a-f]{40}")
+REF_LINE = re.compile(r"\A[ \t]*(?:-[ \t]+)?ref:(?:[ \t]|\Z)")
+EXPR_REF_LINE = re.compile(r"\A[ \t]*ref: \$\{\{.*\}\}\Z")
+LUAJIT_REF_PIN = re.compile(r"\A[ \t]*ref: ([0-9a-f]{40})\Z")
 ROOT_PATH = chr(0x24)
 MAX_DIFF_NODES = 10_000
 MAX_JSON_PAIRS = 10_000
@@ -67,6 +71,49 @@ _MISSING = object()
 _NAN_KEY = object()
 _NORMALIZED_CHECKOUT = object()
 _NORMALIZED_LUAJIT_REF = object()
+
+
+def active_pins(text: str) -> tuple[str, str, str]:
+    """Read ``(checkout_commit, checkout_version, luajit_commit)`` from workflow ``text``.
+
+    Returns the 40-lowercase-hex ``actions/checkout`` commit, its ``v<version>`` comment token
+    (``v`` plus an ASCII digit and ``[0-9A-Za-z._+-]*``), and the 40-lowercase-hex LuaJIT ``ref``
+    commit. Raises ``ValueError`` when ``text.splitlines()`` exceeds ``MAX_DIFF_NODES`` lines, and
+    ``AssertionError`` naming the fault unless ``text`` has two identical non-list
+    ``uses: actions/checkout@<40 lowercase hex>  # v<version>`` lines (among all
+    ``uses: actions/checkout@`` lines) and one ``ref: <40 lowercase hex>`` line among ``ref:`` lines
+    other than ``ref: ${{...}}``.
+    """
+    lines = text.splitlines()
+    if len(lines) > MAX_DIFF_NODES:
+        raise ValueError(f"workflow text exceeds {MAX_DIFF_NODES} lines")
+    checkout_lines = [line for line in lines if CHECKOUT_LINE.match(line)]  # bound: MAX_DIFF_NODES lines
+    if len(checkout_lines) != 2:
+        raise AssertionError(f"expected 2 uses: actions/checkout@ lines, found {len(checkout_lines)}")
+    parsed_checkouts: list[tuple[str, str]] = []
+    for line in checkout_lines:  # bound: two checkout lines
+        match = CHECKOUT_LINE_PIN.fullmatch(line)
+        if match is None:
+            raise AssertionError(
+                f"checkout line is not actions/checkout@<40 lowercase hex>  # v<version>: {line!r}"
+            )
+        parsed_checkouts.append((match.group(1), match.group(2)))
+    if checkout_lines[0] != checkout_lines[1]:
+        raise AssertionError(f"checkout lines differ: {checkout_lines[0]!r} != {checkout_lines[1]!r}")
+    luajit_refs = [
+        line for line in lines  # bound: MAX_DIFF_NODES lines
+        if REF_LINE.match(line) and EXPR_REF_LINE.fullmatch(line) is None
+    ]
+    if len(luajit_refs) != 1:
+        raise AssertionError(f"expected 1 LuaJIT ref line, found {len(luajit_refs)}")
+    luajit_match = LUAJIT_REF_PIN.fullmatch(luajit_refs[0])
+    if luajit_match is None:
+        raise AssertionError(f"LuaJIT ref line is not ref: <40 lowercase hex>: {luajit_refs[0]!r}")
+    checkout_commit, checkout_version = parsed_checkouts[0]
+    return checkout_commit, checkout_version, luajit_match.group(1)
+
+
+CHECKOUT_COMMIT, CHECKOUT_VERSION, LUAJIT_COMMIT = active_pins(WORKFLOW.read_text(encoding="utf-8"))
 
 LUA54_SPEC_CLASSES = (
     "ClocksSpecTest",
@@ -91,13 +138,13 @@ _SOURCE_CHECKOUT = (
     "      - name: Check out the source\n"
     f"{_READY_LINE}"
     "        # yamllint disable-line rule:line-length\n"
-    f"        uses: actions/checkout@{CHECKOUT_COMMIT}  # v7.0.1\n"
+    f"        uses: actions/checkout@{CHECKOUT_COMMIT}  # {CHECKOUT_VERSION}\n"
 )
 _LUAJIT_CHECKOUT = (
     "      - name: Check out LuaJIT beside the source\n"
     f"{_READY_LINE}"
     "        # yamllint disable-line rule:line-length\n"
-    f"        uses: actions/checkout@{CHECKOUT_COMMIT}  # v7.0.1\n"
+    f"        uses: actions/checkout@{CHECKOUT_COMMIT}  # {CHECKOUT_VERSION}\n"
 )
 PLANTED_WORKFLOW_EDITS: tuple[tuple[str, str, list[str]], ...] = (
     (_STRICT_BUILD, _STRICT_BUILD.replace("bin=", "set +e\n          bin="), ["jobs.lua.steps[5].run"]),
@@ -575,9 +622,9 @@ def ruleset_checks() -> list[dict]:
 
 
 class CiRuleTests(unittest.TestCase):
-    """Check the main ruleset entry, Make dry-runs, lua.yml against its JSON copy and digests, and spec class bases.
+    """Check the main ruleset entry, Make dry-runs, lua.yml pins, JSON copy and digests, and spec class bases.
 
-    Without PyYAML the shared loader fails the workflow checks instead of skipping them.
+    Without PyYAML the shared loader fails the YAML workflow checks instead of skipping them.
     """
 
     def test_ruleset_requires_lua_job(self) -> None:
@@ -604,12 +651,63 @@ class CiRuleTests(unittest.TestCase):
         """Parsed .github/workflows/lua.yml has no differences against tests/fixtures/lua_workflow.json."""
         self.assertEqual(workflow_differences(workflow(), reviewed_workflow()), [])
 
+    def test_active_pins_reads_moved_pins_and_refuses_faults(self) -> None:
+        """active_pins reads live and moved workflow pins, refuses each planted pin fault, and bounds line count."""
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(active_pins(text), (CHECKOUT_COMMIT, CHECKOUT_VERSION, LUAJIT_COMMIT))
+        prefix = "actions/checkout@"
+        old_checkout = f"{prefix}{CHECKOUT_COMMIT}  # {CHECKOUT_VERSION}"
+        checkout_line = f"        uses: {old_checkout}\n"
+        old_luajit = f"          ref: {LUAJIT_COMMIT}\n"
+        self.assertEqual(text.count(checkout_line), 2)
+        self.assertEqual(text.count(old_luajit), 1)
+        moved_checkout = ("b" if CHECKOUT_COMMIT == "a" * 40 else "a") * 40
+        moved_version = "v9.9.9" if CHECKOUT_VERSION != "v9.9.9" else "v9.9.8"
+        moved_luajit = ("e" if LUAJIT_COMMIT == "f" * 40 else "f") * 40
+        moved_text = text.replace(
+            old_checkout, f"{prefix}{moved_checkout}  # {moved_version}",
+        ).replace(old_luajit, f"          ref: {moved_luajit}\n", 1)
+        self.assertNotEqual(moved_text, text)
+        self.assertEqual(active_pins(moved_text), (moved_checkout, moved_version, moved_luajit))
+        bad_checkout_re = r"actions/checkout@<40 lowercase hex>  # v<version>"
+        bad_luajit_re = r"LuaJIT ref line is not ref: <40 lowercase hex>"
+        second_tag = _LUAJIT_CHECKOUT.replace(f"@{CHECKOUT_COMMIT}", f"@{CHECKOUT_VERSION}")
+        faults = (
+            ("tag", text.replace(old_checkout, f"{prefix}{CHECKOUT_VERSION}  # {CHECKOUT_VERSION}", 1),
+             bad_checkout_re),
+            ("39-hex", text.replace(old_checkout, f"{prefix}{CHECKOUT_COMMIT[:39]}  # {CHECKOUT_VERSION}", 1),
+             bad_checkout_re),
+            ("upper", text.replace(old_checkout, f"{prefix}A{CHECKOUT_COMMIT[1:]}  # {CHECKOUT_VERSION}", 1),
+             bad_checkout_re),
+            ("second-checkout-tag", text.replace(_LUAJIT_CHECKOUT, second_tag, 1), bad_checkout_re),
+            ("no-version", text.replace(old_checkout, f"{prefix}{CHECKOUT_COMMIT}", 1), bad_checkout_re),
+            ("differ", text.replace(old_checkout, f"{prefix}{moved_checkout}  # {CHECKOUT_VERSION}", 1),
+             r"checkout lines differ"),
+            ("one-checkout", text.replace(checkout_line, "", 1), r"expected 2 uses: actions/checkout@ lines, found 1"),
+            ("third-checkout", text + checkout_line, r"expected 2 uses: actions/checkout@ lines, found 3"),
+            ("missing-luajit-ref", text.replace(old_luajit, "", 1), r"expected 1 LuaJIT ref line, found 0"),
+            ("two-luajit-refs", text.replace(old_luajit, old_luajit * 2, 1), r"expected 1 LuaJIT ref line, found 2"),
+            ("luajit-tag-ref", text.replace(old_luajit, "          ref: v2.1\n", 1), bad_luajit_re),
+            ("luajit-39-hex", text.replace(old_luajit, f"          ref: {LUAJIT_COMMIT[:39]}\n", 1), bad_luajit_re),
+            ("luajit-upper", text.replace(old_luajit, f"          ref: A{LUAJIT_COMMIT[1:]}\n", 1), bad_luajit_re),
+        )
+        for label, planted, pattern in faults:  # bound: thirteen planted pin faults
+            with self.subTest(fault=label):
+                self.assertNotEqual(planted, text)
+                with self.assertRaisesRegex(AssertionError, pattern):
+                    active_pins(planted)
+        with mock.patch(f"{__name__}.MAX_DIFF_NODES", 2), self.assertRaisesRegex(ValueError, "exceeds 2"):
+            active_pins("a\nb\nc\n")
+
     def test_moved_40_hex_commits_match_reviewed_copy(self) -> None:
         """Replacing the checkout and LuaJIT pins with other 40-lowercase-hex commits produces no difference."""
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(text.count(CHECKOUT_COMMIT), 2)
         self.assertEqual(text.count(LUAJIT_COMMIT), 1)
-        moved = text.replace(CHECKOUT_COMMIT, "a" * 40).replace(LUAJIT_COMMIT, "f" * 40)
+        moved_checkout = ("b" if CHECKOUT_COMMIT == "a" * 40 else "a") * 40
+        moved_luajit = ("e" if LUAJIT_COMMIT == "f" * 40 else "f") * 40
+        moved = text.replace(CHECKOUT_COMMIT, moved_checkout).replace(LUAJIT_COMMIT, moved_luajit)
+        self.assertNotEqual(moved, text)
         self.assertEqual(workflow_differences(load_unique_yaml(moved), reviewed_workflow()), [])
 
     def test_planted_workflow_edits_are_found(self) -> None:
