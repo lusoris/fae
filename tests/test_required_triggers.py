@@ -1912,34 +1912,20 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertIsNone(_sibling_push_only_fault({"permissions": {}}, None))
 
     def test_sibling_push_only_rule_triggers_on_environment_or_write_alone(self) -> None:
-        """Either environment alone or write permission alone requires an allowed push-only if on a sibling job."""
-        text = _read_workflow_text(WORKFLOWS / "pages.yml")
-        missing = "required checks no workflow holds: Site build"
-        no_env = text.replace(
-            "    environment:\n      name: github-pages\n      url: ${{ steps.deployment.outputs.page_url }}\n",
-            "",
-            1,
-        ).replace(JOB_CURRENT_PUSH_ONLY_LINE, "\n", 1)
-        read_only_with_env = (
-            text.replace("      pages: write\n      id-token: write\n", "      contents: read\n", 1)
-            .replace(JOB_CURRENT_PUSH_ONLY_LINE, "\n", 1)
-        )
-        read_only_no_env = no_env.replace(
-            "      pages: write\n      id-token: write\n", "      contents: read\n", 1,
-        )
-        with mock.patch(f"{__name__}._staged_workflow_findings", return_value={}):
-            self.assertEqual(
-                required_workflow_faults({"pages.yml": no_env}, ["main"], ["Site build"]),
-                [f"pages.yml:119: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
-            )
-            self.assertEqual(
-                required_workflow_faults({"pages.yml": read_only_with_env}, ["main"], ["Site build"]),
-                [f"pages.yml:119: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
-            )
-            self.assertEqual(
-                required_workflow_faults({"pages.yml": read_only_no_env}, ["main"], ["Site build"]),
-                [f"pages.yml:119: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
-            )
+        """Exercise each trigger independently of the deploy concurrency guard."""
+        read = {"contents": "read"}
+        write = {"pages": "write"}
+        for job in (
+            {"permissions": write},
+            {"environment": "github-pages", "permissions": read},
+            {"permissions": "write-all"},
+        ):
+            with self.subTest(job=job):
+                self.assertEqual(_sibling_push_only_fault(job, read), SIBLING_PUSH_ONLY_FAULT)
+                self.assertIsNone(_sibling_push_only_fault({**job, "if": PUSH_ONLY_IF}, read))
+        self.assertIsNone(_sibling_push_only_fault({"permissions": read}, write))
+        self.assertEqual(_sibling_push_only_fault({}, write), SIBLING_PUSH_ONLY_FAULT)
+        self.assertIsNone(_sibling_push_only_fault({}, read))
 
     @staticmethod
     def _pages_git_env() -> dict[str, str]:

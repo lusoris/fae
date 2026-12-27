@@ -643,6 +643,14 @@ class NegativeTests(unittest.TestCase):
                     "assets/e.svg: entity declaration in SVG is not checked",
                 )
 
+    def test_data_link_targets_distinguish_icons_from_styles(self) -> None:
+        """Allow inline icons but reject styles, including preloads and mixed relations."""
+        icon = '<link rel="icon" href="data:image/png;base64,AA==">'
+        self.assertEqual(site_check.scan_markup(icon, "index.html"), [])
+        for attrs in ('rel="preload" as="Style"', 'rel="alternate StyleSheet"'):
+            link = f'<link {attrs} href="data:text/css,a{{}}">'
+            self.assertIn("index.html: unchecked stylesheet", site_check.scan_markup(link, "index.html"))
+
     def test_embedded_stylesheet_and_svg_end_tag(self) -> None:
         """Reject opaque CSS and keep reading after an end tag inside XML character data."""
         link = '<link rel="stylesheet" href="data:text/css,body{background:url(https://cdn.example.invalid/p.png)}">'

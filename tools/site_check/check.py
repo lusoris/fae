@@ -580,13 +580,13 @@ def _check_link_attrs(attr_map: dict[str, str], rel_path: str, faults: list[str]
     if imagesrcset:
         _check_srcset(imagesrcset, rel_path, "external image", faults)
     href = attr_map.get("href", "")
-    if _is_unchecked_embed_url(href):
+    rels = set(attr_map.get("rel", "").lower().split())
+    as_hint = attr_map.get("as", "").strip().lower()
+    if ("stylesheet" in rels or as_hint == "style") and _is_unchecked_embed_url(href):
         faults.append(_format_fault(rel_path, "unchecked stylesheet"))
         return
     if not is_external_url(href):
         return
-    rels = set(attr_map.get("rel", "").lower().split())
-    as_hint = attr_map.get("as", "").strip().lower()
     if rels and rels <= ALLOWED_LINK_RELS and not as_hint:
         return
     faults.append(_format_fault(rel_path, _classify_link_fault(rels, as_hint), href))
