@@ -7,7 +7,7 @@ SPDX-License-Identifier: EUPL-1.2
 
 ## Career check on 27 December 2026
 
-The [December census](https://github.com/lusoris/fae/blob/ab9a8b78a98cf7b2e21a7befb012f62dbce02299/docs/p01/fs25-census.json)
+The [December census](fs25-census-2026-12-27.json)
 matched the installed version to the Steam header from the
 [save and reload check](https://github.com/lusoris/fae/issues/237).
 These are the relevant lines from `log.txt`, with other fields omitted.
@@ -41,8 +41,8 @@ files and did not start the game.
 
 ## Reproduce
 
-The command refreshes the [working census](fs25-census.json). The dated
-links above point to the original results.
+The command refreshes the [working census](fs25-census.json). It leaves the
+dated December snapshot unchanged.
 
 ```sh
 python3 -I tools/fs25_census/census.py \

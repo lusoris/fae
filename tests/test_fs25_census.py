@@ -126,6 +126,19 @@ CURRENT_LOG = """Farming Simulator 25 (Steam)
 class CensusLogVersions(unittest.TestCase):
     """Match only the installed game's version and its own descriptor."""
 
+    def test_december_report_replays_from_its_dated_snapshot(self) -> None:
+        """The dated report must survive a squash and later working census refreshes."""
+        folder = pathlib.Path(__file__).resolve().parents[1] / "docs" / "p01"
+        report = (folder / "fs25-census.md").read_text(encoding="utf-8")
+        snapshot = folder / "fs25-census-2026-12-27.json"
+        section = report.split("## Career check on 27 December 2026", 1)[1].split("\n## ", 1)[0]
+        self.assertIn(f"[December census]({snapshot.name})", section)
+        document = json.loads(snapshot.read_text(encoding="utf-8"))
+        excerpt = section.split("```text\n", 1)[1].split("```", 1)[0]
+        header = census.log_header(excerpt)
+        self.assertEqual(header["game_version"], document["install"]["version_file"])
+        self.assertEqual(document["profile"]["log"], {**header, "applies_to_installed_version": True})
+
     def inspect_log(self, text: str, installed: str = "1.26.0.0") -> dict:
         """Run the full census with the given game log and VERSION file."""
         with tempfile.TemporaryDirectory() as tmp:
