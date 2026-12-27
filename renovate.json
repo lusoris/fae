@@ -32,9 +32,23 @@
       ],
       "matchFileNames": [
         ".config/semgrep/requirements.txt",
-        "requirements-test.txt"
+        "requirements-test.txt",
+        "tools/ge_mcp/requirements.txt"
       ],
       "enabled": false
+    },
+    {
+      "description": "ge-mcp mcp cap: the pinned ge-mcp release imports mcp.server.fastmcp, which mcp 2 removed; lift together with the cap in tools/ge_mcp/requirements.in",
+      "matchManagers": [
+        "pip-compile"
+      ],
+      "matchFileNames": [
+        "tools/ge_mcp/requirements.in"
+      ],
+      "matchPackageNames": [
+        "mcp"
+      ],
+      "allowedVersions": "<2"
     }
   ],
   "customManagers": [
@@ -57,7 +71,8 @@
   "pip-compile": {
     "managerFilePatterns": [
       "/^\\.config/semgrep/requirements\\.txt$/",
-      "/^requirements-test\\.txt$/"
+      "/^requirements-test\\.txt$/",
+      "/^tools/ge_mcp/requirements\\.txt$/"
     ]
   }
 }
