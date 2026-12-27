@@ -718,7 +718,12 @@ def _read_workflow_text(path: pathlib.Path) -> str:
 
 
 def _concurrency_faults(concurrency: object, name: str, keys: tuple[str, ...] = GROUP_KEYS) -> list[str]:
-    """Check the group template in scalar or mapping concurrency."""
+    """Check the group template and protect Pages pushes from in-progress cancellation."""
+    if name == "pages.yml" and (
+        not isinstance(concurrency, dict)
+        or concurrency.get("cancel-in-progress") != "${{ github.event_name == 'pull_request' }}"
+    ):
+        return ["pages.yml: only pull requests may cancel an in-progress run"]
     if isinstance(concurrency, str):
         return group_expression_faults(concurrency, name, keys)
     if not isinstance(concurrency, dict):
@@ -1811,9 +1816,21 @@ class RequiredTriggerTest(unittest.TestCase):
             sibling_coe = text.replace("    name: Deploy to GitHub Pages\n",
                                        "    name: Deploy to GitHub Pages\n    continue-on-error: true\n", 1)
             self.assertIn(
-                f"pages.yml:120: jobs.deploy.continue-on-error: key is {OUTSIDE_ALLOW_LIST}",
+                f"pages.yml:121: jobs.deploy.continue-on-error: key is {OUTSIDE_ALLOW_LIST}",
                 required_workflow_faults({"pages.yml": sibling_coe}, ["main"], ["Site build"]),
             )
+
+    def test_pages_queue_only_cancels_pull_requests(self) -> None:
+        """Reject a stale checkout, per-run push groups and cancelling a deployment in progress."""
+        doc = load_unique_yaml(_read_workflow_text(WORKFLOWS / "pages.yml"))
+        queue = doc["concurrency"]
+        self.assertEqual(_concurrency_faults(queue, "pages.yml"), [])
+        for bad in (True, "${{ true }}", "${{ github.event_name == 'push' }}"):
+            with self.subTest(cancel=bad):
+                self.assertTrue(_concurrency_faults({**queue, "cancel-in-progress": bad}, "pages.yml"))
+        self.assertTrue(group_expression_faults(queue["group"].replace("github.ref", "github.run_id"), "pages.yml"))
+        source = next(step for step in doc["jobs"]["build"]["steps"] if step.get("id") == "source")
+        self.assertEqual(source["with"]["ref"], "${{ github.sha }}")
 
     def test_pages_sibling_push_guard_permissions_and_build_concurrency(self) -> None:
         """Refuse missing or non-push deploy if, unknown sibling permissions and concurrency on build."""
@@ -1823,20 +1840,20 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertNotEqual(no_if, text)
         self.assertEqual(
             required_workflow_faults({"pages.yml": no_if}, ["main"], ["Site build"]),
-            [f"pages.yml:119: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
+            [f"pages.yml:120: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
         )
         always_if = text.replace(JOB_CURRENT_PUSH_ONLY_LINE, "\n    if: always()\n", 1)
         self.assertNotEqual(always_if, text)
         self.assertEqual(
             required_workflow_faults({"pages.yml": always_if}, ["main"], ["Site build"]),
-            [f"pages.yml:119: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
+            [f"pages.yml:120: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
         )
         unknown_perm = text.replace("      pages: write\n", "      deployments: write\n", 1)
         self.assertNotEqual(unknown_perm, text)
         self.assertEqual(
             required_workflow_faults({"pages.yml": unknown_perm}, ["main"], ["Site build"]),
-            [f"pages.yml:119: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}",
-             f"pages.yml:125: jobs.deploy.permissions.deployments: key is {OUTSIDE_ALLOW_LIST}", missing],
+            [f"pages.yml:120: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}",
+             f"pages.yml:126: jobs.deploy.permissions.deployments: key is {OUTSIDE_ALLOW_LIST}", missing],
         )
         build_conc = text.replace(
             "    name: Site build\n",
@@ -1857,7 +1874,7 @@ class RequiredTriggerTest(unittest.TestCase):
             self.assertEqual(
                 required_workflow_faults({"pages.yml": bad_sibling_conc}, ["main"], ["Site build"]),
                 [
-                    f"pages.yml:132: jobs.deploy.concurrency.cancel-in-progress: string is {OUTSIDE_ALLOW_LIST}; "
+                    f"pages.yml:133: jobs.deploy.concurrency.cancel-in-progress: string is {OUTSIDE_ALLOW_LIST}; "
                     "the schema lists boolean",
                     missing,
                 ],
@@ -1877,7 +1894,7 @@ class RequiredTriggerTest(unittest.TestCase):
         with mock.patch(f"{__name__}._staged_workflow_findings", return_value={}):
             self.assertEqual(
                 required_workflow_faults({"pages.yml": prefix_bypass_if}, ["main"], ["Site build"]),
-                [f"pages.yml:119: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
+                [f"pages.yml:120: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
             )
 
     def test_sibling_concurrency_refuses_expressions_and_cancel_in_progress(self) -> None:
@@ -1889,13 +1906,13 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertNotEqual(expr_group, text)
         self.assertEqual(
             required_workflow_faults({"pages.yml": expr_group}, ["main"], ["Site build"]),
-            [f"pages.yml:131: jobs.deploy.concurrency.group: {SIBLING_GROUP_FAULT}", missing],
+            [f"pages.yml:132: jobs.deploy.concurrency.group: {SIBLING_GROUP_FAULT}", missing],
         )
         cancel_true = text.replace("      cancel-in-progress: false\n", "      cancel-in-progress: true\n", 1)
         self.assertNotEqual(cancel_true, text)
         self.assertEqual(
             required_workflow_faults({"pages.yml": cancel_true}, ["main"], ["Site build"]),
-            [f"pages.yml:132: jobs.deploy.concurrency.cancel-in-progress: {SIBLING_CANCEL_FAULT}", missing],
+            [f"pages.yml:133: jobs.deploy.concurrency.cancel-in-progress: {SIBLING_CANCEL_FAULT}", missing],
         )
 
     def test_deploy_queue_requires_authority(self) -> None:
@@ -2036,7 +2053,7 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertEqual(doc["jobs"]["deploy"]["needs"], ["build", "newest"])
         self.assertIn("github.event.pull_request.head.sha || github.ref", doc["concurrency"]["group"])
         checkout = next(step for step in steps if step.get("id") == "source")
-        self.assertEqual(checkout["with"]["ref"], "${{ github.event_name == 'push' && 'refs/heads/main' || github.sha }}")
+        self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
         self.assertEqual(jobs["build"]["outputs"]["revision"], "${{ steps.source.outputs.commit }}")
         for step in (newest_step, deploy_step):
             self.assertEqual(step["env"]["SITE_REVISION"], "${{ needs.build.outputs.revision }}")
@@ -2045,6 +2062,11 @@ class RequiredTriggerTest(unittest.TestCase):
             parent = pathlib.Path(tmp).resolve()
             older_sha, head_sha = self._init_pages_repo(parent / "owner" / "fae", git_env, "main")
             self._init_pages_repo(parent / "owner" / "no-main", git_env, "other")
+            for repo in ("fae", "no-main"):
+                subprocess.run(
+                    ["git", "branch", "a/refs/heads/main", "HEAD~1"],
+                    cwd=parent / "owner" / repo, env=git_env, check=True, timeout=30, capture_output=True,
+                )
             cases = (
                 ("head", "owner/fae", head_sha, True, "current=true\n", False),
                 ("older", "owner/fae", older_sha, True, "current=false\n", True),

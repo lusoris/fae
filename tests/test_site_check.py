@@ -680,6 +680,21 @@ class NegativeTests(unittest.TestCase):
         for prefix in ("", "<svg/>", "<svg><svg></svg></svg>"):
             self.assertEqual([], site_check.scan_markup(prefix + script, "index.html"))
 
+    def test_xml_stylesheet_references(self) -> None:
+        """Decode XML references once, including those hiding opaque stylesheet URLs."""
+        for url, reason in (
+            ("https&#58;//cdn.example.invalid/a.css", "external stylesheet"),
+            ("&#47;&#47;cdn.example.invalid/a.css", "external stylesheet"),
+            ("data&#58;text/css,a{}", "unchecked stylesheet"),
+            ("javascript:alert(1)", "unchecked stylesheet"),
+            ("https://cdn.example.invalid/a.css?a=1&amp;b=2", "external stylesheet"),
+        ):
+            with self.subTest(url=url):
+                faults = site_check.scan_markup(f'<?xml-stylesheet href="{url}"?><svg/>', "a.svg")
+                self.assertEqual(len(faults), 1)
+                self.assertIn(reason, faults[0])
+        self.assertEqual([], site_check.scan_markup('<?xml-stylesheet href="local.css"?><svg/>', "a.svg"))
+
     def test_unchecked_css_imports(self) -> None:
         """Refuse nested stylesheets that cannot be checked without interpreting a URL."""
         for css in ('@import "data:text/css,a{}";', '@import url("javascript:void(0)");'):

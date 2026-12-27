@@ -14,7 +14,7 @@ permissions: {}
 
 concurrency:
   # Draft and ready runs for the same pull request head use separate groups.
-  # Serialize main before checkout. A delayed push builds the current branch.
+  # Serialize main before checkout. Each build uses its triggering commit.
   group: >-
     ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
     github.event.pull_request.draft }}-${{
@@ -48,7 +48,7 @@ jobs:
         # yamllint disable-line rule:line-length
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ github.event_name == 'push' && 'refs/heads/main' || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Set up Python 3.14
@@ -97,15 +97,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! line="$(
-            timeout 60 git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main
+          export GIT_TERMINAL_PROMPT=0
+          if ! head_sha="$(
+            timeout 60 git ls-remote --branches "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main |
+              awk -F '\t' 'NF == 2 && $2 == "refs/heads/main" { print $1 }'
           )"; then
-            echo "::error::Could not read refs/heads/main."
+            echo "::error::Could not query the remote branch."
             exit 1
           fi
-          head_sha="${line%%[[:space:]]*}"
-          if [[ -z "$head_sha" ]]; then
-            echo "::error::refs/heads/main returned no commit."
+          if [[ ! "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected one exact refs/heads/main commit."
             exit 1
           fi
           if [[ "$head_sha" == "$SITE_REVISION" ]]; then
@@ -141,15 +142,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! line="$(
-            timeout 60 git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main
+          export GIT_TERMINAL_PROMPT=0
+          if ! head_sha="$(
+            timeout 60 git ls-remote --branches "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main |
+              awk -F '\t' 'NF == 2 && $2 == "refs/heads/main" { print $1 }'
           )"; then
-            echo "::error::Could not read refs/heads/main."
+            echo "::error::Could not query the remote branch."
             exit 1
           fi
-          head_sha="${line%%[[:space:]]*}"
-          if [[ -z "$head_sha" ]]; then
-            echo "::error::refs/heads/main returned no commit."
+          if [[ ! "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected one exact refs/heads/main commit."
             exit 1
           fi
           if [[ "$head_sha" == "$SITE_REVISION" ]]; then

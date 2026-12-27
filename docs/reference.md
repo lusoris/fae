@@ -102,16 +102,18 @@ of the save before.
   supply valid mission information, the board starts empty with a warning.
   Until this session has written its own board, FAE protects existing files
   it could not inspect. Without `delete` or `fileExists`, FAE skips loading
-  both files, opens an empty board and disables saving for the session.
+  both files, loads an empty board with the overlay closed and disables saving for the session.
 - A missing or damaged file, including a checksum mismatch, lets FAE try
   the previous board. Check your jobs after recovery. Recent changes may be missing.
 - A different format version in the main file rules out that fallback.
-  If the format differs or no existing board can be read, the board stays
-  closed and FAE writes neither file for the rest of the session. Copy both
+  If the format differs or no existing board can be read, the board is
+  disabled for the session. Left Ctrl + J cannot open it and FAE writes neither file. Copy both
   files out of the save folder and leave without saving. The game may remove
   extra files when it saves.
 
-### Saving an open board
+### Saving a loaded board
+
+Saving works with the overlay open or closed when saving is enabled.
 
 FAE copies a readable board to the previous file before replacing the main
 file. It reads each write back and checks the jobs and retired IDs. If the
@@ -147,7 +149,9 @@ Drawn on the left side of the screen:
    - `No job number is left`
    - `Adding jobs is not available in this game version`
    - Or a direct refusal string from `JobBoard` / `JobLifecycle` if a saved
-     record carries another claimant or stale custody.
+     record carries another claimant or stale custody, a job has exhausted
+     its claim counter, or clearing finished jobs would exceed the limit of
+     4,096 retained IDs.
 4. **Hint line:**
    `Ctrl+Up/Down select, Return next step, Backspace hand back, N add, Delete clear`.
 
@@ -155,13 +159,15 @@ Drawn on the left side of the screen:
 
 A notice appears in yellow above the board. `Left Ctrl + J` dismisses it.
 A successful save also clears the notice. A later failed or blocked save can
-show it again.
+show it again. When a board loads without a working save hook, the
+saving-disabled notice takes precedence over both the missing-directory
+warning and the recovery notice.
 
 | English text | When it appears |
 | --- | --- |
 | `FAE: job board NOT saved. Save again or into another slot; see log.txt.` | Saving failed, a save directory was missing, or saving was skipped to protect an unread board file. |
 | `FAE: the job board cannot be saved in this session; log.txt names the reason.` | The save hook could not be installed, or `delete` or `fileExists` was missing at load. A missing `saveXMLFile` instead causes a failed write and the “NOT saved” notice. |
-| `FAE: board not read. Before saving, back up faeJobBoard.xml and faeJobBoardPrevious.xml (log.txt).` | A saved board file exists (or the savegame directory could not be read from the engine) and could not be loaded. |
+| `FAE: board not read. Before saving, back up faeJobBoard.xml and faeJobBoardPrevious.xml (log.txt).` | A saved board file exists (or the savegame directory could not be read from the engine) and could not be loaded. A load error also triggers this notice. Saving with no board loaded shows it again. |
 | `FAE: saved board missing or damaged, loaded the board of the save before; see log.txt.` | `faeJobBoard.xml` was missing or failed checks, and `faeJobBoardPrevious.xml` loaded cleanly. |
 
 ## Log lines
@@ -182,6 +188,6 @@ cannot start a forged log line.
 | `FAE: the board was not saved: the earlier board was not kept in <previous>: <reason>` | Copying the previous board to `faeJobBoardPrevious.xml` failed, so `faeJobBoard.xml` was left untouched. |
 | `FAE: the board was not saved to <path>: <reason>` | Writing or read-back verification of `faeJobBoard.xml` failed. |
 | `FAE: the older board was not put back into <previous>: <reason>` | Restoring `faeJobBoardPrevious.xml` after a failed save did not succeed. |
-| `FAE: <name> is missing in this game version, <what> is off` | An expected game engine global or method is missing; the affected feature is disabled (logged once per name). |
+| `FAE: <name> is missing in this game version, <what> is off` | An expected game engine global or method is missing; the affected feature is disabled (logged once per name). If the entire `TextInputDialog` is missing, adding jobs is unavailable without this log line. |
 | `FAE: <what> failed: <problem>` | An unexpected runtime error was caught without crashing the game (drawing errors log once). |
 | `FAE: JobBoard, BoardSave or BoardView is not loaded, the job board is off` | Required FAE Lua script was not loaded before `FaeMod.lua`. |

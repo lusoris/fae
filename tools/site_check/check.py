@@ -18,6 +18,9 @@ are detected by ``http:``, ``https:`` and protocol-relative ``//`` prefixes afte
 stripping outer ASCII C0/space, removing inner tabs/CR/LF and mapping every backslash to
 ``/``.
 
+Opaque data: and javascript: stylesheet links, XML instructions and CSS imports
+report an unchecked stylesheet. XML href values are also checked after decoding references.
+
 Markup checks cover ``<script>``, ``<link>``, ``<?xml-stylesheet?>``, ``<img>``,
 ``<image>`` (including HTML ``src`` and ``srcset`` alongside ``href`` and prefixed
 ``:href``), ``<source>``, ``<input>``, ``srcset``, ``imagesrcset``, ``<video poster>``,
@@ -384,7 +387,7 @@ def _consume_css_string_or_url(css: str, pos: int, state: _CssState) -> tuple[st
 
 
 def _consume_css_import(css: str, state: _CssState, rel_path: str, faults: list[str]) -> None:
-    """Consume the target after @import at css[state.pos:] and append a fault when external."""
+    """Consume the target after @import at css[state.pos:] and flag external or unchecked stylesheets."""
     pos = _skip_css_trivia(css, state.pos)
     target, matched = _consume_css_string_or_url(css, pos, state)
     if matched and _is_unchecked_embed_url(target):
@@ -472,7 +475,7 @@ def _step_css_ident(css: str, state: _CssState, rel_path: str, faults: list[str]
 
 
 def scan_css(css: str, rel_path: str) -> list[str]:
-    """Scan CSS text for external @import targets, url() values and URL-string function calls."""
+    """Scan CSS for external or unchecked @import targets, url() values and URL-string function calls."""
     faults: list[str] = []
     state = _CssState()
     limit = len(css)
@@ -575,7 +578,7 @@ def _classify_link_fault(rels: set[str], as_hint: str) -> str:
 
 
 def _check_link_attrs(attr_map: dict[str, str], rel_path: str, faults: list[str]) -> None:
-    """Allow external <link> targets only for pure canonical or sitemap relations without as."""
+    """Check imagesrcset, unchecked stylesheets and external links except plain canonical or sitemap links."""
     imagesrcset = attr_map.get("imagesrcset", "")
     if imagesrcset:
         _check_srcset(imagesrcset, rel_path, "external image", faults)
@@ -788,15 +791,18 @@ class _SiteHTMLParser(HTMLParser):
             self._flush_style()
 
     def handle_pi(self, data: str) -> None:
-        """Check <?xml-stylesheet ...?> processing instructions for external href values."""
+        """Check raw and decoded XML href values for external or unchecked stylesheets."""
         if not data.lstrip().lower().startswith("xml-stylesheet"):
             return
         for match in PI_HREF_RE.finditer(data):  # bound: len(data) characters
             href = match.group(1) if match.group(1) is not None else (match.group(2) or "")
-            if _is_unchecked_embed_url(href):
-                self.faults.append(_format_fault(self.rel_path, "unchecked stylesheet"))
-            elif is_external_url(href):
-                self.faults.append(_format_fault(self.rel_path, "external stylesheet", href))
+            for value in (href, html.unescape(href)):
+                if _is_unchecked_embed_url(value):
+                    self.faults.append(_format_fault(self.rel_path, "unchecked stylesheet"))
+                    break
+                if is_external_url(value):
+                    self.faults.append(_format_fault(self.rel_path, "external stylesheet", value))
+                    break
 
     def close(self) -> None:
         """Finish HTML parsing and flush any unclosed <style> block at EOF."""
