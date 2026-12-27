@@ -9,8 +9,9 @@ vehicle can do the job.
 Status: first mod slice, not released. The manual job board (work package P05)
 is in `lua/fae/` and `mod/`: add a job, claim it, start it, finish it or hand
 it back, and keep the board in the savegame. Its tests run outside the game
-against stubbed game calls. The game itself has not loaded the packaged mod
-yet; [issue 237](https://github.com/lusoris/fae/issues/237) tracks that proof.
+against stubbed game calls. The packaged board retained one job after saving and reloading a
+single-player career on FS25 1.26.0.0. [Issue 237](https://github.com/lusoris/fae/issues/237)
+tracks the remaining in-game checks.
 
 ## The name
 

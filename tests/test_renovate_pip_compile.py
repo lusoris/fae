@@ -507,7 +507,7 @@ def check_renovate_config(config: object, tracked: Sequence[str]) -> tuple[set[s
         return set(), faults
     matched = match_manager_locks(compiled, tracked)
     expected = set(EXPECTED_LOCKS)
-    for lock in EXPECTED_LOCKS:  # bound: three expected lock paths
+    for lock in EXPECTED_LOCKS:  # bound: len(EXPECTED_LOCKS) paths
         if lock not in matched:
             faults.append(f"renovate.json: pip-compile.managerFilePatterns misses {lock}")
     for extra in sorted(matched - expected)[:MAX_TRACKED_FILES]:  # bound: MAX_TRACKED_FILES extra paths
@@ -1329,13 +1329,13 @@ class Positive(unittest.TestCase):
     """Live repository and in-memory synthetic fixture pass the allow-list checks."""
 
     def test_live_repository_passes(self) -> None:
-        """renovate.json and all three matched pip locks in the live worktree pass without network."""
+        """renovate.json and all matched pip locks in the live worktree pass without network."""
         self.assertEqual(validate_repository(), [])
 
     def test_live_expected_locks_pass_directly(self) -> None:
         """All four expected locks pass index-mode, header, option, source and lock checks directly."""
         tracked = tracked_files(ROOT)
-        for lock_path in EXPECTED_LOCKS:  # bound: three expected lock paths
+        for lock_path in EXPECTED_LOCKS:  # bound: len(EXPECTED_LOCKS) paths
             with self.subTest(lock_path=lock_path):
                 self.assertEqual(check_lock(lock_path, tracked), [])
 
@@ -1517,8 +1517,8 @@ class Negative(unittest.TestCase):
             ["requirements-test.txt"],
             [*EXPECTED_LOCKS, ".config/reuse/requirements.txt"],
             ["**/requirements*.txt"],
-            ["/requirements(-test)?\\.txt$/", SEMGREP_LOCK, GE_MCP_LOCK],
-            [SEMGREP_LOCK, TEST_LOCK, TEST_LOCK],
+            ["/requirements(-test)?\\.txt$/", SEMGREP_LOCK, GE_MCP_LOCK, DOCS_LOCK],
+            [SEMGREP_LOCK, TEST_LOCK, TEST_LOCK, DOCS_LOCK],
             "requirements-test.txt",
         )
         for names in cases:  # bound: six wrong matchFileNames cases

@@ -50,8 +50,15 @@ an earlier claim until fresh custody is recorded). Version 0.1.0's manual
 player view uses claimant `"player"` only, binds no key to `cancel` or
 `handOff`, and records no custody observations.
 
+A claimant other than `player` appears by name. Cancelling an add prompt
+clears the refusal message. The board checks the job count before opening
+the form and checks for a free job number after the fourth answer. Running
+out of numbers closes the form.
+
 ## Limits and number rules
 
+- **Quantity range:** A trailing separator (`12.` or `12,`) is valid. The form
+  rejects values that overflow to infinity.
 - **Jobs on the board at once:** `256` (`JobBoard.MAX_JOBS`). Finished jobs can
   be cleared as often as you like.
 - **Jobs drawn on screen at once:** `12` (`BoardView.MAX_LINES`), scrolling
@@ -89,30 +96,30 @@ The board is stored as `faeJobBoard.xml` in the savegame folder when you save
 the game. A second file beside it, `faeJobBoardPrevious.xml`, keeps the board
 of the save before.
 
-Before overwriting `faeJobBoard.xml`, the mod copies a readable existing
-`faeJobBoard.xml` into `faeJobBoardPrevious.xml` and reads every written file
-back to check that its stored jobs and retired IDs match the board in memory.
-If writing `faeJobBoard.xml` fails while `faeJobBoard.xml` still holds the
-earlier board, the mod puts the older board back into
-`faeJobBoardPrevious.xml`. A new savegame that has no folder on disk yet starts
-with an empty board.
+### Loading a career
 
-If `faeJobBoard.xml` is missing or damaged, the mod loads the board from the
-second file, if that one can be read. Check the jobs: the last changes may be
-gone.
+- A new career without a folder starts with an empty board. If the game cannot
+  supply valid mission information, the board starts empty with a warning.
+  Until this session has written its own board, FAE protects existing files
+  it could not inspect. Without `delete` or `fileExists`, saving is disabled.
+- A missing or damaged file, including a checksum mismatch, lets FAE try
+  the previous board. Check your jobs after recovery. Recent changes may be missing.
+- A different format version in the main file rules out that fallback.
+  If the format differs or no existing board can be read, the board stays
+  closed and FAE writes neither file for the rest of the session. Copy both
+  files out of the save folder and leave without saving. The game may remove
+  extra files when it saves.
 
-A board file whose content does not match the checksum stored in it counts as
-damaged. So a file you edit by hand is refused, or replaced by the second one.
+### Saving an open board
 
-If a saved board is there and neither file can be read, or if
-`faeJobBoard.xml` comes from another format version (such as a newer version of
-the mod), the board stays closed for that session and the mod writes over
-neither file (unless this session itself wrote the failed `faeJobBoard.xml`, in
-which case saving again can replace it without copying it over
-`faeJobBoardPrevious.xml`). The game itself may remove extra files when it
-saves. So copy `faeJobBoard.xml` and `faeJobBoardPrevious.xml` out of the
-savegame folder before the game saves again, then leave without saving;
-`log.txt` names the reason.
+FAE copies a readable board to the previous file before replacing the main
+file. It reads each write back and checks the jobs and retired IDs. If the
+backup fails, it leaves the main file alone and tries to restore the older backup.
+
+If writing the main file fails but leaves its original board intact, FAE tries
+to restore the older backup. If that fails and the backup matches neither board,
+FAE tries once to write the intact board to the backup. A later save may replace
+a failed file this session wrote. FAE keeps an unverified write out of the backup.
 
 The mod also says this in one line on the screen, above the place of the board,
 also while the board is closed. There are four such lines: the board was not

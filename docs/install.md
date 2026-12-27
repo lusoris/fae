@@ -3,11 +3,10 @@
 FAE adds a job board to Farming Simulator 25. You write down a transport job,
 claim it, do it yourself and tick it off. The board is saved with your game.
 
-**Not proven yet:** no one has loaded the packaged mod in the game so far, so it
-is not proven on version 1.26, the one it is written for. No release has been
-published, so there is nothing to download. The open check is
-[issue 237](https://github.com/lusoris/fae/issues/237). Make a copy of your
-savegame before you try it.
+**Build from source.** There is no published release yet. In a new
+single-player career on FS25 1.26.0.0, the game loaded the packaged mod
+and restored a job after saving and reloading. Back up your save before trying it.
+[Issue 237](https://github.com/lusoris/fae/issues/237) tracks the remaining checks.
 
 ## What you need
 

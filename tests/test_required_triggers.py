@@ -1033,9 +1033,9 @@ def _has_write_permission(permissions: object) -> bool:
 
 
 def _sibling_push_only_fault(job: dict, workflow_permissions: object) -> str | None:
-    """Require an allowed exact push-only if on a sibling job with environment or effective write permissions."""
+    """Require an allowed exact push-only if when a sibling deploys or its permissions may allow writes."""
     effective_perms = job["permissions"] if "permissions" in job else workflow_permissions
-    if "environment" not in job and not _has_write_permission(effective_perms):
+    if effective_perms is not None and "environment" not in job and not _has_write_permission(effective_perms):
         return None
     job_if = job.get("if")
     if type(job_if) is str and job_if in ALLOWED_SIBLING_IFS:
@@ -1884,6 +1884,12 @@ class RequiredTriggerTest(unittest.TestCase):
             [f"pages.yml:126: jobs.deploy.concurrency.cancel-in-progress: {SIBLING_CANCEL_FAULT}", missing],
         )
 
+    def test_sibling_with_unspecified_permissions_needs_push_guard(self) -> None:
+        """Repository defaults can grant writes when neither scope specifies permissions."""
+        self.assertEqual(_sibling_push_only_fault({}, None), SIBLING_PUSH_ONLY_FAULT)
+        self.assertIsNone(_sibling_push_only_fault({}, {}))
+        self.assertIsNone(_sibling_push_only_fault({"permissions": {}}, None))
+
     def test_sibling_push_only_rule_triggers_on_environment_or_write_alone(self) -> None:
         """Either environment alone or write permission alone requires an allowed push-only if on a sibling job."""
         text = _read_workflow_text(WORKFLOWS / "pages.yml")
@@ -1995,6 +2001,17 @@ class RequiredTriggerTest(unittest.TestCase):
     def test_pages_newest_merge_script_matches_deploy_and_checks_main_head(self) -> None:
         """Extract newest run text from pages.yml, assert deploy matches, and replay head/old/missing cases."""
         doc = load_unique_yaml(_read_workflow_text(WORKFLOWS / "pages.yml"))
+        jobs = doc["jobs"]
+        push = "github.event_name == 'push'"
+        self.assertEqual(doc["on"]["push"]["branches"], ["main"])
+        self.assertEqual(jobs["newest"]["if"], push)
+        self.assertEqual(jobs["newest"]["outputs"]["current"], "${{ steps.newest.outputs.current }}")
+        self.assertEqual(jobs["deploy"]["if"], push + " && needs.newest.outputs.current == 'true'")
+        self.assertEqual(jobs["deploy"]["concurrency"], {"group": "pages-deploy", "cancel-in-progress": False})
+        steps = jobs["build"]["steps"]
+        self.assertEqual([s.get("if") for s in steps if s.get("name") == "Upload Pages artifact"], [push])
+        self.assertTrue(any("--only-binary=:all:" in s.get("run", "") and
+                            "-r .config/docs/requirements.txt" in s["run"] for s in steps))
         newest_step = doc["jobs"]["newest"]["steps"][0]
         deploy_step = doc["jobs"]["deploy"]["steps"][0]
         self.assertEqual(newest_step["id"], "newest")
@@ -2325,7 +2342,7 @@ class RequiredTriggerTest(unittest.TestCase):
 
     def test_missing_matrix_key_preserves_sibling_credit(self) -> None:
         """Report a missing key in a later row and still credit a sibling in either job order."""
-        test = FIXTURE_JOB | {"name": "Test ${{ matrix.language }}"}
+        test = FIXTURE_JOB | {"permissions": {}, "name": "Test ${{ matrix.language }}"}
         build = FIXTURE_JOB | {"name": "Build"}
         matrix = {"include": [{"language": "Linux"}, {"build-mode": "none"}]}
         for ids in (("test", "build"), ("build", "test")):

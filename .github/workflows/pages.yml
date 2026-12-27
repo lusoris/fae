@@ -64,7 +64,7 @@ jobs:
           venv="$RUNNER_TEMP/fae-docs"
           python3 -I -m venv "$venv"
           "$venv/bin/python" -I -m pip install \
-            --require-hashes -r .config/docs/requirements.txt
+            --require-hashes --only-binary=:all: -r .config/docs/requirements.txt
           "$venv/bin/mkdocs" build --strict
           python3 -I -B tools/site_check/check.py build/site
           python3 -I -B -m unittest discover -s tests -p test_site_check.py

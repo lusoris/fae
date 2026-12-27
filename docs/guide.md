@@ -3,8 +3,7 @@
 The board is a list you keep by hand while you play single player. It does not
 drive, does not check what you loaded and does not pay you.
 
-The packaged mod has not been tried inside Farming Simulator 25 yet; see the
-[roadmap](roadmap.md) for the current state.
+See the [roadmap](roadmap.md) for the in-game test results.
 
 ## Default keys
 

@@ -39,7 +39,7 @@ python3 tools/release_pack/pack.py --out dist
 
 <div class="fae-status" markdown>
 
-**Nobody has tried the packaged mod in the game yet**, so copy your savegame first. There is no download yet; the three commands above build the mod as `dist/FS25_FAE.zip`. It is made for single-player on PC, game version 1.26. [Issue 237](https://github.com/lusoris/fae/issues/237) tracks the first try in the game.
+**Try it in a new single-player career.** The three commands above build `dist/FS25_FAE.zip`. On PC, Farming Simulator 25 version 1.26.0.0 loaded the ZIP and restored a job after saving and reloading the career. Back up an existing save before testing. [Issue 237](https://github.com/lusoris/fae/issues/237) tracks the remaining checks.
 
 </div>
 
@@ -62,7 +62,7 @@ python3 tools/release_pack/pack.py --out dist
 
     ---
 
-    - Single-player job board for PC, written for game version 1.26 (not proven in the game yet).
+    - Single-player job board for PC, tested through save and reload on version 1.26.0.0.
     - Add up to 256 jobs at once: cargo, quantity, source and destination.
     - Claim, start, finish or hand back each job by hand, and clear finished jobs.
     - Saved in the savegame folder with a backup file from the save before and a checksum check.
@@ -72,7 +72,7 @@ python3 tools/release_pack/pack.py --out dist
 
     ---
 
-    - No published release download yet, and not loaded inside the game yet ([issue 237](https://github.com/lusoris/fae/issues/237)).
+    - Build from source until the first release is available.
     - Does not drive vehicles, guide you on the map or run helpers.
     - Does not check what cargo you loaded and does not pay money.
     - Does not run in multiplayer.

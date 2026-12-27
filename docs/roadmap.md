@@ -15,9 +15,13 @@ and the [issue list](https://github.com/lusoris/fae/issues).
 - The manual single-player job board (`lua/fae/` and `mod/`) and the release
   packer (`tools/release_pack/pack.py`) are in the repository.
 - Automated tests run outside the game against stubbed game calls.
-- Nobody has loaded the packaged mod inside Farming Simulator 25 yet;
-  [issue 237](https://github.com/lusoris/fae/issues/237) tracks that check.
-- No release exists yet, so there is nothing to download on the releases page.
+- On 27 December 2026, FS25 1.26.0.0 under Proton loaded the ZIP built from
+  `c37a81e50d41` in a new single-player career. The game reported ModDesc 117,
+  accepted the mod’s descriptor version 104 and logged `FAE: job board ready, 0 jobs`.
+  After adding a job, saving and returning to the menu, the same career
+  reloaded with one job. The board file stayed unchanged during reload.
+  [Issue 237](https://github.com/lusoris/fae/issues/237) tracks the remaining checks.
+- The first release is still in preparation.
 
 ## 0.1.0
 
