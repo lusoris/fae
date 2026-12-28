@@ -141,15 +141,16 @@ def install_pip_check_script() -> str:
     return textwrap.dedent(raw_body) + "\n"
 
 
-def step_expected_conflicts() -> list[tuple[str, str]]:
-    """Extract the expected (package, conflict line) pairs from the install step script."""
+def step_expected_requirements() -> list[tuple[str, str]]:
+    """Extract the literal (package, requirement) pairs from EXPECTED_REQUIREMENTS in the install step."""
     script = install_pip_check_script()
-    constants = dict(re.findall(r'(\w+_conflict) = b"([^"\n]+)"', script))
-    matches = re.findall(r'\("([a-z0-9]+)", (\w+_conflict)\)', script)
+    block = re.search(r"EXPECTED_REQUIREMENTS = \((.+?)\)\n", script)
+    if block is None:
+        raise AssertionError("EXPECTED_REQUIREMENTS tuple is missing from install step script")
+    matches = re.findall(r'\("([a-z0-9]+)", "([^"\n]+)"\)', block.group(1))
     if not matches or len(matches) > 16:
-        raise AssertionError(f"unexpected expected-pair matches: {matches!r}")
-    # The step declares at most 16 expected override conflict pairs.
-    return [(name, constants[symbol]) for name, symbol in matches]
+        raise AssertionError(f"unexpected expected-requirement matches: {matches!r}")
+    return matches
 
 
 def run_install_pip_check(
@@ -160,7 +161,8 @@ def run_install_pip_check(
 ) -> subprocess.CompletedProcess[str]:
     """Run the install step's inline Python against a POSIX #! venv-python stub and fixture overrides.txt.
 
-    Requires POSIX (os.name == 'posix') because the inline script launches venv-python directly as an executable.
+    The stub refuses inherited GIT_ variables, a second pip list call, and unknown argv. Requires POSIX
+    (os.name == 'posix') because the inline script launches venv-python directly as an executable.
     """
     script = install_pip_check_script()
     installed = list(DEFAULT_INSTALLED_PACKAGES) if packages is None else packages
@@ -181,9 +183,14 @@ def run_install_pip_check(
             "# The comprehension visits at most len(os.environ) inherited variables.\n"
             "if [key for key in os.environ if key.startswith('GIT_')]:\n"
             "    raise SystemExit('inherited GIT_ variable reached venv python')\n"
-            "payload = json.loads((pathlib.Path(__file__).parent / 'outcome.json').read_text(encoding='utf-8'))\n"
+            "root = pathlib.Path(__file__).parent\n"
+            "payload = json.loads((root / 'outcome.json').read_text(encoding='utf-8'))\n"
             "pip_list_argv = ['-I', '-m', 'pip', 'list', '--format=json', '--disable-pip-version-check']\n"
             "if sys.argv[1:] == pip_list_argv:\n"
+            "    marker = root / 'pip-list.called'\n"
+            "    if marker.exists():\n"
+            "        raise SystemExit('pip list called more than once')\n"
+            "    marker.write_text('1', encoding='utf-8')\n"
             "    sys.stdout.write(json.dumps(payload['packages']) + '\\n')\n"
             "    sys.stdout.flush()\n"
             "    raise SystemExit(0)\n"
@@ -790,20 +797,92 @@ class SemgrepScopeTests(unittest.TestCase):
                 )
                 self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (1, "", expected))
 
+    @posix_stub
+    def test_install_pip_check_accepts_updated_semgrep_version(self) -> None:
+        """Exit 0 with empty output when pip list and both conflict lines name 1.189.0 in either order."""
+        packages = [
+            {"name": "semgrep", "version": "1.189.0"},
+            {"name": "mcp", "version": "1.30.0"},
+            {"name": "wcmatch", "version": "13.0"},
+        ]
+        conflicts = [
+            "semgrep 1.189.0 has requirement mcp==1.29.0, but you have mcp 1.30.0.",
+            "semgrep 1.189.0 has requirement wcmatch~=8.3, but you have wcmatch 13.0.",
+        ]
+        # Check both conflict orderings for the updated Semgrep version.
+        for lines in (conflicts, list(reversed(conflicts))):
+            with self.subTest(lines=lines):
+                completed = run_install_pip_check(1, lines, packages=packages)
+                self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (0, "", ""))
+
+    @posix_stub
+    def test_install_pip_check_rejects_mismatched_semgrep_version_or_requirement(self) -> None:
+        """Exit 1 as unexpected when conflict lines name a different Semgrep version or requirement."""
+        installed_189 = [
+            {"name": "semgrep", "version": "1.189.0"},
+            {"name": "mcp", "version": "1.30.0"},
+            {"name": "wcmatch", "version": "13.0"},
+        ]
+        mcp_189 = "semgrep 1.189.0 has requirement mcp==1.29.0, but you have mcp 1.30.0."
+        wcmatch_189 = "semgrep 1.189.0 has requirement wcmatch~=8.3, but you have wcmatch 13.0."
+        cases = (
+            (installed_189, [MCP_CONFLICT, WCMATCH_CONFLICT]),
+            (list(DEFAULT_INSTALLED_PACKAGES), [mcp_189, wcmatch_189]),
+            (installed_189, [MCP_CONFLICT]),
+            (installed_189, ["semgrep 1.189.0 has requirement mcp==1.29.1, but you have mcp 1.30.0.", wcmatch_189]),
+            (installed_189, [mcp_189, "semgrep 1.189.0 has requirement wcmatch~=8.4, but you have wcmatch 13.0."]),
+        )
+        # The fixture matrix covers three version-mismatch cases and two changed-requirement cases.
+        for packages, lines in cases:
+            with self.subTest(lines=lines):
+                completed = run_install_pip_check(1, lines, packages=packages)
+                # Each fixture case supplies at most two conflict lines.
+                raw_lines = [line.encode("utf-8") for line in lines]
+                expected = f"Unexpected pip check result (exit 1): {raw_lines!r}\n"
+                self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (1, "", expected))
+
+    @posix_stub
+    def test_install_pip_check_rejects_absent_or_empty_semgrep_in_pip_list(self) -> None:
+        """Exit 1 naming absent semgrep when omitted from pip list, and reject blank semgrep versions."""
+        overrides_only = [{"name": "mcp", "version": "1.30.0"}, {"name": "wcmatch", "version": "13.0"}]
+        absent = run_install_pip_check(1, [MCP_CONFLICT, WCMATCH_CONFLICT], packages=overrides_only)
+        self.assertEqual(
+            (absent.returncode, absent.stdout, absent.stderr),
+            (1, "", "Package semgrep is absent from pip list.\n"),
+        )
+        # Check both empty and whitespace-only semgrep version entries in pip list.
+        for bad_version in ("", " "):
+            bad_row = {"name": "semgrep", "version": bad_version}
+            with self.subTest(bad_version=bad_version):
+                completed = run_install_pip_check(
+                    1, [MCP_CONFLICT, WCMATCH_CONFLICT], packages=[bad_row, *overrides_only],
+                )
+                self.assertEqual(
+                    (completed.returncode, completed.stdout, completed.stderr),
+                    (1, "", f"Unexpected pip list entry: {bad_row!r}\n"),
+                )
+
     def test_repository_overrides_match_install_step_expectations(self) -> None:
-        """The real overrides.txt parses to the step's expected names and conflict-string pins."""
-        raw_lines = OVERRIDES.read_text(encoding="utf-8").splitlines()
+        """Real overrides.txt pins match the step's expected packages and literal specs without a Semgrep version."""
+        overrides_text = OVERRIDES.read_text(encoding="utf-8")
+        raw_lines = overrides_text.splitlines()
         self.assertLessEqual(len(raw_lines), 64)
         # Filter the at most 64 lines in overrides.txt to non-blank non-comment pins.
         pin_lines = [s for line in raw_lines if (s := line.strip()) and not s.startswith("#")]
         # Split each active pin line in overrides.txt on its exact == operator.
         pins = [tuple(line.split("==")) for line in pin_lines]
-        expected_pairs = step_expected_conflicts()
+        expected_requirements = step_expected_requirements()
+        self.assertEqual(expected_requirements, [("mcp", "mcp==1.29.0"), ("wcmatch", "wcmatch~=8.3")])
         # Pair each parsed override with its conflict suffix.
         observed = [(name, f"you have {name} {version}.") for name, version in pins]
-        # Pair each expected conflict string with its trailing installed-version clause.
-        declared = [(name, conflict.rsplit(", but ", 1)[1]) for name, conflict in expected_pairs]
+        # Pair each of the two expected requirements with its default-fixture trailing pin clause.
+        declared = [
+            (name, conflict.rsplit(", but ", 1)[1])
+            for (name, _), conflict in zip(expected_requirements, (MCP_CONFLICT, WCMATCH_CONFLICT), strict=True)
+        ]
         self.assertEqual(observed, declared)
+        self.assertIsNone(re.search(r"(?i)\bsemgrep\s+[0-9]+\.[0-9]+", overrides_text))
+        self.assertIsNone(re.search(r"(?i)\bsemgrep\s+[0-9]+\.[0-9]+", install_step()))
 
     def test_shebang_stub_tests_use_posix_stub(self) -> None:
         """Match @posix_stub to bounded test_* ASTs: run_install_pip_check, or chmod with #! and PATH or subprocess."""

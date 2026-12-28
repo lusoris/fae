@@ -57,18 +57,21 @@ jobs:
           python3 -I -m venv "$RUNNER_TEMP/fae-semgrep"
           venv_python="$RUNNER_TEMP/fae-semgrep/bin/python"
           # .config/semgrep/overrides.txt selects mcp 1.30.0 (CVE-2026-115563) and wcmatch 13.0 (CVE-2026-132276)
-          # over Semgrep 1.188.0's mcp==1.29.0 and wcmatch~=8.3 requirements.
-          # The install uses --no-deps because pip's resolver rejects overriding Semgrep 1.188.0's requirements.
+          # over Semgrep's mcp==1.29.0 and wcmatch~=8.3 requirements.
+          # The install uses --no-deps because pip's resolver rejects overriding Semgrep's requirements.
           # Requiring wheels prevents pip from installing unhashed build dependencies for source archives.
           "$venv_python" -I -m pip install --require-hashes --no-deps --only-binary=:all: \
             -r .config/semgrep/requirements.txt
-          # Verify .config/semgrep/overrides.txt against pip list before running pip check: malformed lines
-          # or override-name drift fail naming the line or package, and a missing or mismatched pin fails as
-          # a lock regression saying to regenerate .config/semgrep/requirements.txt with --override.
-          # With both pins proven installed, accept exit 1 with the mcp and wcmatch conflict lines in either
-          # order. Only then does exit 1 with one of those lines name the other override to remove, or exit 0
-          # with the single clean line say to remove .config/semgrep/overrides.txt and this check and install
-          # without --no-deps; a missing dependency, duplicate line or other output fails as unexpected.
+          # Verify .config/semgrep/overrides.txt and the installed semgrep package against pip list before
+          # running pip check: malformed lines or override-name drift fail naming the line or package, an
+          # absent semgrep package fails directly, and a missing or mismatched pin fails as a lock regression
+          # saying to regenerate .config/semgrep/requirements.txt with --override.
+          # With semgrep and both pins proven installed, build the expected mcp==1.29.0 and wcmatch~=8.3
+          # conflict lines from the installed semgrep version and overrides.txt pins, and accept exit 1 with
+          # both lines in either order. Only then does exit 1 with one of those lines name the other override
+          # to remove, or exit 0 with the single clean line say to remove .config/semgrep/overrides.txt and
+          # this check and install without --no-deps; a missing dependency, duplicate line or other output
+          # fails as unexpected.
           python3 -I - "$venv_python" <<'PY'
           import json
           import os
@@ -79,6 +82,7 @@ jobs:
 
           OVERRIDES_PATH = pathlib.Path(".config/semgrep/overrides.txt")
           OVERRIDE_RE = re.compile(r"([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)==([0-9][A-Za-z0-9._!+-]*)\Z")
+          EXPECTED_REQUIREMENTS = (("mcp", "mcp==1.29.0"), ("wcmatch", "wcmatch~=8.3"))
           MAX_OVERRIDE_LINES = 64
           MAX_PACKAGES = 1024
           # The comprehension visits at most len(os.environ) inherited variables.
@@ -117,8 +121,16 @@ jobs:
               return pins
 
 
+          def clean_field(row: dict[object, object], key: str) -> str:
+              """Extract a non-empty stripped string field from one pip list JSON object."""
+              value = row.get(key)
+              if not isinstance(value, str) or not value or value != value.strip():
+                  raise SystemExit(f"Unexpected pip list entry: {row!r}")
+              return value
+
+
           def installed_versions() -> dict[str, str]:
-              """Read installed package versions from the isolated venv."""
+              """Read non-empty stripped package versions from the isolated venv within MAX_PACKAGES."""
               listed = run_venv(
                   [sys.argv[1], "-I", "-m", "pip", "list", "--format=json", "--disable-pip-version-check"],
               )
@@ -135,17 +147,17 @@ jobs:
               for row in rows:
                   if not isinstance(row, dict):
                       raise SystemExit(f"Unexpected pip list entry: {row!r}")
-                  name = row.get("name")
-                  version = row.get("version")
-                  if not isinstance(name, str) or not isinstance(version, str):
-                      raise SystemExit(f"Unexpected pip list entry: {row!r}")
-                  versions[name] = version
+                  versions[clean_field(row, "name")] = clean_field(row, "version")
               return versions
 
 
-          def verify_overrides(expected_names: tuple[str, ...]) -> None:
-              """Require overrides.txt to name the expected packages and match the installed venv."""
+          def verify_overrides(
+              requirements: tuple[tuple[str, str], ...],
+          ) -> tuple[tuple[str, bytes], ...]:
+              """Verify overrides.txt and pip list for semgrep and pins; return expected conflict pairs."""
               pins = parse_overrides(OVERRIDES_PATH)
+              # Collect the two expected override package names.
+              expected_names = tuple(name for name, _ in requirements)
               expected_set = set(expected_names)
               missing = sorted(expected_set - pins.keys())
               extra = sorted(pins.keys() - expected_set)
@@ -158,6 +170,9 @@ jobs:
                   detail = "; ".join(parts)
                   raise SystemExit(f"{OVERRIDES_PATH} overrides do not match expected packages ({detail}).")
               installed = installed_versions()
+              semgrep_version = installed.get("semgrep")
+              if not semgrep_version:
+                  raise SystemExit("Package semgrep is absent from pip list.")
               # Check each of the two expected override packages against pip list.
               for name in expected_names:
                   pinned = pins[name]
@@ -168,13 +183,18 @@ jobs:
                           f"Semgrep lock regressed: {OVERRIDES_PATH} pins {name} {pinned}, found {found}. "
                           f"Regenerate .config/semgrep/requirements.txt with --override {OVERRIDES_PATH}."
                       )
+              # Build the two expected pip check conflict lines from installed semgrep and parsed override pins.
+              return tuple(
+                  (
+                      name,
+                      f"semgrep {semgrep_version} has requirement {requirement}, "
+                      f"but you have {name} {pins[name]}.".encode("utf-8"),
+                  )
+                  for name, requirement in requirements
+              )
 
 
-          mcp_conflict = b"semgrep 1.188.0 has requirement mcp==1.29.0, but you have mcp 1.30.0."
-          wcmatch_conflict = b"semgrep 1.188.0 has requirement wcmatch~=8.3, but you have wcmatch 13.0."
-          expected = (("mcp", mcp_conflict), ("wcmatch", wcmatch_conflict))
-          # Collect the two expected override package names.
-          verify_overrides(tuple(name for name, _ in expected))
+          expected = verify_overrides(EXPECTED_REQUIREMENTS)
           result = run_venv([sys.argv[1], "-I", "-m", "pip", "check"])
           # Collect the two expected conflict lines.
           expected_lines = [conflict for _, conflict in expected]
