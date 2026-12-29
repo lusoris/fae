@@ -32,7 +32,7 @@ local PREVIOUS = DIRECTORY .. "/faeJobBoardPrevious.xml"
 local TEMP_PATH = TEMP_DIRECTORY .. "/faeJobBoard.xml"
 local TEMP_PREVIOUS = TEMP_DIRECTORY .. "/faeJobBoardPrevious.xml"
 local LEAVE_HINT = "; the job board and saving are off; "
-    .. "copy the file before the game saves, then leave without saving to keep it"
+    .. "a career save carries the file over unchanged; back it up before you repair or remove it"
 
 --- Read the shipped FaeBoardDialog.xml once so the GUI stub binds the real element ids and cell attributes.
 local function readDialogLayout()
@@ -2606,6 +2606,35 @@ case("key help shows only the open key when the menu dialog is in use", function
     local textWorld = newWorld(nil, noGui)
     start(textWorld)
     expectEqual(#textWorld.visibility, 0, "text board makes no visibility call")
+end)
+
+case("key help hides other keys when no board view is loaded", function()
+    local ids, allTrue = {}, {}
+    for index, action in ipairs(ACTION_ORDER) do -- bound: eight actions
+        ids[action] = "id-" .. index
+        allTrue[action] = true
+    end
+    local files = twiceSaved()
+    files[PATH], files[PREVIOUS] = {}, {}
+    local refusedWorld = newWorld(files, function(w) w.eventIds, w.registered = copy(ids), copy(allTrue) end)
+    start(refusedWorld)
+    expectEqual(refusedWorld.mod.state.view, nil, "no view after refused load")
+    expectEqual(refusedWorld.mod.state.dialog, nil, "no dialog after refused load")
+    expectEqual(#refusedWorld.visibility, 8, "refused load eight visibility calls")
+    for index, action in ipairs(ACTION_ORDER) do -- bound: eight actions
+        expectEqual(refusedWorld.visibility[index].id, "id-" .. index, "refused " .. action .. " id")
+        expectEqual(refusedWorld.visibility[index].visible, action == "FAE_BOARD_TOGGLE",
+            "refused " .. action .. " visible")
+    end
+    refusedWorld.mod:deleteMap()
+    refusedWorld.visibility = {}
+    refusedWorld.gameRegister(newComponent())
+    expectEqual(refusedWorld.mod.state, nil, "nil state after deleteMap")
+    expectEqual(#refusedWorld.visibility, 8, "nil state eight visibility calls")
+    for index, action in ipairs(ACTION_ORDER) do -- bound: eight actions
+        expectEqual(refusedWorld.visibility[index].visible, action == "FAE_BOARD_TOGGLE",
+            "nil state " .. action .. " visible")
+    end
 end)
 
 case("unread board toggle hides and shows the notice again while keeping the board off", function()

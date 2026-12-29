@@ -252,10 +252,14 @@ function BoardView.cancelAdd(view)
     return true
 end
 
---- Read a quantity with a decimal comma or point. Returns a finite number above zero, or nil.
+--- Read a quantity with a decimal comma or point, refusing ambiguous three-decimal groups such as 5,000 or 12.000.
+-- Returns a finite number above zero, or nil.
 local function quantityOf(text)
     local plain = string.gsub(text, ",", ".")
     if not (string.match(plain, "^%d+%.?%d*$") or string.match(plain, "^%.%d+$")) then
+        return nil
+    end
+    if string.match(plain, "^[1-9]%d?%d?%.%d%d%d$") then
         return nil
     end
     local number = tonumber(plain)

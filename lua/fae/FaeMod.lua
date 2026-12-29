@@ -29,8 +29,8 @@
 -- format version included), saving into another folder carries each file that was there at load with copyFile when
 -- absent there (logging one line naming the source file and savegameBackup on failure) and writes no board.
 -- The shell guards network updates separately from guidance, drawing and saving. When the menu dialog
--- is in use, only the open key and the helper key stay visible in the game's key
--- help. A board that was not read, cannot be saved or came from the second file is said in one line on screen while
+-- is in use, only the open key and the helper key stay visible in the game's key help; when no board view is
+-- loaded, only the open key does. A board that was not read, cannot be saved or came from the second file is said in one line on screen while
 -- the board is closed (and above the fallback text board), and in the menu dialog's message line when opened, until
 -- the toggle key hides it; when no board view is loaded, the toggle key toggles the unread-board notice on and off.
 -- Hosts reopen saved player: and helper claims through SharedBoard and AutoShell. Without AutoShell or
@@ -356,7 +356,7 @@ local function load(client)
         Mod.state.notice = NOT_LOADED
         log("FAE: " .. path .. " was not read: " .. tostring(reason)
             .. "; the job board and saving are off; "
-            .. "copy the file before the game saves, then leave without saving to keep it")
+            .. "a career save carries the file over unchanged; back it up before you repair or remove it")
         return
     end
     ready(snapshot, true, false, stored)
@@ -1064,7 +1064,9 @@ end
 
 --- Register the board's input actions in whatever context the game has open; opening or closing one here would
 -- move the game's later registrations. `component` is the target, so the game's removal of the component's events
--- takes these too. When the menu dialog is in use, only `FAE_BOARD_TOGGLE` and `FAE_HELPER` stay visible in key help.
+-- takes these too. When the menu dialog is in use, only `FAE_BOARD_TOGGLE` and `FAE_HELPER` stay visible in the
+-- game's key help; with no board view loaded, only `FAE_BOARD_TOGGLE` does. Text-board fallback with a loaded view
+-- leaves all eight actions visible.
 local function registerActions(component)
     local binding = g_inputBinding
     local what = "the key controls"
@@ -1075,8 +1077,9 @@ local function registerActions(component)
     if not present(binding.registerActionEvent, "g_inputBinding.registerActionEvent", what) then
         return
     end
-    local menu = Mod.state ~= nil and Mod.state.dialog ~= nil
-    local canHide = menu and present(
+    local hideOthers = Mod.state == nil or Mod.state.view == nil or Mod.state.dialog ~= nil
+    local helperUsable = Mod.state ~= nil and Mod.state.view ~= nil
+    local canHide = hideOthers and present(
         binding.setActionEventTextVisibility, "g_inputBinding.setActionEventTextVisibility", "hiding key help"
     )
     for _, action in ipairs(ACTIONS) do -- bound: eight actions
@@ -1089,7 +1092,9 @@ local function registerActions(component)
             if registered == false then
                 refused(name)
             elseif canHide and eventId ~= nil then
-                binding:setActionEventTextVisibility(eventId, name == "FAE_BOARD_TOGGLE" or name == "FAE_HELPER")
+                binding:setActionEventTextVisibility(
+                    eventId, name == "FAE_BOARD_TOGGLE" or (helperUsable and name == "FAE_HELPER")
+                )
             end
         end)
     end

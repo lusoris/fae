@@ -165,6 +165,30 @@ case("a bad quantity or a blank text is refused and the field asked again", func
     end
 end)
 
+case("ambiguous three-decimal groups are refused while unambiguous decimals pass", function()
+    local view = viewWith(0)
+    assert(View.startAdd(view))
+    assert(View.answer(view, "Wheat"))
+    local ambiguous = { "5,000", "5.000", "12,000", "12.000", "1,250", "1.250", "125,000", "125.000" }
+    for _, text in ipairs(ambiguous) do -- bound: eight ambiguous texts
+        expectRefused("fae_reason_quantity", View.answer(view, text))
+        expectEqual(View.field(view), "quantity", "quantity again after " .. text)
+    end
+    assert(View.cancelAdd(view))
+    local accepted = {
+        { "0,125", 0.125 }, { "0.125", 0.125 },
+        { "2,5", 2.5 }, { "2.5", 2.5 },
+        { "2,50", 2.5 }, { "2.50", 2.5 },
+        { "5000", 5000 },
+        { "5000,125", 5000.125 }, { "5000.125", 5000.125 },
+        { "1,2500", 1.25 }, { "1.2500", 1.25 },
+    }
+    for index, pair in ipairs(accepted) do -- bound: eleven accepted quantities
+        expectEqual(fill(view, "C" .. index, pair[1]), "added", "accepted " .. pair[1])
+        expectEqual(Board.get(view.board, "job-" .. index).quantity, pair[2], "value " .. pair[1])
+    end
+end)
+
 case("cancel drops the form", function()
     local view = viewWith(0)
     expectRefused("fae_reason_not_adding", View.cancelAdd(view))
