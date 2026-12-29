@@ -2,6 +2,7 @@
 -- SPDX-License-Identifier: EUPL-1.2
 
 --- Specification of lua/fae/FaeMod.lua and lua/fae/BoardDialog.lua, run outside the game against stubbed globals.
+-- Two mod environments exchange registered events through queued byte counts and strings.
 -- usage: lua5.1 fae_mod_spec.lua <JobLifecycle.lua> <JobBoard.lua> <Receipts.lua> <BoardSave.lua>
 --        <SharedBoard.lua> <BoardView.lua> <BoardEvents.lua> <BoardDialog.lua> <FaeMod.lua>
 -- Output and exit status come from tests/lua/spec_harness.lua.
@@ -12,7 +13,7 @@ local Receipts = dofile(arg[3])
 dofile(arg[4])
 dofile(arg[5])
 local View = dofile(arg[6])
-dofile(arg[7])
+local Events = dofile(arg[7])
 dofile(arg[8])
 local modPath = arg[9]
 assert(loadfile(modPath))
@@ -379,6 +380,26 @@ local function stubGame(world)
     g_i18n = { getText = function(_, key) return "<" .. key .. ">" end }
 end
 
+local function stubNetwork(world, env)
+    world.classes, world.registrations = {}, 0
+    env.Event = { new = function(mt) return setmetatable({}, mt) end }
+    env.InitEventClass = function(class, name)
+        world.registrations = world.registrations + 1
+        assert(not world.classes[name], "duplicate " .. name)
+        world.classes[name], class.name = class, name
+    end
+    env.streamWriteUInt8 = function(queue, n)
+        assert(n >= 0 and n <= 255 and n % 1 == 0)
+        queue[#queue + 1] = n
+    end
+    env.streamWriteString = function(queue, value)
+        expectEqual(type(value), "string", "wire value")
+        queue[#queue + 1] = value
+    end
+    local function read(queue) return table.remove(queue, 1) end
+    env.streamReadUInt8, env.streamReadString = read, read
+end
+
 --- Return a fresh game world over `files`, run `change` on its stubs, then load FaeMod into it.
 local function newWorld(files, change)
     local world = {
@@ -387,6 +408,8 @@ local function newWorld(files, change)
     }
     stubXml(world)
     stubGame(world)
+    stubNetwork(world, _G)
+    g_server, g_client, FaeBoardEvents = nil, nil, Events
     print = function(text) world.printed[#world.printed + 1] = text end
     FaeMod = nil
     if change then
@@ -3397,6 +3420,359 @@ case("same directory as loaded: copyFile not called", function()
     expectEqual(calls, 1, "different folder skips file already held there")
     expectEqual(world.files["/other/faeJobBoard.xml"].kept, "already-there", "target file untouched")
     expectEqual(world.files["/other/faeJobBoardPrevious.xml"].raw, "second-file", "absent file carried")
+end)
+
+local function host()
+    g_server = {}
+    g_currentMission.userManager = { getUserByUserId = function(_, id) return id == 17 and {} or nil end }
+end
+
+-- The primary mod uses the full stub game. The other has a separate listener, mission and event registry.
+local function connect(w)
+    local other, queue = {}, {}
+    local env = setmetatable({
+        FaeMod = false, g_currentModDirectory = false, g_localPlayer = false,
+        g_currentMission = { missionInfo = {}, playerUserId = 17, userManager = g_currentMission.userManager },
+        g_client = {}, g_server = not g_server and {}, Utils = {}, addModEventListener = function() end,
+        fileExists = function() return false end, print = function() end,
+    }, { __index = _G })
+    env._G = env
+    stubNetwork(other, env)
+    other.mod = setfenv(assert(loadfile(modPath)), env)()
+    other.mod:loadMap("other")
+    local server, client = g_server and w or other, g_server and other or w
+    local up = { getIsServer = function() return true end }
+    local down = { getIsServer = function() return false end }
+    local function enqueue(event, from, to, target)
+        local stream = {}
+        event:writeStream(stream, from)
+        expectEqual(stream[1], #stream - 1, "byte count")
+        queue[#queue + 1] = { class = target.classes[event.name], stream = stream, connection = to }
+    end
+    function up:sendEvent(event) enqueue(event, self, down, server) end
+    function down:sendEvent(event) enqueue(event, self, up, client) end
+    local transport = g_server and env.g_client or g_client
+    transport.getServerConnection = function() return up end
+    w.server, w.client, w.queue = server.mod, client.mod, queue
+end
+
+local function drain(w)
+    for _ = 1, 256 do -- bound: two boards of 117 parts plus requests and answers
+        local packet = table.remove(w.queue, 1)
+        if not packet then return end
+        local event = assert(packet.class).emptyNew()
+        event:readStream(packet.stream, packet.connection)
+        expectEqual(#packet.stream, 0, "consumed")
+    end
+    error("loopback did not drain")
+end
+
+local function clientWorld()
+    loadDrive()
+    local w = newWorld(nil, function(world)
+        stubDrive(world)
+        attachHelper(world)
+        g_client, g_currentMission.playerUserId = {}, 17
+        g_currentMission.userManager = { getUserByUserId = function() return {} end }
+        world.fileCalls = 0
+        local function forbidden()
+            world.fileCalls = world.fileCalls + 1
+            error("client file call")
+        end
+        fileExists, loadXMLFile, createXMLFile = forbidden, forbidden, forbidden
+        saveXMLFile, copyFile = forbidden, forbidden
+    end)
+    start(w)
+    connect(w)
+    return w
+end
+
+local function request(w, action)
+    expectEqual(#w.queue, 1, "single " .. action)
+    expectEqual(w.queue[1].class, w.server.link.ask, "request event")
+    expectEqual(w.queue[1].stream[2], action, "action")
+    drain(w)
+end
+
+local function publish(w)
+    w.server:update(1000)
+    drain(w)
+end
+
+case("single player sends no board events", function()
+    local w = driveWorld(host)
+    expectEqual(w.registrations, 3, "classes ready before join")
+    local sends = 0
+    g_client = { getServerConnection = function() sends = sends + 1 end }
+    g_currentMission.playerUserId = 17
+    for _ = 1, 10 do w.mod:update(1000) end -- bound: ten seconds
+    expectEqual(sends, 0, "no hello")
+    expectEqual(w.mod.link.count, 0, "no recipients")
+    assert(frame(w):find("<fae_drive_to_source>", 1, true))
+end)
+
+case("client load skips files and sends hello on the first update", function()
+    local w = clientWorld()
+    expectEqual(w.fileCalls, 0, "no lookup or load")
+    expectEqual(w.mod.state.client, true, "client")
+    expectEqual(w.mod.state.canSave, false, "save disabled")
+    expectEqual(#Board.list(w.mod.state.view.board), 0, "empty")
+    expectEqual(frame(w), "<fae_notice_waiting>", "waiting")
+    expectEqual(#w.queue, 0, "no early hello")
+    w.mod:update(16)
+    request(w, "hello")
+end)
+
+case("first board refreshes the open dialog and stops hello", function()
+    local w = clientWorld()
+    seedJobs({ mod = w.server }, 2)
+    press(w, "FAE_BOARD_TOGGLE")
+    local dialog = assert(w.gui.current)
+    expectEqual(dialog.messageText.text, "<fae_notice_waiting>", "pending")
+    w.mod:update(16)
+    request(w, "hello")
+    expectEqual(#dialog.jobList.cells, 2, "rows")
+    expectEqual(dialog.jobList.cells[2].attributes.cargo.text, "Cargo2", "second cargo")
+    expectEqual(dialog.messageText.text, "", "cleared")
+    expectEqual(w.mod.state.notice, nil, "no waiting")
+    for _ = 1, 26 do w.mod:update(5000) end -- bound: beyond retry window
+    expectEqual(#w.queue, 0, "no more hello")
+end)
+
+case("client retries hello every five seconds only 24 times and accepts a late board", function()
+    local w = clientWorld()
+    w.mod:update(16)
+    for i = 1, 24 do -- bound: initial hello and 23 retries
+        expectEqual(#w.queue, i, "attempt " .. i)
+        expectEqual(w.queue[i].stream[2], "hello", "request kind")
+        w.mod:update(4999)
+        expectEqual(#w.queue, i, "too early")
+        w.mod:update(1)
+    end
+    for _ = 1, 4 do w.mod:update(5000) end -- bound: four extra intervals
+    expectEqual(#w.queue, 24, "no more attempts")
+    expectEqual(frame(w), "<fae_notice_no_answer>", "timeout")
+    expectEqual(printed(w, "no job board"), 1, "one timeout")
+    press(w, "FAE_BOARD_TOGGLE")
+    drain(w)
+    expectEqual(w.gui.current.messageText.text, "", "late board")
+    expectEqual(w.mod.state.notice, nil, "late answer clears timeout")
+end)
+
+case("client add act release and clear each wait for a server board", function()
+    local w = clientWorld()
+    w.mod:update(16)
+    request(w, "hello")
+    local view = w.mod.state.view
+    addJob(w)
+    request(w, "add")
+    expectEqual(#Board.list(view.board), 0, "pending add")
+    publish(w)
+    local dialog = assert(w.gui.current)
+    expectEqual(#dialog.jobList.cells, 1, "added")
+    for _, action in ipairs({ "claim", "handBack", "claim", "start", "finish" }) do -- bound: five steps
+        local old = Board.get(view.board, "job-1").state
+        if action == "handBack" then dialog:onClickRelease() else dialog:onClickAct() end
+        request(w, action)
+        expectEqual(Board.get(view.board, "job-1").state, old, "pending " .. action)
+        publish(w)
+        local job = Board.get(view.board, "job-1")
+        expectEqual(job.state, Board.get(w.server.state.view.board, "job-1").state, action)
+        assert(job.state ~= old, action .. " accepted")
+    end
+    dialog:onClickClear()
+    request(w, "clear")
+    expectEqual(#Board.list(view.board), 1, "pending clear")
+    publish(w)
+    expectEqual(#dialog.jobList.cells, 0, "cleared")
+end)
+
+case("a host refusal appears on the open client message line", function()
+    local w = clientWorld()
+    seedJobs({ mod = w.server }, 1)
+    assert(View.act(w.server.state.view))
+    w.mod:update(16)
+    request(w, "hello")
+    press(w, "FAE_BOARD_TOGGLE")
+    w.gui.current:onClickRelease()
+    request(w, "handBack")
+    expectEqual(w.gui.current.messageText.text, "<fae_shared_taken>", "host owns job")
+end)
+
+case("client save touches no files or notices and helper and guidance stay off", function()
+    local w = clientWorld()
+    save(w)
+    expectEqual(w.mod.state.notice, "fae_notice_waiting", "save while waiting")
+    w.mod:update(16)
+    request(w, "hello")
+    save(w)
+    expectEqual(w.gameSaves, 2, "game saves")
+    expectEqual(w.fileCalls, 0, "no client files")
+    expectEqual(w.mod.state.notice, nil, "no save notice")
+    press(w, "FAE_HELPER")
+    expectEqual(frame(w), "<fae_notice_host_only>", "helper notice")
+    expectEqual(w.helperStarts, 0, "no start")
+    expectEqual(w.mod.state.auto, nil, "no auto")
+    expectEqual(w.mod.state.drive, nil, "no drive")
+    expectEqual(w.adds, 0, "no marker")
+end)
+
+case("a host delivery reaches the client and ten idle seconds send nothing", function()
+    local w = driveWorld(host)
+    connect(w)
+    w.client:update(16)
+    request(w, "hello")
+    sampleAt(w, -200, 0)
+    sampleAt(w, -200, 50, true)
+    sampleAt(w, 250, 50)
+    sampleAt(w, 250, 0, true)
+    publish(w)
+    expectHaul(w, 50, 50, 2)
+    expectEqual(Board.get(w.client.state.view.board, "j").state, "finished", "delivered")
+    for _ = 1, 10 do w.mod:update(1000) end -- bound: ten seconds
+    expectEqual(#w.queue, 0, "no duplicate")
+end)
+
+case("helper handover before the first send interval reaches the client", function()
+    local w = driveWorld(host)
+    attachHelper(w)
+    connect(w)
+    w.client:update(16)
+    request(w, "hello")
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    expectEqual(w.helperStarts, 1, "started")
+    publish(w)
+    expectEqual(Board.get(w.client.state.view.board, "j").claimant, "helper:native", "handover")
+end)
+
+case("host tick publishes direct changes even without guidance", function()
+    local w = driveWorld(host)
+    connect(w)
+    w.client:update(16)
+    request(w, "hello")
+    g_localPlayer = nil
+    publish(w)
+    assert(Board.start(w.mod.state.view.board, "j", "player", 1))
+    publish(w)
+    expectEqual(Board.get(w.client.state.view.board, "j").state, "active", "without guidance")
+end)
+
+case("host and offline reload reopen only remote player claims", function()
+    local w = newWorld()
+    start(w)
+    seedJobs(w, 3)
+    for i, claimant in ipairs({ "player", "player:1", "player:2" }) do -- bound: three holders
+        assert(Board.claim(w.mod.state.view.board, "job-" .. i, claimant))
+    end
+    save(w)
+    assert(w.files[PATH])
+    for _, setup in ipairs({ host, false }) do -- bound: server and no role
+        local again = newWorld(w.files, setup)
+        start(again)
+        local board = again.mod.state.view.board
+        expectEqual(Board.get(board, "job-1").claimant, "player", "host")
+        expectEqual(Board.get(board, "job-2").state, "open", "first guest")
+        expectEqual(Board.get(board, "job-3").state, "open", "second guest")
+    end
+end)
+
+case("second map reuses registered classes and starts both peers clean", function()
+    local w = clientWorld()
+    seedJobs({ mod = w.server }, 1)
+    w.client:update(16)
+    request(w, "hello")
+    assert(View.act(w.client.state.view))
+    request(w, "claim")
+    publish(w)
+    expectEqual(Board.get(w.client.state.view.board, "job-1").claimant, "player:1", "first map")
+    w.server:deleteMap()
+    w.client:deleteMap()
+    expectEqual(next(w.server.link.clients), nil, "old clients")
+    expectEqual(w.server.link.count, 0, "count")
+    expectEqual(w.client.link.mirror.board, nil, "old board")
+    expectEqual(dofile(modPath), w.client, "same mod")
+    w.server:loadMap("next")
+    start(w)
+    expectEqual(w.registrations, 3, "one registration per class")
+    seedJobs({ mod = w.server }, 2)
+    w.client:update(16)
+    request(w, "hello")
+    expectEqual(#Board.list(w.client.state.view.board), 2, "lower revision on second map")
+    assert(View.act(w.client.state.view))
+    request(w, "claim")
+    expectEqual(Board.get(w.server.state.view.board, "job-1").claimant, "player:1", "new first claimant")
+end)
+
+case("each missing network name leaves the host board save and guidance running", function()
+    local names = { "FaeBoardEvents", "Event", "Event.new", "InitEventClass", "Class",
+        "streamReadUInt8", "streamReadString", "streamWriteUInt8", "streamWriteString" }
+    for _, name in ipairs(names) do -- bound: nine network dependencies
+        local w = driveWorld(function()
+            host()
+            if name == "Event.new" then Event.new = nil else _G[name] = nil end
+        end)
+        expectEqual(w.mod.link, nil, name)
+        expectEqual(printed(w, "board network"), 1, "one network line")
+        expectEqual(printed(w, "board network: missing " .. name), 1, "reason " .. name)
+        w.mod:update(500)
+        assert(frame(w):find("<fae_drive_to_source>", 1, true), name)
+        assert(View.act(w.mod.state.view))
+        save(w)
+        assert(w.files[PATH], name)
+    end
+end)
+
+case("a tick error leaves guidance drawing and saving running", function()
+    local w = driveWorld(host)
+    local tick = Events.tick
+    Events.tick = function() error("tick exploded") end
+    w.mod:update(500)
+    w.mod:update(500)
+    Events.tick = tick
+    expectEqual(printed(w, "tick exploded"), 1, "one network failure")
+    expectEqual(w.adds, 1, "marker")
+    assert(frame(w):find("<fae_drive_to_source>", 1, true))
+    save(w)
+    assert(w.files[PATH])
+end)
+
+case("server logs each tick refusal once and still publishes when guidance raises", function()
+    local w = driveWorld(host)
+    connect(w)
+    w.client:update(16)
+    request(w, "hello")
+    local tick = Events.tick
+    Events.tick = function(_, seconds) return nil, "tick refused " .. seconds end
+    for _ = 1, 2 do -- bound: two repeats per reason
+        w.mod:update(1000)
+        w.mod:update(2000)
+    end
+    Events.tick = tick
+    expectEqual(printed(w, "tick refused 1"), 1, "first reason")
+    expectEqual(printed(w, "tick refused 2"), 1, "second reason")
+    assert(View.release(w.mod.state.view))
+    local drive = FaeDriveShell.tick
+    FaeDriveShell.tick = function() error("guidance failed while publishing") end
+    w.mod:update(1000)
+    FaeDriveShell.tick = drive
+    drain(w)
+    expectEqual(printed(w, "guidance failed while publishing"), 1, "guidance ran")
+    expectEqual(Board.get(w.client.state.view.board, "j").state, "open", "still published")
+end)
+
+case("a client without event registration cannot use files or edit locally", function()
+    local w = newWorld(nil, function()
+        g_client, InitEventClass = {}, nil
+        fileExists = function() error("unexpected file lookup") end
+    end)
+    start(w)
+    save(w)
+    expectEqual(printed(w, "unexpected file lookup"), 0, "no lookup")
+    expectEqual(w.mod.state.notice, "fae_notice_no_answer", "unavailable")
+    addJob(w)
+    expectEqual(#Board.list(w.mod.state.view.board), 0, "no local job")
+    expectEqual(w.opened, 0, "no documents")
 end)
 
 Spec.run()

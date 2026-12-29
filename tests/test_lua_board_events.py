@@ -8,6 +8,10 @@ SOURCE = lua_spec.ROOT / "lua" / "fae"
 EVENTS = SOURCE / "BoardEvents.lua"
 
 DEFECTS = (
+    ("refresh not called", "Shared.refresh(shared)", "shared.revision",
+     "tick only refreshes a joined board at the send interval"),
+    ("mirror kept over a map change", "link.mirror = Shared.mirror()", "link.mirror = link.mirror or Shared.mirror()",
+     "reset drops connections timers and the client mirror without registering again"),
     ("drop add", 'if payload[1] == "hello" then',
      'if payload[1] == "add" then return end if payload[1] == "hello" then',
      "a joined view waits for server snapshots through the full job lifecycle"),

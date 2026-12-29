@@ -38,6 +38,47 @@ local function denied(s, who, request, why)
     assert(Save.matches(before, s.board, empty, empty))
 end
 
+case("refresh remembers ordered job fields and touches once per changed board", function()
+    local s, job = fixture()
+    local function check(expected, label)
+        equal(assert(Shared.refresh(s)), expected, label)
+        equal(s.revision, expected, label .. " revision")
+        equal(assert(Shared.refresh(s)), expected, label .. " unchanged")
+    end
+    check(1, "first")
+    assert(Board.claim(s.board, job.id, "player"))
+    check(2, "three fields")
+    assert(Board.start(s.board, job.id, "player", job.claimEpoch))
+    check(3, "state")
+    job.claimant = "helper:native"
+    check(4, "claimant")
+    job.claimEpoch = job.claimEpoch + 1
+    check(5, "epoch")
+    assert(Board.finish(s.board, job.id, job.claimant, job.claimEpoch))
+    check(6, "finished")
+    assert(Board.removeFinished(s.board))
+    check(7, "removed")
+    assert(Board.add(s.board, spec("job-2")))
+    check(8, "added")
+    assert(Board.add(s.board, spec("job-3")))
+    check(9, "second")
+    local order = s.board.order
+    order[1], order[2] = order[2], order[1]
+    check(10, "order of equal states")
+end)
+
+case("refresh checks the last job and refuses a change past the last revision", function()
+    local s = fixture(Board.MAX_JOBS)
+    refused(bad, Shared.refresh({}))
+    equal(Shared.refresh(s), 1, "first full board")
+    assert(Board.claim(s.board, "job-" .. Board.MAX_JOBS, "player"))
+    equal(Shared.refresh(s), 2, "last job")
+    s.revision = Board.MAX_NUMBER
+    assert(Board.claim(s.board, "job-1", "player"))
+    refused(bad, Shared.refresh(s))
+    refused(bad, Shared.refresh(s))
+end)
+
 case("VS08 first of two claimants wins in either order", function()
     equal(FaeSharedBoard, Shared, "global")
     for _, order in ipairs({ "AB", "BA" }) do -- bound: two orders
@@ -163,7 +204,7 @@ case("public calls refuse metatables and unmarked objects", function()
         apply = { s, "A", Shared.request(job, "claim"), tables = { 1, 2, 3 } },
         leave = { s, "A", tables = { 1, 2 } }, reopen = { s, "player:", tables = { 1, 2 } },
         touch = { s, tables = { 1 } }, parts = { s, tables = { 1 } }, mirror = { tables = {} },
-        receive = { mirror, part, tables = { 1, 2 } },
+        receive = { mirror, part, tables = { 1, 2 } }, refresh = { s, tables = { 1 } },
     })
     refused(bad, Shared.touch({ board = s.board, revision = 1 }))
     refused(bad, Shared.receive({ revision = 0 }, part))

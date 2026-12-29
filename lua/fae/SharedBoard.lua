@@ -3,8 +3,9 @@
 
 --- Serialise board actions on the server for remote, local and single players (issue 152, VS08).
 -- The server supplies the connection's claimant, applies each request once in arrival order and sends
--- parts after changes and on join. Call touch after an independent server change, leave on disconnect
--- and reopen for player prefixes on load. Clients may request actions and display complete mirrors.
+-- parts after changes and on join. Refresh tracks ordered job ids, states, claimants and epochs between
+-- calls. Use touch for other changes, leave on disconnect and reopen for player prefixes on load.
+-- Clients may request actions and display complete mirrors.
 -- They must never apply actions to their own copy. No game network, farm rights or client receipts here.
 -- Requests carry at most five strings of up to 256 bytes each. BoardSave writes the board with an
 -- empty ledger. A mirror keeps the last complete board and buffers at most one newer revision.
@@ -109,6 +110,33 @@ end
 function SharedBoard.touch(shared)
     if not writable(shared) then return nil, BAD end
     shared.revision = shared.revision + 1
+    return shared.revision
+end
+
+--- Remember values, since the host mutates jobs in place. Return the revision, advancing at most once.
+function SharedBoard.refresh(shared)
+    if not valid(shared) then return nil, BAD end
+    local jobs, reason = Board.list(shared.board)
+    if not jobs then return nil, reason end
+    if #jobs > Board.MAX_JOBS then return nil, BAD end
+    local previous = shared.observed
+    if previous then
+        local changed = #previous ~= #jobs
+        for i, job in ipairs(jobs) do -- bound: Board.MAX_JOBS
+            if changed then break end
+            local old = previous[i]
+            changed = old.id ~= job.id or old.state ~= job.state or old.claimant ~= job.claimant
+                or old.claimEpoch ~= job.claimEpoch
+        end
+        if not changed then return shared.revision end
+        local revision, problem = SharedBoard.touch(shared)
+        if not revision then return nil, problem end
+    end
+    local observed = {}
+    for i, job in ipairs(jobs) do -- bound: Board.MAX_JOBS
+        observed[i] = { id = job.id, state = job.state, claimant = job.claimant, claimEpoch = job.claimEpoch }
+    end
+    shared.observed = observed
     return shared.revision
 end
 

@@ -7,8 +7,9 @@
 -- seconds and supply the current view through board().
 -- Only the server assigns claimants and applies requests. Clients may ask and display complete boards
 -- via received, never edit their copies. refused gets a reason key. log gets transport diagnostics.
--- A hello sends all parts immediately. Tick coalesces updates to one batch per second and checks
--- departures every two seconds for at most 64 connections. The reported user id is only a leave hint.
+-- A hello sends all parts immediately. With peers, tick refreshes host changes and sends at most one
+-- batch per second, checking departures every two seconds for up to 64 connections. Reset between maps
+-- keeps the event classes. The reported user id is only a leave hint.
 -- Farm rights, client receipts and measured delivery on clients are outside this module.
 --
 -- PlayerSetFarmEvent pattern. InitEventClass, userManager:getUserByUserId, connection:sendEvent and
@@ -157,6 +158,13 @@ local function register(link, name, limit, fromServer, dispatch)
     return class
 end
 
+function BoardEvents.reset(link)
+    link.clients, link.count, link.serial = {}, 0, 0
+    link.elapsed, link.poll = 0, 0
+    link.logged = setmetatable({}, { __mode = "k" })
+    link.mirror = Shared.mirror()
+end
+
 function BoardEvents.new(env, hooks)
     if type(env) ~= "table" then return nil, "missing env" end
     if type(env.Event) ~= "table" or type(env.Event.new) ~= "function" then return nil, "missing Event.new" end
@@ -169,8 +177,8 @@ function BoardEvents.new(env, hooks)
     for _, name in ipairs({ "board", "received", "refused", "log" }) do -- bound: four callbacks
         if type(hooks[name]) ~= "function" then return nil, "missing hooks." .. name end
     end
-    local link = { env = env, hooks = hooks, clients = {}, count = 0, serial = 0, elapsed = 0, poll = 0,
-        logged = setmetatable({}, { __mode = "k" }), mirror = Shared.mirror() }
+    local link = { env = env, hooks = hooks }
+    BoardEvents.reset(link)
     link.ask = register(link, "FaeBoardAskEvent", MAX_ASK, false, ask)
     link.part = register(link, "FaeBoardEvent", 195, true, receivePart)
     link.answer = register(link, "FaeBoardAnswerEvent", 1, true, receiveAnswer)
@@ -206,7 +214,7 @@ function BoardEvents.hello(link)
 end
 
 function BoardEvents.tick(link, seconds)
-    if BoardEvents.role(link) ~= "server" then return end
+    if BoardEvents.role(link) ~= "server" or link.count == 0 then return end
     link.elapsed, link.poll = link.elapsed + seconds, link.poll + seconds
     local view = link.hooks.board()
     if not view then return nil, BAD end
@@ -230,8 +238,10 @@ function BoardEvents.tick(link, seconds)
             end
         end
     end
-    if link.elapsed < 1 then return end
+    if link.elapsed < 1 or link.count == 0 then return end
     link.elapsed = 0
+    local revision, problem = Shared.refresh(shared)
+    if not revision then return nil, problem end
     local parts, reason
     for connection, peer in pairs(link.clients) do -- bound: MAX_CLIENTS
         if shared.revision > peer.revision then

@@ -9,6 +9,10 @@ SHARED = SOURCE / "SharedBoard.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("refresh ignores epoch", " or old.claimEpoch ~= job.claimEpoch", "",
+     "refresh remembers ordered job fields and touches once per changed board"),
+    ("refresh ignores order", "old.id ~= job.id or ", "",
+     "refresh remembers ordered job fields and touches once per changed board"),
     ("claimant from request", "Board.claim(board, id, claimant)", "Board.claim(board, id, request[2])",
      "VS08 first of two claimants wins in either order"),
     ("state ignored", "job.state ~= request[3] or ", "",

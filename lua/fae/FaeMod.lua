@@ -1,16 +1,21 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- The fae mod's shell: the only file of lua/fae that touches game globals.
+--- The fae mod's shell binds game globals to the board, network, guidance and helper.
+-- BoardEvents registers once. Its network names have not been measured in a two-player game.
+-- A server publishes the board to joined players. Single player also has a server but no peers.
+-- Joined clients display host snapshots and send requests. They never look for or save board files,
+-- run guidance or helpers, or place markers. Without a network link a host can still play locally.
+-- The file, guidance and helper behaviour below applies to hosts and offline play.
 --
 -- Version 2 saves the board and delivery receipts under one checksum. Version 1 (0.1.0) loads with an
 -- empty ledger and upgrades on the next save. Both files keep their own board and receipts together
 -- through read-back, recovery and restoration. Saving flushes any open transfer first. If flushing
 -- raises, the error is logged and saving continues.
 --
--- It loads the job board with the savegame, saves it with the savegame, opens it as a menu dialog through
+-- Hosts load and save the job board with the savegame. All players open it as a menu dialog through
 -- lua/fae/BoardDialog.lua (mod/gui/FaeProfiles.xml and mod/gui/FaeBoardDialog.xml) when the game's GUI classes are
--- there, and falls back with one log line to drawing text lines and turning key actions into calls on
+-- there. The mod falls back with one log line to drawing text lines and turning key actions into calls on
 -- lua/fae/BoardView.lua when any part of the menu dialog is missing or fails to load. Engine names that are not on
 -- the public documentation pages are checked before use; a missing one switches off the function that needs it and
 -- prints one line. A saved file is read back and compared with the board; one that does not read back the same
@@ -22,13 +27,13 @@
 -- either file, the in-place path copies the board file into the second file first and puts the second file's older
 -- board back if the save fails while the board file stays whole. When a saved board was refused at load (another
 -- format version included), saving into another folder carries each file that was there at load with copyFile when
--- absent there (logging one line naming the source file and savegameBackup on failure) and writes no board. Every
--- entry point the game calls runs under pcall, so nothing raises into
--- the game. When the menu dialog is in use, only the open key and the helper key stay visible in the game's key
+-- absent there (logging one line naming the source file and savegameBackup on failure) and writes no board.
+-- The shell guards network updates separately from guidance, drawing and saving. When the menu dialog
+-- is in use, only the open key and the helper key stay visible in the game's key
 -- help. A board that was not read, cannot be saved or came from the second file is said in one line on screen while
 -- the board is closed (and above the fallback text board), and in the menu dialog's message line when opened, until
 -- the toggle key hides it; when no board view is loaded, the toggle key toggles the unread-board notice on and off.
--- Each loaded board creates AutoShell over HelperDriver to reopen saved helper claims even without guidance; if
+-- Hosts reopen saved player: claims and use AutoShell over HelperDriver to reopen saved helper claims. If
 -- either module is unloaded or AutoShell refuses, one line is logged and the board and guidance continue without the
 -- helper. FAE_HELPER refreshes live helper engine fields and hands the guided job in the player's own vehicle to a
 -- hired helper or takes it back while no game menu is open. Mod.update advances helper time, ticks AutoShell (or
@@ -37,8 +42,8 @@
 -- any helper status line below the notice while the board is closed. A marker failure leaves text guidance
 -- available, and a guidance failure leaves the board and helper handover available.
 --
--- Load JobLifecycle, JobBoard, Handover, HelperDriver, Receipts, BoardSave, BoardView, BoardDialog, GameCargo,
--- DriveShell and AutoShell first.
+-- Load JobLifecycle, JobBoard, Handover, HelperDriver, Receipts, BoardSave, SharedBoard, BoardView,
+-- BoardEvents, BoardDialog, GameCargo, DriveShell and AutoShell first.
 -- `source()` defines the global `FaeMod` and installs its hooks once. `dofile` also returns the table.
 
 if not (FaeJobBoard and FaeBoardSave and FaeBoardView and FaeBoardDialog) then
@@ -48,6 +53,7 @@ end
 
 local JobBoard, BoardSave, BoardView, BoardDialog = FaeJobBoard, FaeBoardSave, FaeBoardView, FaeBoardDialog
 local DriveShell, Receipts = FaeDriveShell, FaeReceipts
+local SharedBoard, BoardEvents = FaeSharedBoard, FaeBoardEvents
 local AutoShell, HelperDriver, GameCargo = FaeAutoShell, FaeHelperDriver, FaeGameCargo
 
 --- The listener table; a second load of this file reuses it, so the hooks stay installed once.
@@ -67,6 +73,9 @@ local MENU_BOARD = "the menu board"
 --- What `draw` is called in a failure line; it runs every frame.
 local DRAWING = "drawing the job board"
 local UPDATING, MARKER, HELPER = "updating guidance", "the guidance marker", "the hired helper"
+local NETWORK = "the board network"
+local WAITING, NO_ANSWER = "fae_notice_waiting", "fae_notice_no_answer"
+local HELLO_INTERVAL_MS, MAX_HELLOS = 5000, 24
 --- Most characters the text dialog takes.
 local MAX_CHARACTERS = 64
 --- Left edge, top, line height and size of the board text, in screen fractions from the bottom left.
@@ -99,15 +108,15 @@ local function present(value, name, what, kind)
     return false
 end
 
---- Run `fn` under pcall. Log failures of per-frame callbacks only once.
+--- Return pcall status and up to two results. Log failures of per-frame and network callbacks only once.
 local function guarded(what, fn, ...)
-    local ok, problem = pcall(fn, ...)
-    local repeated = what == DRAWING or what == UPDATING or what == MARKER
+    local ok, problem, reason = pcall(fn, ...)
+    local repeated = what == DRAWING or what == UPDATING or what == MARKER or what == NETWORK
     if not ok and not (repeated and Mod.reported[what]) then
         Mod.reported[what] = true
         log("FAE: " .. what .. " failed: " .. tostring(problem))
     end
-    return ok
+    return ok, problem, reason
 end
 
 --- Return the game's text for an l10n key, or the key when the game has no translation call.
@@ -229,18 +238,35 @@ local function emptySnapshot()
     return { board = JobBoard.new(), ledger = assert(Receipts.new("fae")) }
 end
 
---- Build the view, keep `stored` (the last snapshot known on disk), reopen saved helper claims through
--- AutoShell, log ready and set up the menu dialog.
-local function ready(snapshot, canSave, unread, stored)
+--- Send only to the host. A missing or failing link must never turn a client action into a local edit.
+local function sendRequest(request)
+    if not Mod.link then return nil, NO_ANSWER end
+    local ok, sent, reason = guarded(NETWORK, BoardEvents.send, Mod.link, request)
+    if not ok then return nil, "fae_shared_bad" end
+    return sent, reason
+end
+
+--- Build a request-only client view or reopen remote and helper claims on the live host board.
+-- Keep the last disk snapshot separate. Both roles use the same menu dialog.
+local function ready(snapshot, canSave, unread, stored, client)
     local view = assert(BoardView.new(snapshot.board))
     Mod.state = {
         view = view, ledger = snapshot.ledger, stored = stored, canSave = canSave, unread = unread,
-        wrote = {}, marked = {}, now = 0,
+        wrote = {}, marked = {}, now = 0, client = client,
     }
-    if not canSave or not Mod.saveHooked then
-        Mod.state.notice = SAVE_OFF
+    if client then
+        view.send = sendRequest
+        Mod.state.notice = Mod.link and WAITING or NO_ANSWER
+        Mod.state.hellos, Mod.state.helloInMs = 0, 0
+    else
+        if not canSave or not Mod.saveHooked then
+            Mod.state.notice = SAVE_OFF
+        end
+        if stored then
+            guarded(NETWORK, function() assert(SharedBoard.reopen(view.shared, "player:")) end)
+        end
+        setupAuto(Mod.state, snapshot.board)
     end
-    setupAuto(Mod.state, snapshot.board)
     log("FAE: job board ready, " .. #assert(JobBoard.list(snapshot.board)) .. " jobs")
     setupDialog(Mod.state)
 end
@@ -267,15 +293,17 @@ local function loadPrevious(path, previous, reason)
     return true
 end
 
---- Load the savegame's board, or start an empty one. When the savegame has a folder, records that folder and which of
+--- Clients start empty without looking for files. Hosts and offline players load the savegame's board
+-- or start an empty one. When the savegame has a folder, record that folder and which of
 -- the two board files are in it, so a career save into a new tempsavegame folder after a refused read (another format
 -- version included) can carry them across the game's folder swap. When a board reads from the board file or from the
 -- second file, reads a second board object from that file into `state.stored`; a new career with neither file starts
 -- with `state.stored` nil. A missing or damaged board file, checksum mismatch included, gives way to the second file
 -- when that one reads; a file of another format version or an unreadable saved board leaves `state.view` nil and the
 -- `NOT_LOADED` notice.
-local function load()
+local function load(client)
     Mod.state = {}
+    if client then return ready(emptySnapshot(), false, false, nil, true) end
     local canRelease = present(delete, "delete", "loading and saving the board")
     local canLook = present(fileExists, "fileExists", "loading and saving the board")
     if not (canRelease and canLook) then
@@ -459,7 +487,8 @@ local function writeChecked(state, path)
     return written, reason, stored
 end
 
---- Save the board with the savegame. At each career save the game passes a new empty folder (tempsavegame), puts it
+--- A client save leaves files and notices alone. Hosts and offline players flush and save the board.
+-- At each career save the game passes a new empty folder (tempsavegame), puts it
 -- in place of the savegame folder afterwards, and moves the old folder to savegameBackup. When `state.view` is nil
 -- after a refused load (another format version included), `carryUnread` copies each board file that was in the loaded
 -- folder into a different target folder when absent there, `NOT_LOADED` stays set, and no board is written. When
@@ -473,7 +502,7 @@ end
 -- clears `state.unread` and `state.notice`; a failed write keeps `state.stored` as it was and sets `NOT_SAVED`.
 local function save(missionInfo)
     local state = Mod.state
-    if state == nil then
+    if state == nil or state.client then
         return
     end
     if state.view == nil then
@@ -532,6 +561,59 @@ end
 --- Report whether the menu board dialog is loaded and currently open.
 local function dialogOpen(state)
     return state ~= nil and state.dialog ~= nil and state.view ~= nil and state.view.open == true
+end
+
+local function networkLog(reason)
+    local line = "FAE: " .. NETWORK .. ": " .. tostring(reason)
+    if Mod.reported[line] then return end
+    Mod.reported[line] = true
+    log(line)
+end
+
+local function refreshDialog(state)
+    if dialogOpen(state) then state.dialog:refresh() end
+end
+
+local function received(board)
+    local state = Mod.state
+    if not state or not state.client then return end
+    local view = state.view
+    assert(BoardView.show(view, board))
+    state.helloInMs = nil
+    if state.notice == WAITING or state.notice == NO_ANSWER then state.notice = nil end
+    if view.message == WAITING or view.message == NO_ANSWER then BoardView.say(view, nil) end
+    refreshDialog(state)
+end
+
+local function refusedRequest(key)
+    local state = Mod.state
+    if not state or not state.client then return end
+    assert(BoardView.say(state.view, key))
+    refreshDialog(state)
+end
+
+local function installNetwork()
+    if not BoardEvents then return networkLog("missing FaeBoardEvents") end
+    local link, reason = BoardEvents.new(_G, {
+        board = function()
+            local view = currentView()
+            -- Tick skips empty peer sets. Remember the first hello's board before a helper can change it.
+            if view and Mod.link.count == 0 then
+                local ok, revision, problem = guarded(NETWORK, SharedBoard.refresh, view.shared)
+                if not ok then return nil end
+                if not revision then
+                    networkLog(problem)
+                    return nil
+                end
+            end
+            return view
+        end,
+        received = function(board) guarded(NETWORK, received, board) end,
+        refused = function(key) guarded(NETWORK, refusedRequest, key) end,
+        log = networkLog,
+    })
+    if not link then return networkLog(reason) end
+    Mod.link = link
 end
 
 --- Close the menu board dialog when it is open.
@@ -898,14 +980,18 @@ local ACTIONS = {
     { "FAE_HELPER" },
 }
 
---- Run one input action. Open game menus block toggle and helper; helper acts on a loaded view even while closed;
--- other board actions wait for an open board; toggle dismisses notices or toggles NOT_LOADED without a view.
+--- Open game menus block toggle and helper. Clients get a host-only notice for the helper.
+-- Other board actions wait for an open board. Toggle keeps the pending host notice until a board arrives.
 local function onAction(name, run)
     if name == "FAE_HELPER" then
         if guiBlocksToggle() then
             return
         end
-        toggleHelper(Mod.state)
+        if Mod.state and Mod.state.client then
+            Mod.state.notice = "fae_notice_host_only"
+        else
+            toggleHelper(Mod.state)
+        end
         return
     end
     if name == "FAE_BOARD_TOGGLE" and guiBlocksToggle() then
@@ -917,7 +1003,7 @@ local function onAction(name, run)
         if view == nil and (notice == NOT_LOADED or Mod.state.unreadNotice) then
             Mod.state.unreadNotice = true
             Mod.state.notice = notice == nil and NOT_LOADED or nil
-        else
+        elseif notice ~= WAITING and notice ~= NO_ANSWER then
             Mod.state.notice = nil
         end
     end
@@ -1105,13 +1191,38 @@ local function moveMarker(state, target)
     state.target = target
 end
 
---- Advance helper time, tick AutoShell (or DriveShell without AutoShell), poll without guidance and update markers.
+--- Wait five seconds after each hello, including the last. Count down in the game's milliseconds.
+local function updateClient(state, dt)
+    if not state.helloInMs then return end
+    state.helloInMs = state.helloInMs - dt
+    if state.helloInMs > 0 then return end
+    if state.hellos >= MAX_HELLOS then
+        state.helloInMs, state.notice = nil, NO_ANSWER
+        log("FAE: the host sent no job board")
+        refreshDialog(state)
+        return
+    end
+    state.hellos, state.helloInMs = state.hellos + 1, HELLO_INTERVAL_MS
+    local _, reason = BoardEvents.hello(Mod.link)
+    if reason then networkLog(reason) end
+end
+
+--- Retry client hello or tick the server even without guidance. Hosts and offline players
+-- tick AutoShell or DriveShell, poll the helper without guidance and update markers.
 local function update(dt)
     local state = Mod.state
     if not state or not state.view then
         return
     end
+    if state.client then
+        if Mod.link then guarded(NETWORK, updateClient, state, dt) end
+        return
+    end
     local seconds = dt / 1000
+    if state.server then
+        local ok, _, reason = guarded(NETWORK, BoardEvents.tick, Mod.link, seconds)
+        if ok and reason then networkLog(reason) end
+    end
     state.now = state.now + seconds
     if not guidanceAvailable() then
         if state.drive then
@@ -1186,7 +1297,7 @@ local function reopenDialog(state)
     end
     state.reopen = false
     local pending = state.notice or state.view.message
-    state.notice = nil
+    if pending ~= WAITING and pending ~= NO_ANSWER then state.notice = nil end
     openDialog(state, pending)
 end
 
@@ -1230,14 +1341,21 @@ local function draw()
     end
 end
 
---- Mod event: the map is loading.
+--- Determine the role at map load. Even if registration failed, a joined player must not touch disk.
 function Mod.loadMap()
-    if not guarded("loading the job board", load) then
+    local role
+    if Mod.link then
+        local ok, result = guarded(NETWORK, BoardEvents.role, Mod.link)
+        if ok then role = result end
+    end
+    if not role and type(g_server) ~= "table" and type(g_client) == "table" then role = "client" end
+    if not guarded("loading the job board", load, role == "client") then
         Mod.state.notice = NOT_LOADED
     end
+    Mod.state.server = role == "server"
 end
 
---- Mod event: advance guidance by the elapsed milliseconds.
+--- Mod event: advance the board network and local guidance by the elapsed milliseconds.
 function Mod.update(_, dt)
     guarded(UPDATING, update, dt)
 end
@@ -1247,13 +1365,14 @@ function Mod.draw()
     guarded(DRAWING, draw)
 end
 
---- Mod event: the map is closing.
+--- Drop this map's view, marker, dialog, peers, timers and mirror. Keep registered event classes.
 function Mod.deleteMap()
     local state = Mod.state
     if state then
         guarded(MARKER, removeMarker, state)
     end
     Mod.state = nil
+    if Mod.link then guarded(NETWORK, BoardEvents.reset, Mod.link) end
     if state ~= nil then
         guarded("closing the menu board", closeDialog, state)
         state.dialog = nil
@@ -1307,6 +1426,7 @@ local function install()
         return
     end
     Mod.installed = true
+    guarded(NETWORK, installNetwork)
     if not present(addModEventListener, "addModEventListener", "the job board") then
         return
     end

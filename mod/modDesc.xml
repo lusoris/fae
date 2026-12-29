@@ -447,6 +447,18 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
             <en>Invalid job board message</en>
             <de>Ungültige Nachricht für die Auftragstafel</de>
         </text>
+        <text name="fae_notice_waiting">
+            <en>Waiting for the job board of the host</en>
+            <de>Warte auf die Auftragstafel des Gastgebers</de>
+        </text>
+        <text name="fae_notice_no_answer">
+            <en>The host sent no job board</en>
+            <de>Der Gastgeber hat keine Auftragstafel geschickt</de>
+        </text>
+        <text name="fae_notice_host_only">
+            <en>Only the host can use the helper so far</en>
+            <de>Den Helfer kann bisher nur der Gastgeber nutzen</de>
+        </text>
         <text name="fae_notice_not_saved">
             <en>FAE: job board NOT saved. Save again or into another slot; see log.txt.</en>
             <de>FAE: Auftragstafel NICHT gespeichert. Erneut oder in anderen Spielstand speichern; siehe log.txt.</de>
