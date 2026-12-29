@@ -16,6 +16,8 @@ FAE is a free Farming Simulator 25 mod that gives you a job board for your trans
 
 Haul wheat from the silo to the mill, save halfway through the trip and pick up where you left off. You drive and mark each delivery complete. The board keeps the list with your save.
 
+The long-term aim is to help plan real work on farms, in forests, in transport and on building sites. The game is the first place to try it. Today the mod only tracks jobs in the game.
+
 Play in a single-player career on [Farming Simulator 25 for PC](https://www.farming-simulator.com/about.php?platform=pc&game=fs25).
 
 [Install](install.md){ .md-button .md-button--primary }
@@ -99,7 +101,5 @@ python3 tools/release_pack/pack.py --out dist
 - The [GIANTS scripting reference for FS25](https://gdn.giants-software.com/documentation_scripting_fs25.php) describes script version 1.20.0.0. We tested the mod on game version 1.26.0.0. Check version-specific behavior against the SDK bundled with your game. See the [runtime checks in FaeMod.lua](https://github.com/lusoris/fae/blob/main/lua/fae/FaeMod.lua) for calls the reference omits.
 
 ## The name
-
-The long-term aim is to help plan work on real farms, in forests, in transport and on building sites. The game is the first test environment. Today's mod only tracks jobs in the game.
 
 FAE stands for Field Autonomy Engine and is spoken as one word, like "fay". "Field" means work out in the field of any kind: farm, forest, transport or building site. The first working title was "Farm Autonomy Engine".

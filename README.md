@@ -11,6 +11,8 @@ FAE is a free Farming Simulator 25 mod that gives you a job board for your trans
 
 Haul wheat from the silo to the mill, save halfway through the trip and pick up where you left off. You drive and mark each delivery complete. The board keeps the list with your save.
 
+The long-term aim is to help plan real work on farms, in forests, in transport and on building sites. The game is the first place to try it. Today the mod only tracks jobs in the game.
+
 ## Play on PC
 
 You need [Farming Simulator 25 for PC](https://www.farming-simulator.com/about.php?platform=pc&game=fs25). Start with a new single-player career or back up your save.
