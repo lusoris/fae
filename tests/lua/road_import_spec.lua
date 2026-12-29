@@ -40,7 +40,18 @@ local function expectNear(actual, expected, what)
     end
 end
 
---- Build a mock engine over `catalog[id] = { length, closed, maxWidth, maxHeight, at = fn(t) or points }`.
+--- Check every horizontal position of a directed edge, including the number and order of points.
+local function expectShape(report, id, expected)
+    local shape = assert(report.shapes[id], "missing shape " .. id)
+    expectEqual(#shape, #expected, id .. " shape point count")
+    for i = 1, #expected do -- bound: expected fixture positions
+        expectNear(shape[i].east, expected[i].east, id .. " east " .. i)
+        expectNear(shape[i].north, expected[i].north, id .. " north " .. i)
+        expectEqual(shape[i].up, nil, id .. " horizontal only")
+    end
+end
+
+--- Build a mock engine over catalog entries with length, optional attributes and either at(t) or from/to points.
 local function mockEngine(catalog)
     local function entryOf(id)
         return catalog[id] or catalog[id * 1.0]
@@ -119,6 +130,17 @@ case("straight road samples by step and routes at its hand-computed length", fun
     local route = assert(RoadGraph.route(graph, startId, endId, CAR))
     expectNear(route.length, 30, "straight length")
     expectEqual(table.concat(route.edges, ","), "spline-1", "edge id")
+    expectShape(report, "spline-1", { at(0, 0), at(5, 0), at(10, 0), at(15, 0), at(20, 0), at(25, 0), at(30, 0) })
+    expectEqual(report.shapes["spline-1/back"], nil, "no reverse shape on a forward road")
+end)
+
+case("straight road does not split within join metres of driving from either end", function()
+    local points = { pt(0, 0, 0), pt(1, 0, 0), pt(2, 0, 0), pt(2, 0, 0), pt(8, 0, 0), pt(10, 0, 0) }
+    local _, report = assert(RoadImport.build("map-1", { { id = "line", width = 6, height = 10, points = points } },
+        { frame = fixtureFrame(), direction = "forward", join = 2 }))
+    expectEqual(report.joins, 0, "nearby samples including the exact limit are not junctions")
+    expectEqual(report.edges, 1, "one straight edge")
+    expectShape(report, "line", { at(0, 0), at(1, 0), at(2, 0), at(8, 0), at(10, 0) })
 end)
 
 case("T junction splits the through road and routes across the split, while bare crossings do not join", function()
@@ -135,6 +157,11 @@ case("T junction splits the through road and routes across the split, while bare
     expectNear(assert(RoadGraph.route(graph, south, west, CAR)).length, 92.5, "stem to west")
     expectNear(assert(RoadGraph.route(graph, south, east, CAR)).length, 87.5, "stem to east")
     expectNear(assert(RoadGraph.route(graph, west, east, CAR)).length, 100, "through road unchanged")
+    expectEqual(#report.gaps, 0, "no gap at T junction")
+    expectShape(report, "spline-1/1", { at(0, 0), at(5, 0), at(10, 0), at(15, 0), at(20, 0), at(25, 0),
+        at(30, 0), at(35, 0), at(40, 0), at(45, 0), at(50, 0), at(52.5, 0) })
+    expectShape(report, "spline-1/2", { at(52.5, 0), at(55, 0), at(60, 0), at(65, 0), at(70, 0), at(75, 0),
+        at(80, 0), at(85, 0), at(90, 0), at(95, 0), at(100, 0) })
 
     local crossing = {
         { id = "ew", points = { pt(0, 0, 0), pt(100, 0, 0) }, width = 6, height = 10, closed = false },
@@ -166,6 +193,23 @@ case("crossroad of four ends merges into one centre node and routes with end pie
     expectNear(assert(RoadGraph.route(graph, wNode, eNode, CAR)).length, 110.0, "west to east with start piece")
     -- south = 10 + 49.5 + 9.5 + 0.5 (finish end piece) = 69.5 m; north = 0.5 + 49.5 = 50.0 m -> total 119.5 m.
     expectNear(assert(RoadGraph.route(graph, sNode, nNode, CAR)).length, 119.5, "south to north with finish piece")
+    expectShape(report, "east", { at(49.5, 50), at(50.5, 50), at(50.5, 60), at(100, 60) })
+    expectShape(report, "east/back", { at(100, 60), at(50.5, 60), at(50.5, 50), at(49.5, 50) })
+    for id, edge in pairs(graph.edges) do -- bound: eight directed edges
+        local shape, length = report.shapes[id], 0.0
+        expectNear(assert(Units.distance(shape[1], graph.nodes[edge.from])), 0, id .. " starts at from")
+        expectNear(assert(Units.distance(shape[#shape], graph.nodes[edge.to])), 0, id .. " ends at to")
+        for i = 2, #shape do -- bound: at most five points per crossroad shape
+            local metres = assert(Units.distance(shape[i - 1], shape[i]))
+            expectEqual(metres > 0, true, id .. " no consecutive duplicates")
+            length = length + metres
+        end
+        expectNear(length, edge.length, id .. " shape length")
+    end
+    report.shapes.east[1].east = -100
+    report.shapes.east[2].north = -100
+    expectNear(graph.nodes[graph.edges.east.from].east, 49.5, "shape point is a copy of the node")
+    expectShape(report, "east/back", { at(100, 60), at(50.5, 60), at(50.5, 50), at(49.5, 50) })
 end)
 
 case("bridge over road and elevated ends above rise do not join or split", function()
@@ -187,6 +231,7 @@ case("bridge over road and elevated ends above rise do not join or split", funct
     local _, highReport = assert(RoadImport.build("map-1", highEnds,
         { frame = fixtureFrame(), direction = "forward", rise = 2 }))
     expectEqual(highReport.joins .. "," .. highReport.components, "0,2", "2.1 m rise stays apart")
+    expectEqual(#highReport.gaps, 0, "ends above rise do not count as a gap")
 
     local lowEnds = {
         { id = "a", points = { pt(0, 0, 0), pt(20, 0, 0) }, width = 6, height = 10, closed = false },
@@ -239,6 +284,71 @@ case("chain of ends each 1.5 m apart measures to the node's first member without
     local r3End = nodeAt(graph, 23.0, 0)
     expectNear(assert(RoadGraph.route(graph, startId, r2End, CAR)).length, 41.5, "r1 to r2")
     expectRefused("no route", RoadGraph.route(graph, startId, r3End, CAR))
+    expectEqual(#report.gaps, 1, "one gap between r2 and r3")
+    expectEqual(report.gaps[1].from, nodeAt(graph, 0, 0), "earlier node of gap")
+    expectEqual(report.gaps[1].to, nodeAt(graph, 3, 0), "later node of gap")
+    expectNear(report.gaps[1].metres, 1.5, "gap measures ends, not node positions")
+end)
+
+case("gaps keep the closest ends once per pair in numeric node order", function()
+    local roads = {}
+    -- Place nodes 1, 2, 3 and 10 at 0, 3, 6 and -3. Each stub repeats its end.
+    for i, x in ipairs({ 0, 3, 6, 20, 30, 40, 50, 60, 70, -3, 4.5, -1.5, 1.5, 1.75 }) do -- bound: 14 stubs
+        roads[i] = { id = "stub-" .. i, width = 6, height = 10, points = { pt(x, 0, 0), pt(x, 0, 0) } }
+    end
+    local _, report = assert(RoadImport.build("map-1", roads, { frame = fixtureFrame(), direction = "forward" }))
+    expectEqual(report.edges, 0, "gaps do not add edges")
+    expectEqual(#report.gaps, 3, "repeated ends give one gap per pair")
+    for i, pair in ipairs({ "node-1/node-2", "node-1/node-10", "node-2/node-3" }) do -- bound: three gaps
+        local gap = report.gaps[i]
+        expectEqual(gap.from .. "/" .. gap.to, pair, "numeric gap order " .. i)
+        expectNear(gap.metres, i == 1 and 0.25 or 1.5, "shortest end distance " .. i)
+    end
+end)
+
+case("P road routes from the stem around the loop and back to the junction", function()
+    local points = { pt(0, 0, 0), pt(0, 0, 20), pt(10, 0, 20), pt(10, 0, 10), pt(0, 0, 10) }
+    local roads = { { id = "p", width = 6, height = 10, points = points } }
+    local options = { frame = fixtureFrame(), direction = "forward" }
+    local graph, report = assert(RoadImport.build("map-1", roads, options))
+    expectEqual(report.edges, 3, "stem and two loop legs")
+    local stem, junction, turn = nodeAt(graph, 0, 0), nodeAt(graph, 0, 10), nodeAt(graph, 10, 20)
+    local out = assert(RoadGraph.route(graph, stem, turn, CAR))
+    local back = assert(RoadGraph.route(graph, turn, junction, CAR))
+    expectEqual(table.concat(out.edges, ",") .. "," .. table.concat(back.edges, ","), "p/1,p/2,p/3", "P legs")
+    expectNear(out.length, 30, "10 m stem and two 10 m sides")
+    expectNear(back.length, 20, "two remaining 10 m sides")
+    expectNear(out.length + back.length, 50, "stem plus square perimeter")
+
+    roads[1].points = { points[5], points[4], points[3], points[2], points[1] }
+    local reversed = assert(RoadImport.build("map-1", roads, options))
+    local first, far, last = nodeAt(reversed, 0, 10), nodeAt(reversed, 10, 20), nodeAt(reversed, 0, 0)
+    expectNear(assert(RoadGraph.route(reversed, first, far, CAR)).length, 20, "first end meets the interior")
+    expectNear(assert(RoadGraph.route(reversed, far, last, CAR)).length, 30, "loop returns to stem")
+end)
+
+case("hairpin arms 1 m apart form a junction when the drive around the bend exceeds join", function()
+    local points = { pt(0, 0, 0), pt(20, 0, 0), pt(20, 0, 1), pt(5, 0, 1) }
+    local roads = { { id = "pin", width = 6, height = 10, points = points } }
+    local graph, report = assert(RoadImport.build("map-1", roads, { frame = fixtureFrame(), direction = "forward" }))
+    expectEqual(report.edges, 3, "hairpin becomes a stem and a loop")
+    local stem, junction, bend = nodeAt(graph, 0, 0), nodeAt(graph, 5, 0), nodeAt(graph, 20, 1)
+    expectNear(assert(RoadGraph.route(graph, stem, bend, CAR)).length, 21, "20 m out and 1 m across")
+    expectNear(assert(RoadGraph.route(graph, bend, junction, CAR)).length, 16, "15 m back and 1 m snap")
+    expectShape(report, "pin/3", { at(20, 1), at(5, 1), at(5, 0) })
+
+    points[4].y = 2.1
+    local _, raised = assert(RoadImport.build("map-1", roads, { frame = fixtureFrame(), direction = "forward" }))
+    expectEqual(raised.edges, 1, "an end above rise does not split its own road")
+    expectEqual(raised.joins, 0, "no elevated self-junction")
+end)
+
+case("open road with nearby opposite ends keeps the loop split despite a close interior sample", function()
+    local points = { pt(0, 0, 0), pt(10, 0, 0), pt(0, 0, 1), pt(-8, 0, 0), pt(0, 0, 0.5) }
+    local roads = { { id = "loop", width = 6, height = 10, points = points } }
+    local _, report = assert(RoadImport.build("map-1", roads, { frame = fixtureFrame(), direction = "forward" }))
+    expectEqual(report.edges, 2, "one split at the farthest sample")
+    expectShape(report, "loop/2", { at(10, 0), at(0, 1), at(-8, 0), at(0, 0.5), at(0, 0) })
 end)
 
 case("closed ring splits into at least two edges and routes around the loop", function()
@@ -443,6 +553,7 @@ case("frame axes, signs and metresPerUnit scale horizontal and vertical coordina
     local graph, report = assert(RoadImport.build("map-1", roads,
         { frame = frame, direction = "forward", rise = 2 }))
     expectEqual(report.joins .. "," .. report.components, "0,2", "scaled y exceeds rise")
+    expectShape(report, "low", { at(0, 0), at(50, 0) })
     local startId, endId = nodeAt(graph, 0, 0), nodeAt(graph, 50, 0)
     expectNear(assert(RoadGraph.route(graph, startId, endId, CAR)).length, 50, "25 units * 2 m/unit = 50 m")
 end)

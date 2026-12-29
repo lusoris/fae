@@ -75,6 +75,31 @@ IMPORT_MUTANTS = (
         "",
     ),
     (
+        "shape without node points",
+        "for step = 0, #piece + 1 do",
+        "for step = 1, #piece do",
+    ),
+    (
+        "back shape not reversed",
+        "local index = back and #piece + 1 - step or step",
+        "local index = step",
+    ),
+    (
+        "own-road check dropped",
+        "local own = endEntry.roadIndex == roadIndex",
+        "local own = false",
+    ),
+    (
+        "driven-distance check dropped",
+        "if own and endEntry.approach[seg] ~= nil then",
+        "if false then",
+    ),
+    (
+        "gaps always empty",
+        "        gaps = state.gaps,\n",
+        "        gaps = {},\n",
+    ),
+    (
         "road sort dropped",
         "    table.sort(kept, roadBefore)\n",
         "",
@@ -187,6 +212,16 @@ IMPORT_CASES = {
         "crossroad of four ends merges into one centre node and routes with end pieces included",
     "length without finish end piece":
         "crossroad of four ends merges into one centre node and routes with end pieces included",
+    "shape without node points":
+        "crossroad of four ends merges into one centre node and routes with end pieces included",
+    "back shape not reversed":
+        "crossroad of four ends merges into one centre node and routes with end pieces included",
+    "own-road check dropped":
+        "P road routes from the stem around the loop and back to the junction",
+    "driven-distance check dropped":
+        "straight road does not split within join metres of driving from either end",
+    "gaps always empty":
+        "chain of ends each 1.5 m apart measures to the node's first member without chaining",
     "road sort dropped":
         "list shape and set shape give the same roads, and reordered entity ids give the same ids",
     "sort ignores z before y":

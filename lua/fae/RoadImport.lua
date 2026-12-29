@@ -21,10 +21,12 @@
 -- `build` turns that road list into a `FaeRoadGraph` for `mapId`, converting horizontal `(x, z)` through
 -- `options.frame` (`Units.toMap`) and vertical `y` by `frame.metresPerUnit` into metres. `options.direction` must be
 -- `"forward"` or `"both"` and has no default. Road ends within `options.join` metres horizontally (default `2`) and
--- `options.rise` metres in height (default `2`) merge into one node placed at the node's first member; merging never
--- chains, as every candidate end is measured against the node's first member in stable order. An open road's end
--- within `join` horizontally and `rise` in height of the inner part of another road splits that road there (T
--- junction). Two roads that only cross without an end nearby, or pass over each other with a height difference above
+-- `options.rise` metres in height (default `2`) of a node's first member merge into the nearest such node. Merging
+-- never chains. An open road's end near the interior of another road splits it there (T junction) unless it is
+-- already near one of its ends. The same limits apply to an end meeting its own road, but only interior points
+-- more than `join` metres away along the road qualify. The nearest qualifying projection wins, so a tight hairpin
+-- can form a junction too. Ends near each other on the same road keep the loop rule below.
+-- Two roads that only cross without an end nearby, or pass over each other with a height difference above
 -- `rise`, get no node. Closed splines (and open loops whose ends merge while an interior point lies outside the node)
 -- are split at an interior sample into at least two edges because `RoadGraph.addEdge` refuses an edge from a node to
 -- itself; a closed spline wholly inside one join neighbourhood is refused, while an open stub whose points all lie
@@ -33,8 +35,12 @@
 -- its sampled pieces plus the straight distances from the merged `from` and `to` nodes to the piece's own ends (never
 -- below the straight line between the merged nodes). Split roads number their edges `"<id>/1"`, `"<id>/2"`, ..., and
 -- `"both"` adds reverse edges with suffix `"/back"`. `build` returns the graph and `{ nodes, edges, joins,
--- components, isolated }`, where `joins` counts endpoint merges into existing nodes, `components` counts weakly
--- connected parts by an iterative walk, and `isolated` counts input roads that share no node with any other road.
+-- components, isolated, shapes, gaps }`. `joins` counts endpoint merges into existing nodes, `components` counts
+-- weakly connected parts by an iterative walk, and `isolated` counts roads that share no node with any other road.
+-- `shapes[edgeId]` holds copied `{ east, north }` points in travel order from node through piece to node, omitting
+-- consecutive duplicates. Each reverse edge has its own reversed copy. `gaps` lists `{ from, to, metres }` once
+-- per distinct node pair with ends within both limits, sorted by node number. The shortest such horizontal
+-- distance between ends is reported without adding a connection.
 --
 -- `compare` evaluates baseline routes `{ from = { east, north }, to = { east, north }, metres }` on a graph for a
 -- `vehicle` by matching `from` and `to` to the nearest node within `within` metres, planning with `RoadGraph.route`,
@@ -497,13 +503,33 @@ local function projectOnSegment(point, a, b)
     return t, { east = a.east + t * dx, north = a.north + t * dy, up = a.up + t * (b.up - a.up) }
 end
 
---- Test whether open road end `endEntry` splits `road` on segment `seg`, updating `best[endIndex]` when closer.
-local function testSplitCandidate(road, roadIndex, seg, endIndex, endEntry, cfg, best)
-    if endEntry.roadIndex == roadIndex then
-        return
+--- Index one open end and record the driving distance to each segment reached within `join` from that end.
+local function indexEnd(ends, grid, roadIndex, pts, start, step, join)
+    local p = pts[start]
+    local entry = { index = #ends + 1, roadIndex = roadIndex, east = p.east, north = p.north, up = p.up,
+        first = step == 1, approach = {} }
+    local driven = 0.0
+    for offset = 0, #pts - 2 do -- bound: #pts <= RoadImport.MAX_SAMPLES
+        local i = start + step * offset
+        entry.approach[math.min(i, i + step)] = driven
+        driven = driven + Units.distance(pts[i], pts[i + step]) -- adjacent distances checked in convertPoints
+        if driven > join then
+            break
+        end
     end
+    ends[entry.index] = entry
+    gridPut(grid, join, p, entry)
+end
+
+--- Keep the nearest interior projection, excluding the end's own first `join` metres and end-to-end loops.
+local function testSplitCandidate(road, roadIndex, seg, endIndex, endEntry, cfg, best)
     local pts = road.points
-    if joinDistance(endEntry, pts[1], cfg.join, cfg.rise) ~= nil
+    local own = endEntry.roadIndex == roadIndex
+    if own then
+        if joinDistance(pts[1], pts[#pts], cfg.join, cfg.rise) ~= nil then
+            return
+        end
+    elseif joinDistance(endEntry, pts[1], cfg.join, cfg.rise) ~= nil
         or joinDistance(endEntry, pts[#pts], cfg.join, cfg.rise) ~= nil then
         return
     end
@@ -511,6 +537,13 @@ local function testSplitCandidate(road, roadIndex, seg, endIndex, endEntry, cfg,
     local dist = joinDistance(endEntry, q, cfg.join, cfg.rise)
     if dist == nil then
         return
+    end
+    if own and endEntry.approach[seg] ~= nil then
+        local start = endEntry.first and pts[seg] or pts[seg + 1]
+        local partial = Units.distance(start, q)
+        if partial == nil or endEntry.approach[seg] + partial <= cfg.join then
+            return
+        end
     end
     local normSeg, normT = seg, t
     if normT == 1 and normSeg < #pts - 1 then
@@ -522,7 +555,7 @@ local function testSplitCandidate(road, roadIndex, seg, endIndex, endEntry, cfg,
     local prior = best[endIndex]
     if prior == nil or dist < prior.dist or (dist == prior.dist and
         (normSeg < prior.seg or (normSeg == prior.seg and normT < prior.t))) then
-        best[endIndex] = { seg = normSeg, t = normT, point = q, dist = dist }
+        best[endIndex] = { seg = normSeg, t = normT, point = q, dist = dist, own = own }
     end
 end
 
@@ -634,25 +667,20 @@ local function sliceRoad(pts, splits)
     return pieces
 end
 
---- Split every road at nearby open road ends (T junctions) and closed-ring midpoints; returns pieces per road.
+--- Split at nearby open ends and subdivide loops, including those cut off by a road meeting its own interior.
 local function splitAllRoads(roads, cfg)
     local ends, endGrid = {}, {}
     for index = 1, #roads do -- bound: #roads <= RoadImport.MAX_ROADS
         local road = roads[index]
         if not road.closed then
-            local first, last = road.points[1], road.points[#road.points]
-            local e1 = { index = #ends + 1, roadIndex = index, east = first.east, north = first.north, up = first.up }
-            ends[#ends + 1] = e1
-            gridPut(endGrid, cfg.join, e1, e1)
-            local e2 = { index = #ends + 1, roadIndex = index, east = last.east, north = last.north, up = last.up }
-            ends[#ends + 1] = e2
-            gridPut(endGrid, cfg.join, e2, e2)
+            indexEnd(ends, endGrid, index, road.points, 1, 1, cfg.join)
+            indexEnd(ends, endGrid, index, road.points, #road.points, -1, cfg.join)
         end
     end
     local allPieces, seen, stamp = {}, {}, 0
     for rIndex = 1, #roads do -- bound: #roads <= RoadImport.MAX_ROADS
         local road = roads[rIndex]
-        local splits = {}
+        local splits, selfMeeting = {}, false
         if #ends > 0 then
             local best = {}
             for seg = 1, #road.points - 1 do -- bound: #road.points - 1 < RoadImport.MAX_SAMPLES
@@ -662,6 +690,7 @@ local function splitAllRoads(roads, cfg)
             for eIndex = 1, #ends do -- bound: #ends <= 2 * RoadImport.MAX_ROADS
                 if best[eIndex] ~= nil then
                     splits[#splits + 1] = best[eIndex]
+                    selfMeeting = selfMeeting or best[eIndex].own
                 end
             end
         end
@@ -669,49 +698,91 @@ local function splitAllRoads(roads, cfg)
         if not ok then
             return nil, reason
         end
-        allPieces[rIndex] = sliceRoad(road.points, splits)
+        local pieces = sliceRoad(road.points, splits)
+        if selfMeeting then
+            -- Only the outer pieces touch the original ends. Split the last first to keep the first index stable.
+            for _, index in ipairs({ #pieces, 1 }) do -- bound: two outer pieces
+                local extra = {}
+                local split, why = ensureLoopSplit({ points = pieces[index] }, extra, cfg)
+                if not split then
+                    return nil, why
+                end
+                if #extra > 0 then
+                    local halves = sliceRoad(pieces[index], extra)
+                    pieces[index] = halves[1]
+                    table.insert(pieces, index + 1, halves[2])
+                end
+            end
+        end
+        allPieces[rIndex] = pieces
     end
     return allPieces
 end
 
---- Merge `point` into the nearest existing node whose first member is within `(join, rise)`, or add a new node.
-local function resolveNode(graph, nodeGrid, state, point, cfg)
+--- Find the nearest eligible first member and the closest end of each nearby node in the same grid pass.
+local function nearbyNodes(nodeGrid, point, cfg)
     local cx = math.floor(point.east / cfg.join) * 1.0
     local cy = math.floor(point.north / cfg.join) * 1.0
-    local bestNode, bestDist = nil, nil
+    local bestNode, bestDist, nearby = nil, nil, {}
     for dx = -1, 1 do -- bound: 3 neighbour columns
         local col = nodeGrid[cx + dx]
         if col ~= nil then
             for dy = -1, 1 do -- bound: 3 neighbour rows (9 cells around point)
                 local cell = col[cy + dy]
                 if cell ~= nil then
-                    for k = 1, #cell do -- bound: nodes placed in one join cell
+                    for k = 1, #cell do -- bound: piece ends placed in one join cell
                         local entry = cell[k]
-                        local dist = joinDistance(entry.first, point, cfg.join, cfg.rise)
-                        if dist ~= nil and (bestNode == nil or dist < bestDist or
-                            (dist == bestDist and entry.order < bestNode.order)) then
-                            bestNode, bestDist = entry, dist
+                        local node = entry.node
+                        local dist = joinDistance(entry.point, point, cfg.join, cfg.rise)
+                        if dist ~= nil then
+                            nearby[node] = math.min(nearby[node] or dist, dist)
+                            if entry.point == node.first and (bestNode == nil or dist < bestDist or
+                                (dist == bestDist and node.order < bestNode.order)) then
+                                bestNode, bestDist = node, dist
+                            end
                         end
                     end
                 end
             end
         end
     end
+    return bestNode, nearby
+end
+
+--- Merge only against first members. Record the shortest gap for each distinct pair of nearby nodes.
+local function resolveNode(graph, nodeGrid, state, point, cfg)
+    local bestNode, nearby = nearbyNodes(nodeGrid, point, cfg)
     if bestNode ~= nil then
         state.joins = state.joins + 1
-        return bestNode.id
+    else
+        local order = graph.nodeCount + 1
+        local id = string.format("node-%d", order)
+        local added, reason = RoadGraph.addNode(graph, id, { east = point.east, north = point.north })
+        if not added then
+            return nil, reason
+        end
+        bestNode = { id = id, order = order, first = point }
+        state.adj[id] = {}
+        state.nodeOrder[order] = id
     end
-    local order = graph.nodeCount + 1
-    local id = string.format("node-%d", order)
-    local added, reason = RoadGraph.addNode(graph, id, { east = point.east, north = point.north })
-    if not added then
-        return nil, reason
+    gridPut(nodeGrid, cfg.join, point, { node = bestNode, point = point })
+    nearby[bestNode] = nil
+    for other, dist in pairs(nearby) do -- bound: nearby nodes <= RoadGraph.MAX_NODES
+        local from, to = bestNode, other
+        if from.order > to.order then
+            from, to = to, from
+        end
+        local key = from.id .. "/" .. to.id
+        local gap = state.gapByPair[key]
+        if gap == nil then
+            gap = { from = from.id, to = to.id, metres = dist }
+            state.gapByPair[key] = gap
+            state.gaps[#state.gaps + 1] = gap
+        elseif dist < gap.metres then
+            gap.metres = dist
+        end
     end
-    local entry = { id = id, order = order, first = point }
-    state.adj[id] = {}
-    state.nodeOrder[order] = id
-    gridPut(nodeGrid, cfg.join, point, entry)
-    return id
+    return bestNode.id
 end
 
 --- Compute horizontal length of `piece`, adding straight distances from merged `fromPos` and `toPos` to piece ends.
@@ -746,10 +817,24 @@ local function pieceLength(fromPos, toPos, piece)
     return total
 end
 
---- Resolve nodes and add forward (and optional `/back`) edges for one road's split pieces.
+--- Copy the node-to-node polyline in travel order, skipping consecutive equal horizontal positions.
+local function pieceShape(fromPos, toPos, piece, back)
+    local shape = {}
+    for step = 0, #piece + 1 do -- bound: piece samples and two node positions
+        local index = back and #piece + 1 - step or step
+        local point = index == 0 and fromPos or index == #piece + 1 and toPos or piece[index]
+        local prev = shape[#shape]
+        if prev == nil or prev.east ~= point.east or prev.north ~= point.north then
+            shape[#shape + 1] = { east = point.east, north = point.north }
+        end
+    end
+    return shape
+end
+
+--- Resolve nodes and add forward (and optional `/back`) edges and shapes for one road's split pieces.
 local function addRoadPieces(graph, road, pieces, nodeGrid, state, roadNodes, cfg)
     local kept = {}
-    for index = 1, #pieces do -- bound: #pieces <= 2 * RoadImport.MAX_ROADS + 2
+    for index = 1, #pieces do -- bound: at most two end splits per road plus three pieces with loop splits
         local piece = pieces[index]
         local fromId, fromReason = resolveNode(graph, nodeGrid, state, piece[1], cfg)
         if fromId == nil then
@@ -767,7 +852,8 @@ local function addRoadPieces(graph, road, pieces, nodeGrid, state, roadNodes, cf
     for index = 1, #kept do -- bound: #kept <= #pieces
         local item = kept[index]
         local edgeId = #kept == 1 and road.id or string.format("%s/%d", road.id, index)
-        local length, lenReason = pieceLength(graph.nodes[item.from], graph.nodes[item.to], item.piece)
+        local fromPos, toPos = graph.nodes[item.from], graph.nodes[item.to]
+        local length, lenReason = pieceLength(fromPos, toPos, item.piece)
         if length == nil then
             return nil, lenReason
         end
@@ -776,6 +862,7 @@ local function addRoadPieces(graph, road, pieces, nodeGrid, state, roadNodes, cf
         if rev == nil then
             return nil, reason
         end
+        state.shapes[edgeId] = pieceShape(fromPos, toPos, item.piece, false)
         state.adj[item.from][#state.adj[item.from] + 1] = item.to
         state.adj[item.to][#state.adj[item.to] + 1] = item.from
         if cfg.both then
@@ -784,6 +871,7 @@ local function addRoadPieces(graph, road, pieces, nodeGrid, state, roadNodes, cf
             if backRev == nil then
                 return nil, backReason
             end
+            state.shapes[edgeId .. "/back"] = pieceShape(fromPos, toPos, item.piece, true)
         end
     end
     return true
@@ -832,8 +920,22 @@ local function countTopology(state, roadNodeSets)
     return components, isolated
 end
 
+--- Order two node ids deterministically, numbering `"node-<n>"` ids before lexicographical fallback.
+local function nodeBefore(a, b)
+    local na = tonumber(string.match(a, "^node%-([1-9]%d*)$"))
+    local nb = tonumber(string.match(b, "^node%-([1-9]%d*)$"))
+    if na ~= nil and nb ~= nil and na ~= nb then
+        return na < nb
+    end
+    return a < b
+end
+
 --- Build a `FaeRoadGraph` for `mapId` from `roads` using `options = { frame, join = 2, rise = 2, direction }`.
--- Returns `graph, { nodes, edges, joins, components, isolated }`, or `nil` and the reason.
+-- An open end can split its own interior within join and rise only beyond join metres of driving from that end.
+-- Nearby opposite ends use the loop rule. Returns `nil` and the reason on failure, otherwise
+-- `graph, { nodes, edges, joins, components, isolated, shapes, gaps }`. Each `shapes[edgeId]` is a separate list of
+-- copied `{ east, north }` points from node to node in travel order without consecutive duplicates. `gaps` lists
+-- `{ from, to, metres }` in node number order once per unmerged pair, using the closest ends within join and rise.
 function RoadImport.build(mapId, roads, options)
     local graph, graphReason = RoadGraph.new(mapId)
     if graph == nil then
@@ -852,7 +954,7 @@ function RoadImport.build(mapId, roads, options)
         return nil, splitReason
     end
     local nodeGrid, roadNodeSets = {}, {}
-    local state = { joins = 0, adj = {}, nodeOrder = {} }
+    local state = { joins = 0, adj = {}, nodeOrder = {}, shapes = {}, gaps = {}, gapByPair = {} }
     for rIndex = 1, #converted do -- bound: #converted <= RoadImport.MAX_ROADS
         roadNodeSets[rIndex] = {}
         local ok, reason = addRoadPieces(graph, converted[rIndex], allPieces[rIndex],
@@ -862,23 +964,21 @@ function RoadImport.build(mapId, roads, options)
         end
     end
     local components, isolated = countTopology(state, roadNodeSets)
+    table.sort(state.gaps, function(a, b)
+        if a.from ~= b.from then
+            return nodeBefore(a.from, b.from)
+        end
+        return nodeBefore(a.to, b.to)
+    end)
     return graph, {
         nodes = graph.nodeCount,
         edges = graph.edgeCount,
         joins = state.joins,
         components = components,
         isolated = isolated,
+        shapes = state.shapes,
+        gaps = state.gaps,
     }
-end
-
---- Order two node ids deterministically, numbering `"node-<n>"` ids before lexicographical fallback.
-local function nodeBefore(a, b)
-    local na = tonumber(string.match(a, "^node%-([1-9]%d*)$"))
-    local nb = tonumber(string.match(b, "^node%-([1-9]%d*)$"))
-    if na ~= nil and nb ~= nil and na ~= nb then
-        return na < nb
-    end
-    return a < b
 end
 
 --- Return the nearest node id in `graph` within `within` metres of `position`, breaking ties by `nodeBefore`.
