@@ -38,6 +38,7 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <sourceFile filename="lua/fae/BoardSave.lua"/>
         <sourceFile filename="lua/fae/BoardView.lua"/>
         <sourceFile filename="lua/fae/BoardDialog.lua"/>
+        <sourceFile filename="lua/fae/GameCargo.lua"/>
         <sourceFile filename="lua/fae/FaeMod.lua"/>
     </extraSourceFiles>
 
