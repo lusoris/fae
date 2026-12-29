@@ -1,25 +1,55 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Specification of lua/fae/FaeMod.lua, run outside the game against stubbed game globals.
--- usage: lua5.1 fae_mod_spec.lua <JobLifecycle.lua> <JobBoard.lua> <BoardSave.lua> <BoardView.lua> <FaeMod.lua>
+--- Specification of lua/fae/FaeMod.lua and lua/fae/BoardDialog.lua, run outside the game against stubbed globals.
+-- usage: lua5.1 fae_mod_spec.lua <JobLifecycle.lua> <JobBoard.lua> <BoardSave.lua> <BoardView.lua>
+--        <BoardDialog.lua> <FaeMod.lua>
 -- Output and exit status come from tests/lua/spec_harness.lua.
 
 dofile(arg[1])
 local Board = dofile(arg[2])
 dofile(arg[3])
-dofile(arg[4])
-local modPath = arg[5]
+local View = dofile(arg[4])
+dofile(arg[5])
+local modPath = arg[6]
 assert(loadfile(modPath))
-local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
+local specDir = string.match(arg[0], "^(.*)[/\\]") or "."
+local Spec = dofile(specDir .. "/spec_harness.lua")
 local expectEqual = Spec.expectEqual
 local realPrint = print
 
 local DIRECTORY = "/save"
+local MOD_DIRECTORY = "/mod/"
+local DIALOG_NAME = "FaeBoardDialog"
 local PATH = DIRECTORY .. "/faeJobBoard.xml"
 local PREVIOUS = DIRECTORY .. "/faeJobBoardPrevious.xml"
 local LEAVE_HINT = "; the job board and saving are off; "
     .. "copy the file before the game saves, then leave without saving to keep it"
+
+--- Read the shipped FaeBoardDialog.xml once so the GUI stub binds the real element ids and cell attributes.
+local function readDialogLayout()
+    local handle = assert(io.open(specDir .. "/../../mod/gui/FaeBoardDialog.xml", "r"))
+    local raw = assert(handle:read("*a"))
+    handle:close()
+    local clean = string.gsub(raw, "<!%-%-.-%-%->", "")
+    local controls, columns = {}, {}
+    for tag, attrs in string.gmatch(clean, "<(%w+)([^>]*)>") do -- bound: elements in FaeBoardDialog.xml
+        local id = string.match(attrs, '%sid="([^"]+)"')
+        if id ~= nil then
+            controls[#controls + 1] = { tag = tag, id = id }
+        end
+    end
+    local item = string.match(clean, "<ListItem[^>]*>(.-)</ListItem>") or ""
+    for attrs in string.gmatch(item, "<Text([^>]*)>") do -- bound: columns in ListItem
+        local name = string.match(attrs, '%sname="([^"]+)"')
+        if name ~= nil then
+            columns[#columns + 1] = name
+        end
+    end
+    return { controls = controls, columns = columns }
+end
+
+local DIALOG_LAYOUT = readDialogLayout()
 
 --- Register a case that restores `print` however it ends.
 local function case(name, body)
@@ -137,6 +167,148 @@ local function faeEvents(world, context)
     return inContext, total
 end
 
+--- Build a text or button element stub for an XML element tag.
+local function newControlStub(tag)
+    local control = {
+        text = "",
+        setText = function(self, value) self.text = tostring(value) end,
+    }
+    if tag == "Button" then
+        control.disabled = false
+        control.setDisabled = function(self, flag) self.disabled = flag == true end
+    end
+    return control
+end
+
+--- Build a SmoothList stub that calls `getNumberOfItemsInSection` and `populateCellForItemInSection` on reload.
+local function newListStub(columns)
+    return {
+        selectedIndex = 0,
+        cells = {},
+        setDataSource = function(self, source) self.dataSource = source end,
+        getSelectedIndexInSection = function(self) return self.selectedIndex end,
+        reloadData = function(self)
+            self.cells = {}
+            if self.dataSource == nil then
+                self.selectedIndex = 0
+                return
+            end
+            local count = self.dataSource:getNumberOfItemsInSection(self, 1)
+            if count < 1 then
+                self.selectedIndex = 0
+                return
+            end
+            if self.selectedIndex < 1 then
+                self.selectedIndex = 1
+            elseif self.selectedIndex > count then
+                self.selectedIndex = count
+            end
+            for index = 1, count do -- bound: rows returned by getNumberOfItemsInSection
+                local attrs = {}
+                for _, name in ipairs(columns) do -- bound: six columns in ListItem
+                    attrs[name] = newControlStub("Text")
+                end
+                local cell = { attributes = attrs }
+                self.dataSource:populateCellForItemInSection(self, 1, index, cell)
+                self.cells[index] = cell
+            end
+        end,
+    }
+end
+
+--- Bind every id control from FaeBoardDialog.xml onto `controller`.
+local function bindControls(controller)
+    for _, spec in ipairs(DIALOG_LAYOUT.controls) do -- bound: id elements in FaeBoardDialog.xml
+        if spec.tag == "SmoothList" then
+            controller[spec.id] = newListStub(DIALOG_LAYOUT.columns)
+        else
+            controller[spec.id] = newControlStub(spec.tag)
+        end
+    end
+end
+
+--- Install Class and DialogElement stubs recording superClass open and close calls into `world.gui`.
+local function stubDialogClasses(world)
+    Class = function(members, base)
+        if base ~= nil then
+            setmetatable(members, { __index = base })
+            members.superClass = function() return base end
+        end
+        return { __index = members }
+    end
+    DialogElement = {
+        new = function(target, mt) return setmetatable(target or {}, mt) end,
+        onOpen = function(self)
+            world.gui.superOpened = world.gui.superOpened + 1
+            self.isOpen = true
+        end,
+        onClose = function(self)
+            world.gui.superClosed = world.gui.superClosed + 1
+            self.isOpen = false
+        end,
+        close = function(self)
+            if g_gui ~= nil and self.name ~= nil then
+                g_gui:closeDialogByName(self.name)
+            end
+        end,
+        onClickBack = function(self) self:close() end,
+    }
+end
+
+--- Install Class, DialogElement, g_currentModDirectory and g_gui stubs, recording into `world.gui`.
+local function stubGui(world)
+    world.gui = {
+        profiles = {}, loaded = {}, dialogs = {}, current = nil, currentName = nil,
+        otherVisible = false, superOpened = 0, superClosed = 0,
+    }
+    g_currentModDirectory = MOD_DIRECTORY
+    stubDialogClasses(world)
+    g_gui = {
+        loadProfiles = function(_, path) world.gui.profiles[#world.gui.profiles + 1] = path end,
+        loadGui = function(_, path, name, controller)
+            if world.failLoadGui then
+                return nil
+            end
+            world.gui.loaded[#world.gui.loaded + 1] = { path = path, name = name, controller = controller }
+            world.gui.dialogs[name] = controller
+            controller.name = name
+            bindControls(controller)
+            if controller.onCreate then
+                controller:onCreate()
+            end
+            return { name = name, controller = controller }
+        end,
+        showDialog = function(_, name)
+            local controller = world.gui.dialogs[name]
+            if controller == nil then
+                return nil
+            end
+            world.gui.current, world.gui.currentName = controller, name
+            if controller.onOpen then
+                controller:onOpen()
+            end
+            return controller
+        end,
+        getIsGuiVisible = function()
+            return world.gui.otherVisible or world.gui.current ~= nil
+        end,
+        closeDialogByName = function(_, name)
+            if world.gui.currentName == name and world.gui.current ~= nil then
+                local closing = world.gui.current
+                world.gui.current, world.gui.currentName = nil, nil
+                if closing.onClose then
+                    closing:onClose()
+                end
+            end
+        end,
+    }
+end
+
+--- Switch off the menu dialog globals so a case exercises the fallback text board.
+local function noGui()
+    DialogElement = nil
+end
+
 --- Install the render, input, dialog and translation stubs, recording into `world`.
 local function stubGame(world)
     RenderText = { ALIGN_LEFT = 0 }
@@ -154,6 +326,7 @@ local function stubGame(world)
         end,
     }
     stubInput(world)
+    stubGui(world)
     FSCareerMissionInfo = { saveToXMLFile = function() world.gameSaves = world.gameSaves + 1 end }
     g_currentMission = { missionInfo = { savegameDirectory = DIRECTORY } }
     TextInputDialog = {
@@ -178,6 +351,8 @@ local function newWorld(files, change)
         change(world)
     end
     world.mod = dofile(modPath)
+    -- The engine clears g_currentModDirectory after sourcing a mod's scripts.
+    g_currentModDirectory = nil
     return world
 end
 
@@ -256,7 +431,7 @@ case("a job added by hand survives save and load", function()
     start(world)
     expectEqual(printed(world, "FAE: job board ready, 0 jobs"), 1, "empty load line")
     addJob(world)
-    press(world, "FAE_BOARD_ACT")
+    world.gui.current:onClickAct()
     save(world)
     expectEqual(world.gameSaves, 1, "the game's own save still runs")
     noLeak(world)
@@ -264,16 +439,19 @@ case("a job added by hand survives save and load", function()
     start(again)
     expectEqual(printed(again, "FAE: job board ready, 1 jobs"), 1, "load line")
     press(again, "FAE_BOARD_TOGGLE")
-    local text = frame(again)
-    local line = "Wheat | 12.5 | North -> South | <fae_state_claimed> | <fae_claimant_player>"
-    expectEqual(string.find(text, line, 1, true) ~= nil, true, "job line in " .. text)
-    expectEqual(again.drawn[1].x < 0.1, true, "left side")
-    expectEqual(again.drawn[1].y > again.drawn[2].y, true, "lines go down")
+    expectEqual(frame(again), "", "menu dialog draws no text rows")
+    local cell = assert(again.gui.current.jobList.cells[1], "loaded row").attributes
+    expectEqual(cell.cargo.text, "Wheat", "cargo")
+    expectEqual(cell.quantity.text, "12.5", "quantity")
+    expectEqual(cell.source.text, "North", "source")
+    expectEqual(cell.destination.text, "South", "destination")
+    expectEqual(cell.state.text, "<fae_state_claimed>", "state")
+    expectEqual(cell.claimant.text, "<fae_claimant_player>", "claimant")
     noLeak(again)
 end)
 
 case("the board is drawn only while open and other keys wait for it", function()
-    local world = newWorld()
+    local world = newWorld(nil, noGui)
     start(world)
     press(world, "FAE_BOARD_ADD")
     expectEqual(world.dialog, nil, "add while closed")
@@ -285,7 +463,7 @@ case("the board is drawn only while open and other keys wait for it", function()
 end)
 
 case("a refusal shows on the board's message line until the next success", function()
-    local world = newWorld()
+    local world = newWorld(nil, noGui)
     start(world)
     press(world, "FAE_BOARD_TOGGLE")
     press(world, "FAE_BOARD_ACT")
@@ -394,7 +572,7 @@ case("the game's removal takes the key events, so none doubles", function()
     end
     expectEqual(select(2, faeEvents(world, "PLAYER")), 7, "fae events after two rounds")
     press(world, "FAE_BOARD_TOGGLE")
-    expectEqual(frame(world) ~= "", true, "keys still act")
+    expectEqual(world.mod.state.view.open, true, "keys still act")
 end)
 
 case("a caller with another open context and an argument gets the events there", function()
@@ -570,7 +748,8 @@ case("a missing name switches off only its own function", function()
     start(world)
     press(world, "FAE_BOARD_TOGGLE")
     press(world, "FAE_BOARD_ADD")
-    expectEqual(string.find(frame(world), "<fae_reason_no_dialog>", 1, true) ~= nil, true, "shown")
+    world.mod:draw()
+    expectEqual(world.gui.current.messageText.text, "<fae_reason_no_dialog>", "shown")
     save(world)
     expectEqual(world.files[PATH] ~= nil, true, "saving still works")
     local noKeys = newWorld(nil, function() PlayerInputComponent = nil end)
@@ -584,7 +763,7 @@ case("a missing name switches off only its own function", function()
         save(off)
         expectEqual(off.opened, 0, "no document without " .. name)
         press(off, "FAE_BOARD_TOGGLE")
-        expectEqual(frame(off) ~= "", true, "the board still opens without " .. name)
+        expectEqual(off.mod.state.view.open, true, "the board still opens without " .. name)
     end
 end)
 
@@ -597,7 +776,7 @@ case("a save without its own directory is skipped with a line", function()
 end)
 
 case("an error inside the game's calls never reaches the game", function()
-    local world = newWorld()
+    local world = newWorld(nil, noGui)
     start(world)
     press(world, "FAE_BOARD_TOGGLE")
     renderText = function() error("broken") end
@@ -642,7 +821,7 @@ case("a save that leaves the board out says so while the board is closed", funct
 end)
 
 case("the notice is one line above the board", function()
-    local world = newWorld()
+    local world = newWorld(nil, noGui)
     start(world)
     press(world, "FAE_BOARD_TOGGLE")
     frame(world)
@@ -670,7 +849,7 @@ case("a good save clears the notice and a later failed one sets it again", funct
 end)
 
 case("the toggle hides a notice and still toggles the board", function()
-    local world = newWorld()
+    local world = newWorld(nil, noGui)
     start(world)
     world.failSave = true
     save(world)
@@ -693,6 +872,8 @@ case("a session without the file calls says from load that it cannot save", func
         expectEqual(frame(world), SAVE_OFF, name .. " after a save")
         expectEqual(world.opened, 0, name .. " wrote")
         press(world, "FAE_BOARD_TOGGLE")
+        expectEqual(world.gui.current.messageText.text, SAVE_OFF, name .. " in dialog")
+        world.gui.current:onClickBack()
         expectEqual(string.find(frame(world), SAVE_OFF, 1, true), nil, name .. " hidden")
         save(world)
         expectEqual(string.find(frame(world), SAVE_OFF, 1, true) ~= nil, true, name .. " said again")
@@ -806,7 +987,7 @@ local DAMAGED = {
 
 case("a file that does not read back as the board is not saved, and a later good save replaces it", function()
     for _, entry in ipairs(DAMAGED) do -- bound: seven ways
-        local world = newWorld()
+        local world = newWorld(nil, noGui)
         start(world)
         addJob(world)
         world.damage = entry[2]
@@ -905,12 +1086,23 @@ end)
 
 local FROM_PREVIOUS = "<fae_notice_previous>"
 
---- Add one more job to a board that is already open.
+--- Close the open menu board dialog when present, as leaving the board before saving does.
+local function closeBoard(world)
+    if world.gui ~= nil and world.gui.current ~= nil then
+        world.gui.current:onClickBack()
+    end
+end
+
+--- Add one more job to the board, opening it first when closed and leaving it closed afterwards.
 local function addAnother(world)
+    if not world.mod.state.view.open then
+        press(world, "FAE_BOARD_TOGGLE")
+    end
     press(world, "FAE_BOARD_ADD")
     for _, text in ipairs({ "Barley", "3", "East", "West" }) do -- bound: four fields
         typeText(world, text)
     end
+    closeBoard(world)
 end
 
 --- Return a world with one job saved and a second one added but not saved.
@@ -918,6 +1110,7 @@ local function twoJobs()
     local world = newWorld()
     start(world)
     addJob(world)
+    closeBoard(world)
     save(world)
     addAnother(world)
     return world
@@ -1582,6 +1775,224 @@ case("control characters of saved text never start a new log line", function()
     expectEqual(printed(world, "\n"), 0, "line feed")
     expectEqual(printed(world, "\r"), 0, "carriage return")
     expectEqual(printed(world, PATH .. " was not read: retired id x\\013\\010y repeats"), 1, "escaped reason")
+end)
+
+--- Seed `count` open jobs on `world`'s loaded board.
+local function seedJobs(world, count)
+    local board = world.mod.state.view.board
+    for index = 1, count do -- bound: count given
+        assert(Board.add(board, {
+            id = "job-" .. index,
+            cargo = "Cargo" .. index,
+            quantity = 10 * index,
+            source = "From" .. index,
+            destination = "To" .. index,
+        }))
+    end
+end
+
+--- Assert that one dialog list cell matches one BoardView row field by field.
+local function expectCellRow(cell, row, label)
+    for _, field in ipairs(DIALOG_LAYOUT.columns) do -- bound: six columns
+        expectEqual(cell.attributes[field].text, row[field], label .. " " .. field)
+    end
+end
+
+case("board opens as dialog", function()
+    local world = newWorld()
+    start(world)
+    expectEqual(printed(world, "FAE: menu board ready"), 1, "ready line")
+    expectEqual(world.gui.profiles[1], MOD_DIRECTORY .. "gui/FaeProfiles.xml", "profiles path")
+    expectEqual(world.gui.loaded[1].path, MOD_DIRECTORY .. "gui/FaeBoardDialog.xml", "dialog path")
+    expectEqual(world.gui.loaded[1].name, DIALOG_NAME, "dialog name")
+    expectEqual(world.gui.current, nil, "starts closed")
+    press(world, "FAE_BOARD_TOGGLE")
+    local dialog = assert(world.gui.current, "opened dialog")
+    expectEqual(world.mod.state.view.open, true, "view open")
+    expectEqual(world.gui.superOpened, 1, "super onOpen")
+    expectEqual(frame(world), "", "no text rows drawn")
+    expectEqual(dialog.dialogTitle.text, "<fae_dialog_title> - 0 <fae_jobs>", "dialog title")
+    expectEqual(dialog.cargoHeader.text, "<fae_column_cargo>", "cargo header")
+    expectEqual(dialog.claimantHeader.text, "<fae_column_claimant>", "claimant header")
+    expectEqual(dialog.backButton.text, "<fae_button_back>", "back caption")
+    expectEqual(dialog.addButton.text, "<fae_button_add>", "add caption")
+    expectEqual(dialog.releaseButton.text, "<fae_button_release>", "release caption")
+    expectEqual(dialog.clearButton.text, "<fae_button_clear>", "clear caption")
+end)
+
+case("rows match the board for 0, 1 and 40 jobs", function()
+    for _, count in ipairs({ 0, 1, 40 }) do -- bound: three job counts
+        local world = newWorld()
+        start(world)
+        seedJobs(world, count)
+        press(world, "FAE_BOARD_TOGGLE")
+        local dialog = assert(world.gui.current, "dialog for " .. count)
+        local expected = assert(View.rows(world.mod.state.view, function(key) return "<" .. key .. ">" end))
+        expectEqual(#dialog.jobList.cells, count, "cell count for " .. count)
+        expectEqual(dialog.emptyText.text, count == 0 and "<fae_empty_board>" or "", "empty line for " .. count)
+        expectEqual(dialog.actButton.disabled, count == 0, "act disabled for " .. count)
+        expectEqual(dialog.releaseButton.disabled, count == 0, "release disabled for " .. count)
+        expectEqual(dialog.clearButton.disabled, count == 0, "clear disabled for " .. count)
+        expectEqual(dialog.addButton.disabled, false, "add enabled for " .. count)
+        expectEqual(dialog.actButton.text, count == 0 and "<fae_button_act>" or "<fae_button_claim>", "act caption")
+        for index = 1, count do -- bound: count <= 40
+            expectCellRow(dialog.jobList.cells[index], expected[index], count .. "/" .. index)
+        end
+    end
+end)
+
+case("each button acts once on the selected job", function()
+    local world = newWorld()
+    start(world)
+    seedJobs(world, 3)
+    press(world, "FAE_BOARD_TOGGLE")
+    local dialog = assert(world.gui.current, "dialog")
+    dialog.jobList.selectedIndex = 2
+    dialog:onClickAct()
+    expectEqual(dialog.jobList.cells[1].attributes.state.text, "<fae_state_open>", "job 1 untouched")
+    expectEqual(dialog.jobList.cells[2].attributes.state.text, "<fae_state_claimed>", "job 2 claimed")
+    expectEqual(dialog.jobList.cells[2].attributes.claimant.text, "<fae_claimant_player>", "job 2 claimant")
+    expectEqual(dialog.actButton.text, "<fae_button_start>", "next step after claim")
+    dialog:onClickRelease()
+    expectEqual(dialog.jobList.cells[2].attributes.state.text, "<fae_state_open>", "job 2 released")
+    expectEqual(dialog.actButton.text, "<fae_button_claim>", "next step after release")
+    dialog:onClickAct()
+    dialog:onClickAct()
+    expectEqual(dialog.actButton.text, "<fae_button_finish>", "next step while active")
+    dialog:onClickAct()
+    expectEqual(dialog.jobList.cells[2].attributes.state.text, "<fae_state_finished>", "job 2 finished")
+    expectEqual(dialog.actButton.text, "<fae_button_act>", "fallback next step when finished")
+    dialog:onClickAct()
+    expectEqual(dialog.messageText.text, "<fae_reason_finished>", "finished refusal")
+    dialog:onClickClear()
+    expectEqual(#dialog.jobList.cells, 2, "one finished job cleared")
+    expectEqual(dialog.jobList.cells[1].attributes.cargo.text, "Cargo1", "first remaining")
+    expectEqual(dialog.jobList.cells[2].attributes.cargo.text, "Cargo3", "second remaining")
+end)
+
+case("add closes, asks, reopens", function()
+    local world = newWorld()
+    start(world)
+    press(world, "FAE_BOARD_TOGGLE")
+    local dialog = assert(world.gui.current, "dialog")
+    dialog:onClickAdd()
+    expectEqual(world.gui.current, nil, "closed before form")
+    expectEqual(world.mod.state.view.open, false, "view closed during form")
+    typeText(world, "Oats")
+    typeText(world, "0")
+    expectEqual(world.dialog.prompt, "<fae_reason_quantity> - <fae_field_quantity>", "refused answer prompt")
+    typeText(world, "18.5")
+    typeText(world, "Barn")
+    local lastPrompt = assert(world.dialog, "destination prompt")
+    world.dialog = nil
+    lastPrompt.callback(lastPrompt.target, "Mill", true)
+    expectEqual(world.gui.current, nil, "never reopened inside dialog callback")
+    expectEqual(world.mod.state.view.open, false, "still closed inside callback")
+    world.mod:draw()
+    expectEqual(world.gui.current, dialog, "reopened from draw")
+    expectEqual(world.mod.state.view.open, true, "view open again")
+    expectEqual(#dialog.jobList.cells, 1, "added row shown")
+    expectEqual(dialog.jobList.cells[1].attributes.cargo.text, "Oats", "added cargo")
+end)
+
+case("cancel reopens", function()
+    local world = newWorld()
+    start(world)
+    press(world, "FAE_BOARD_TOGGLE")
+    local dialog = assert(world.gui.current, "dialog")
+    dialog:onClickAdd()
+    typeText(world, "Rye")
+    local prompt = assert(world.dialog, "quantity prompt")
+    world.dialog = nil
+    prompt.callback(prompt.target, "", false)
+    expectEqual(world.gui.current, nil, "closed before draw")
+    world.mod:draw()
+    expectEqual(world.gui.current, dialog, "reopened from draw after cancel")
+    expectEqual(world.mod.state.view.open, true, "view open after cancel")
+    expectEqual(#dialog.jobList.cells, 0, "no job added")
+end)
+
+case("toggle does nothing while another menu is visible", function()
+    local world = newWorld()
+    start(world)
+    world.failSave = true
+    save(world)
+    world.gui.otherVisible = true
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(world.gui.current, nil, "blocked by other menu")
+    expectEqual(world.mod.state.view.open, false, "view stays closed")
+    expectEqual(world.mod.state.notice ~= nil, true, "notice kept while blocked")
+    world.gui.otherVisible = false
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(world.gui.current ~= nil, true, "opens once menu closes")
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(world.gui.current ~= nil, true, "stays open while itself visible")
+end)
+
+case("loadGui nil -> text board plus log line", function()
+    local world = newWorld(nil, function(w) w.failLoadGui = true end)
+    start(world)
+    expectEqual(printed(world, "the text board is used"), 1, "fallback log line")
+    expectEqual(printed(world, "gui/FaeBoardDialog.xml"), 1, "failed dialog named")
+    expectEqual(printed(world, "FAE: menu board ready"), 0, "not ready")
+    expectEqual(world.mod.state.dialog, nil, "no controller")
+    addJob(world)
+    press(world, "FAE_BOARD_ACT")
+    local text = frame(world)
+    local line = "Wheat | 12.5 | North -> South | <fae_state_claimed> | <fae_claimant_player>"
+    expectEqual(string.find(text, line, 1, true) ~= nil, true, "fallback draws job line")
+    expectEqual(world.drawn[1].x < 0.1, true, "left side")
+    expectEqual(world.drawn[1].y > world.drawn[2].y, true, "lines go down")
+end)
+
+case("DialogElement missing -> text board plus log line", function()
+    local world = newWorld(nil, noGui)
+    start(world)
+    expectEqual(printed(world, "FAE: DialogElement is missing in this game version, "), 1, "missing line")
+    expectEqual(printed(world, "menu board unavailable (DialogElement), the text board is used"), 1, "fallback line")
+    expectEqual(world.mod.state.dialog, nil, "no controller")
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(string.find(frame(world), "<fae_title>", 1, true) ~= nil, true, "text board opens")
+end)
+
+case("second loadMap", function()
+    local world = newWorld()
+    start(world)
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(world.gui.current ~= nil, true, "open in first map")
+    world.mod:deleteMap()
+    expectEqual(world.gui.current, nil, "closed by deleteMap")
+    expectEqual(world.mod.state, nil, "state dropped")
+    world.mod:loadMap("map")
+    seedJobs(world, 1)
+    press(world, "FAE_BOARD_TOGGLE")
+    local secondDialog = assert(world.gui.current, "dialog in second map")
+    secondDialog:onClickAct()
+    expectEqual(secondDialog.jobList.cells[1].attributes.state.text, "<fae_state_claimed>", "acted once")
+end)
+
+case("close through back sets view.open false", function()
+    local world = newWorld()
+    start(world)
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(world.mod.state.view.open, true, "open")
+    world.gui.current:onClickBack()
+    expectEqual(world.gui.current, nil, "dialog closed")
+    expectEqual(world.gui.superClosed, 1, "super onClose")
+    expectEqual(world.mod.state.view.open, false, "view.open false")
+end)
+
+case("damaged board file notice visible in the dialog", function()
+    local files = twiceSaved()
+    files[PATH] = {}
+    local world = newWorld(files)
+    start(world)
+    expectEqual(frame(world), FROM_PREVIOUS, "notice on screen while closed")
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(frame(world), "", "no text rows while dialog is open")
+    expectEqual(world.gui.current.messageText.text, FROM_PREVIOUS, "notice visible in dialog")
+    world.gui.current:onClickBack()
+    expectEqual(frame(world), "", "dismissed after opening")
 end)
 
 Spec.run()

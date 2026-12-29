@@ -13,6 +13,7 @@ LIFECYCLE = SOURCE / "JobLifecycle.lua"
 BOARD = SOURCE / "JobBoard.lua"
 SAVE = SOURCE / "BoardSave.lua"
 VIEW = SOURCE / "BoardView.lua"
+DIALOG = SOURCE / "BoardDialog.lua"
 MOD = SOURCE / "FaeMod.lua"
 
 # Each mutant plants one defect in FaeMod.lua the spec must catch: (name, original text, replacement).
@@ -96,8 +97,7 @@ MOD_MUTANTS = (
     ("keys act on a closed board", 'if view == nil or (name ~= "FAE_BOARD_TOGGLE" and not view.open) then',
      "if view == nil then"),
     ("refusal not shown", "    BoardView.say(view, reason)\nend", "end"),
-    ("state kept after deleteMap", "function Mod.deleteMap()\n    Mod.state = nil\n",
-     "function Mod.deleteMap()\n"),
+    ("state kept after deleteMap", "    Mod.state = nil\n", ""),
     ("failed save ignored", "if not saveXMLFile(id) then", "saveXMLFile(id)\n        if false then"),
     ("missing name printed each time", "        Mod.reported[name] = true\n", ""),
     ("cancel ignored", "    if not clickOk then\n", "    if false then\n"),
@@ -131,6 +131,15 @@ MOD_MUTANTS = (
     ("new savegame noticed as unread", "if nameMissing and Mod.state.notice == nil then",
      "if Mod.state.notice == nil then"),
     ("missing name hides save off", "if nameMissing and Mod.state.notice == nil then", "if nameMissing then"),
+    ("fallback log line removed",
+     '    log("FAE: menu board unavailable (" .. tostring(part) .. "), the text board is used")\n', ""),
+    ("reopen removed", "        state.reopen = true\n", ""),
+    ("view.open left true after close", "                view.open = false\n", ""),
+    ("wrong index passed to select", "local selected, problem = BoardView.select(view, index)",
+     "local selected, problem = BoardView.select(view, 1)"),
+    ("visible menu ignored on toggle", 'if name == "FAE_BOARD_TOGGLE" and guiBlocksToggle() then', "if false then"),
+    ("deleteMap leaves dialog open", '        guarded("closing the menu board", closeDialog, state)\n', ""),
+    ("pending notice omitted from dialog", "openDialog(Mod.state, notice)", "openDialog(Mod.state, nil)"),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -226,6 +235,30 @@ MOD_CASES = {
     "missing savegame name unsaid": "an absent missionInfo is a missing name",
     "new savegame noticed as unread": "a new savegame without a folder starts empty and reports no missing name",
     "missing name hides save off": "a session that cannot save says that before a missing savegame name",
+    "fallback log line removed": "loadGui nil -> text board plus log line",
+    "reopen removed": "add closes, asks, reopens",
+    "view.open left true after close": "close through back sets view.open false",
+    "wrong index passed to select": "each button acts once on the selected job",
+    "visible menu ignored on toggle": "toggle does nothing while another menu is visible",
+    "deleteMap leaves dialog open": "second loadMap",
+    "pending notice omitted from dialog": "damaged board file notice visible in the dialog",
+}
+
+# Each mutant plants one defect in BoardDialog.lua the spec must catch: (name, original text, replacement).
+DIALOG_MUTANTS = (
+    ("wrong index passed to the hook", "hooks.act(selectedIndex(self))", "hooks.act(1)"),
+    ("missing refresh",
+     "    function Dialog:onClickAct()\n        hooks.act(selectedIndex(self))\n        self:refresh()\n",
+     "    function Dialog:onClickAct()\n        hooks.act(selectedIndex(self))\n"),
+    ("closed hook not called", "        hooks.closed()\n", ""),
+    ("empty list keeps act enabled", "setDisabled(self.actButton, not hasJobs)", "setDisabled(self.actButton, false)"),
+)
+
+DIALOG_CASES = {
+    "wrong index passed to the hook": "each button acts once on the selected job",
+    "missing refresh": "each button acts once on the selected job",
+    "closed hook not called": "close through back sets view.open false",
+    "empty list keeps act enabled": "rows match the board for 0, 1 and 40 jobs",
 }
 
 
@@ -233,10 +266,20 @@ class FaeModSpecTest(lua_spec.LuaSpecCase):
     """The shell spec passes on the module and fails on every planted defect."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "fae_mod_spec.lua"
-    MODULES = (LIFECYCLE, BOARD, SAVE, VIEW, MOD)
+    MODULES = (LIFECYCLE, BOARD, SAVE, VIEW, DIALOG, MOD)
     MUTATED = MOD
     MUTANTS = MOD_MUTANTS
     MUTANT_CASES = MOD_CASES
+
+
+class BoardDialogSpecTest(lua_spec.LuaSpecCase):
+    """The shell spec fails on every planted defect in BoardDialog.lua."""
+
+    SPEC = FaeModSpecTest.SPEC
+    MODULES = FaeModSpecTest.MODULES
+    MUTATED = DIALOG
+    MUTANTS = DIALOG_MUTANTS
+    MUTANT_CASES = DIALOG_CASES
 
 
 if __name__ == "__main__":

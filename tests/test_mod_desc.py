@@ -31,9 +31,30 @@ def code_of(path: pathlib.Path) -> str:
     return re.sub(r"(?m)--.*$", "", path.read_text(encoding="utf-8"))
 
 
+def l10n_names(root: ET.Element) -> list[str]:
+    """Return all l10n text entry names in document order."""
+    return [node.get("name", "") for node in root.findall("l10n/text")]
+
+
 def l10n_texts(root: ET.Element) -> dict[str, ET.Element]:
     """Return the l10n text elements by name."""
     return {node.get("name", ""): node for node in root.findall("l10n/text")}
+
+
+def check_l10n_entries(root: ET.Element, lua_keys: set[str]) -> list[str]:
+    """Return faults for duplicate, empty or unused fae_ l10n entries in root."""
+    faults: list[str] = []
+    seen: set[str] = set()
+    actions = {f"input_{node.get('name', '')}" for node in root.findall("actions/action")}
+    for name in l10n_names(root):  # bound: l10n entries
+        if name in seen:
+            faults.append(f"duplicate l10n entry: {name}")
+        seen.add(name)
+        if name.startswith("fae_") and name not in lua_keys:
+            faults.append(f"unused l10n entry: {name}")
+        if name.startswith("input_") and name not in actions:
+            faults.append(f"orphan action text: {name}")
+    return faults
 
 
 class ModDescTest(unittest.TestCase):
@@ -105,12 +126,28 @@ class ModDescTest(unittest.TestCase):
                 self.assertTrue((node.findtext(language) or "").strip(), f"{name} {language}")
 
     def test_every_key_the_lua_asks_for_exists(self) -> None:
-        """Each "fae_..." literal of the Lua files is an l10n entry."""
+        """Each "fae_..." literal of the Lua files is an l10n entry, without duplicates or unused entries."""
         asked: set[str] = set()
         for path in SOURCE.glob("*.lua"):  # bound: Lua files
             asked.update(re.findall(r'"(fae_[a-z_]*[a-z])"', code_of(path)))
         self.assertIn("fae_title", asked)
-        self.assertEqual(sorted(asked - set(l10n_texts(parse()))), [])
+        self.assertIn("fae_dialog_title", asked)
+        root = parse()
+        self.assertEqual(sorted(asked - set(l10n_texts(root))), [])
+        self.assertEqual(check_l10n_entries(root, asked), [])
+        duplicate = ET.fromstring('<modDesc><l10n><text name="fae_a"/><text name="fae_a"/></l10n></modDesc>')
+        self.assertIn("duplicate l10n entry: fae_a", check_l10n_entries(duplicate, {"fae_a"}))
+        unused = ET.fromstring('<modDesc><l10n><text name="fae_unused"/></l10n></modDesc>')
+        self.assertIn("unused l10n entry: fae_unused", check_l10n_entries(unused, set()))
+
+    def test_board_dialog_loads_between_board_view_and_fae_mod(self) -> None:
+        """BoardDialog.lua loads after BoardView.lua and before FaeMod.lua, and names no game globals."""
+        listed = source_files(parse())
+        self.assertLess(listed.index("lua/fae/BoardView.lua"), listed.index("lua/fae/BoardDialog.lua"))
+        self.assertLess(listed.index("lua/fae/BoardDialog.lua"), listed.index("lua/fae/FaeMod.lua"))
+        dialog_code = code_of(SOURCE / "BoardDialog.lua")
+        for global_name in ("g_gui", "g_i18n", "g_currentModDirectory", "g_inputBinding"):  # bound: four globals
+            self.assertIsNone(re.search(rf"\b{global_name}\b", dialog_code), global_name)
 
 
 if __name__ == "__main__":

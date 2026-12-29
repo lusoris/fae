@@ -13,15 +13,15 @@ SPDX-License-Identifier: EUPL-1.2
     <description>
         <en><![CDATA[A manual job board for single player.
 Add jobs, then claim, start, finish or hand back each one yourself.
-The board is saved with the savegame.
+The board opens as a menu dialog and is saved with the savegame.
 
-Keys (hold left Ctrl): J open or close, Up and Down select, Return next step,
-Backspace hand back, N add a job, Delete remove finished jobs.]]></en>
+Left Ctrl+J opens the menu board (keyboard, mouse and gamepad menu buttons);
+text fallback uses Left Ctrl with Up/Down, Return, Backspace, N and Delete.]]></en>
         <de><![CDATA[Eine Auftragstafel von Hand für den Einzelspieler. Lege Aufträge an und übernimm,
-starte, beende oder gib jeden selbst zurück. Die Tafel wird mit dem Spielstand gespeichert.
+starte, beende oder gib jeden selbst zurück. Die Tafel öffnet als Menüdialog und wird mitgespeichert.
 
-Tasten (linke Strg halten): J öffnen oder schließen, Pfeil hoch und runter auswählen,
-Eingabe nächster Schritt, Rücktaste zurückgeben, N Auftrag anlegen, Entf erledigte Aufträge entfernen.]]></de>
+Linke Strg+J öffnet den Menüdialog (Tastatur, Maus und Gamepad-Menütasten);
+die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.]]></de>
     </description>
     <iconFilename>icon_fae.dds</iconFilename>
     <multiplayer supported="false"/>
@@ -34,6 +34,7 @@ Eingabe nächster Schritt, Rücktaste zurückgeben, N Auftrag anlegen, Entf erle
         <sourceFile filename="lua/fae/JobBoard.lua"/>
         <sourceFile filename="lua/fae/BoardSave.lua"/>
         <sourceFile filename="lua/fae/BoardView.lua"/>
+        <sourceFile filename="lua/fae/BoardDialog.lua"/>
         <sourceFile filename="lua/fae/FaeMod.lua"/>
     </extraSourceFiles>
 
@@ -104,13 +105,77 @@ Eingabe nächster Schritt, Rücktaste zurückgeben, N Auftrag anlegen, Entf erle
             <en>Job board</en>
             <de>Auftragstafel</de>
         </text>
+        <text name="fae_dialog_title">
+            <en>Job board</en>
+            <de>Auftragstafel</de>
+        </text>
         <text name="fae_jobs">
             <en>jobs</en>
             <de>Aufträge</de>
         </text>
+        <text name="fae_empty_board">
+            <en>No jobs on the board.</en>
+            <de>Keine Aufträge auf der Tafel.</de>
+        </text>
         <text name="fae_hint">
             <en>Ctrl+Up/Down select, Return next step, Backspace hand back, N add, Delete clear</en>
             <de>Strg+Hoch/Runter wählen, Eingabe weiter, Rücktaste zurückgeben, N anlegen, Entf aufräumen</de>
+        </text>
+        <text name="fae_column_cargo">
+            <en>Cargo</en>
+            <de>Ladung</de>
+        </text>
+        <text name="fae_column_quantity">
+            <en>Quantity</en>
+            <de>Menge</de>
+        </text>
+        <text name="fae_column_source">
+            <en>Source</en>
+            <de>Von</de>
+        </text>
+        <text name="fae_column_destination">
+            <en>Destination</en>
+            <de>Nach</de>
+        </text>
+        <text name="fae_column_state">
+            <en>State</en>
+            <de>Status</de>
+        </text>
+        <text name="fae_column_claimant">
+            <en>Claimant</en>
+            <de>Bearbeiter</de>
+        </text>
+        <text name="fae_button_claim">
+            <en>Claim</en>
+            <de>Übernehmen</de>
+        </text>
+        <text name="fae_button_start">
+            <en>Start</en>
+            <de>Starten</de>
+        </text>
+        <text name="fae_button_finish">
+            <en>Finish</en>
+            <de>Beenden</de>
+        </text>
+        <text name="fae_button_act">
+            <en>Next step</en>
+            <de>Nächster Schritt</de>
+        </text>
+        <text name="fae_button_release">
+            <en>Hand back</en>
+            <de>Zurückgeben</de>
+        </text>
+        <text name="fae_button_add">
+            <en>Add job</en>
+            <de>Auftrag anlegen</de>
+        </text>
+        <text name="fae_button_clear">
+            <en>Remove finished</en>
+            <de>Erledigte entfernen</de>
+        </text>
+        <text name="fae_button_back">
+            <en>Back</en>
+            <de>Zurück</de>
         </text>
         <text name="fae_state_open">
             <en>open</en>

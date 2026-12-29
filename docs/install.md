@@ -1,13 +1,19 @@
 # Install the FAE job board
 
 FAE adds a job board to Farming Simulator 25. You write down a transport job,
-claim it, do it yourself and tick it off. The board is saved with your game.
+claim it, do it yourself and tick it off. The board opens as a dialog in the
+game's menu style (working with keyboard, mouse, gamepad and steering wheel
+menu buttons once **Job board: open or close** is bound in the game's control
+settings for a gamepad or wheel), with the on-screen text board kept as a
+fallback. The board is saved with your game.
 
-In a new
-single-player career on FS25 1.26.0.0, the game loaded the packaged mod
-and restored a job after saving and reloading. Back up your save before trying it.
-[Issue 237](https://github.com/lusoris/fae/issues/237) records the test results.
-[Issue 253](https://github.com/lusoris/fae/issues/253) tracks further input and recovery checks.
+The new menu dialog has not been checked in the game yet. In an earlier
+single-player career check on FS25 1.26.0.0 with the text board, the game
+loaded the packaged mod and restored a job after saving and reloading. Back up
+your save before trying it.
+[Issue 237](https://github.com/lusoris/fae/issues/237) records the earlier test
+results. [Issue 253](https://github.com/lusoris/fae/issues/253) tracks further
+input and recovery checks.
 
 ## What you need
 
@@ -70,7 +76,9 @@ drop the jobs on the board, so copy your savegame first if you want to keep them
 
 Open `log.txt` in the folder that holds the `mods` folder and look for lines
 that start with `FAE:`. `FAE: job board ready, 0 jobs` (with your job count)
-means the mod is running. A `FAE: the key for ...` line means that key is
+and `FAE: menu board ready` mean the mod and its menu dialog are running;
+`FAE: menu board unavailable (...), the text board is used` means FAE fell back
+to the on-screen text board. A `FAE: the key for ...` line means that key is
 probably taken; change it in the game's control settings. Every screen notice
 and log message is listed in the [Reference](reference.md#log-lines). Report
 problems in the [issue list](https://github.com/lusoris/fae/issues) with those

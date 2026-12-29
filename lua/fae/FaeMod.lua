@@ -3,33 +3,43 @@
 
 --- The fae mod's shell: the only file of lua/fae that touches game globals.
 --
--- It loads the job board with the savegame, saves it with the savegame, draws it and turns key actions into calls
--- on lua/fae/BoardView.lua. Engine names that are not on the public documentation pages are checked before use;
--- a missing one switches off the function that needs it and prints one line. A saved file is read back and compared
--- with the board; one that does not read back the same counts as not saved. Before the board file is written, the
--- board it still holds goes into a second file, which is loaded when the board file is missing or damaged. A save
--- that fails while the board file stays whole puts the second file's own board back into it. Every entry point the
--- game calls runs under pcall, so nothing raises into the game. A board that was not read, cannot be saved or came
--- from the second file is said in one line on screen, above the board and also while it is closed, until the toggle
--- key hides it.
+-- It loads the job board with the savegame, saves it with the savegame, opens it as a menu dialog through
+-- lua/fae/BoardDialog.lua (mod/gui/FaeProfiles.xml and mod/gui/FaeBoardDialog.xml) when the game's GUI classes are
+-- there, and falls back with one log line to drawing text lines and turning key actions into calls on
+-- lua/fae/BoardView.lua when any part of the menu dialog is missing or fails to load. Engine names that are not on
+-- the public documentation pages are checked before use; a missing one switches off the function that needs it and
+-- prints one line. A saved file is read back and compared with the board; one that does not read back the same
+-- counts as not saved. Before the board file is written, the board it still holds goes into a second file, which is
+-- loaded when the board file is missing or damaged. A save that fails while the board file stays whole puts the
+-- second file's own board back into it. Every entry point the game calls runs under pcall, so nothing raises into
+-- the game. A board that was not read, cannot be saved or came from the second file is said in one line on screen
+-- while the board is closed (and above the fallback text board), and in the menu dialog's message line when opened,
+-- until the toggle key hides it.
 --
--- Load JobLifecycle, JobBoard, BoardSave and BoardView first. Loaded with `source()` this file defines the global
--- `FaeMod` and installs its hooks once; loaded with `dofile` it also returns the table.
+-- Load JobLifecycle, JobBoard, BoardSave, BoardView and BoardDialog first. Loaded with `source()` this file defines
+-- the global `FaeMod` and installs its hooks once; loaded with `dofile` it also returns the table.
 
-if not (FaeJobBoard and FaeBoardSave and FaeBoardView) then
-    print("FAE: JobBoard, BoardSave or BoardView is not loaded, the job board is off")
+if not (FaeJobBoard and FaeBoardSave and FaeBoardView and FaeBoardDialog) then
+    print("FAE: JobBoard, BoardSave, BoardView or BoardDialog is not loaded, the job board is off")
     return nil
 end
 
-local JobBoard, BoardSave, BoardView = FaeJobBoard, FaeBoardSave, FaeBoardView
+local JobBoard, BoardSave, BoardView, BoardDialog = FaeJobBoard, FaeBoardSave, FaeBoardView, FaeBoardDialog
 
 --- The listener table; a second load of this file reuses it, so the hooks stay installed once.
 local Mod = FaeMod or { reported = {} }
+if g_currentModDirectory ~= nil or Mod.modDirectory == nil then
+    Mod.modDirectory = g_currentModDirectory
+end
 
 local FILE_NAME = "faeJobBoard.xml"
 --- The second file, in the same folder: the board of the save before.
 local PREVIOUS_NAME = "faeJobBoardPrevious.xml"
 local XML_NAME = "faeJobBoardXML"
+local DIALOG_NAME = "FaeBoardDialog"
+local PROFILES_XML = "gui/FaeProfiles.xml"
+local DIALOG_XML = "gui/FaeBoardDialog.xml"
+local MENU_BOARD = "the menu board"
 --- What `draw` is called in a failure line; it runs every frame.
 local DRAWING = "drawing the job board"
 --- Most characters the text dialog takes.
@@ -181,7 +191,9 @@ local function loadDirectory()
     return directory
 end
 
---- Keep a state for `board` and print the load line.
+local setupDialog
+
+--- Keep a state for `board`, print the load line, and load the menu board dialog.
 local function ready(board, canSave, unread)
     local view = assert(BoardView.new(board))
     Mod.state = { view = view, canSave = canSave, unread = unread, wrote = {}, marked = {} }
@@ -189,6 +201,7 @@ local function ready(board, canSave, unread)
         Mod.state.notice = SAVE_OFF
     end
     log("FAE: job board ready, " .. #assert(JobBoard.list(board)) .. " jobs")
+    setupDialog(Mod.state)
 end
 
 --- Load the board of the save before, for a board file at `path` that is missing or damaged. Returns whether the
@@ -408,6 +421,49 @@ local function save(missionInfo)
     state.notice = nil
 end
 
+--- Return the live view of the loaded board, or nil when no board is loaded.
+local function currentView()
+    return Mod.state ~= nil and Mod.state.view or nil
+end
+
+--- Report whether the menu board dialog is loaded and currently open.
+local function dialogOpen(state)
+    return state ~= nil and state.dialog ~= nil and state.view ~= nil and state.view.open == true
+end
+
+--- Close the menu board dialog when it is open.
+local function closeDialog(state)
+    if dialogOpen(state) then
+        if g_gui ~= nil and type(g_gui.closeDialogByName) == "function" then
+            g_gui:closeDialogByName(DIALOG_NAME)
+        else
+            state.dialog:close()
+        end
+    end
+end
+
+--- Report whether an open game GUI blocks the toggle key from opening the menu board.
+local function guiBlocksToggle()
+    local state = Mod.state
+    return state ~= nil and state.dialog ~= nil and g_gui ~= nil
+        and type(g_gui.getIsGuiVisible) == "function" and g_gui:getIsGuiVisible() == true
+end
+
+--- Log that the menu board fell back to the on-screen text board because of `part`.
+local function fallbackLog(part)
+    log("FAE: menu board unavailable (" .. tostring(part) .. "), the text board is used")
+end
+
+--- Open the menu board dialog, passing `notice` into its message line, or fall back to the text board on nil.
+local function openDialog(state, notice)
+    BoardView.say(state.view, notice)
+    if g_gui:showDialog(DIALOG_NAME) == nil then
+        state.dialog = nil
+        fallbackLog(DIALOG_NAME)
+        BoardView.toggle(state.view)
+    end
+end
+
 --- Open the text dialog for the field the add form asks, with the last refusal in front of the prompt.
 local function ask()
     local state = Mod.state
@@ -436,6 +492,217 @@ local function add(view)
     return field, reason
 end
 
+--- Close the menu board dialog when in use, mark it to reopen from `draw`, and start the add form.
+local function addFromBoard(view)
+    local state = Mod.state
+    if state ~= nil and state.dialog ~= nil then
+        closeDialog(state)
+        state.reopen = true
+    end
+    return add(view)
+end
+
+--- Select `index` on the live view and run `fn(view)`, storing any refusal on the view's message line.
+local function actAt(index, fn)
+    local view = currentView()
+    if view == nil then
+        return
+    end
+    local selected, problem = BoardView.select(view, index)
+    if selected == nil then
+        BoardView.say(view, problem)
+        return
+    end
+    local outcome, why = fn(view)
+    if outcome ~= nil then
+        why = nil
+    end
+    BoardView.say(view, why)
+end
+
+--- Remove finished jobs after syncing a valid list `index`, storing any refusal on the view's message line.
+local function clearAt(index)
+    local view = currentView()
+    if view == nil then
+        return
+    end
+    if type(index) == "number" then
+        BoardView.select(view, index)
+    end
+    local removed, why = BoardView.clear(view)
+    if removed ~= nil then
+        why = nil
+    end
+    BoardView.say(view, why)
+end
+
+--- Return the translated column titles, empty-list line and button labels for `index`.
+local function dialogLabels(index)
+    local view = currentView()
+    local stepKey = view ~= nil and BoardView.nextStep(view, index) or nil
+    return {
+        cargo = BoardView.text("fae_column_cargo", translate),
+        quantity = BoardView.text("fae_column_quantity", translate),
+        source = BoardView.text("fae_column_source", translate),
+        destination = BoardView.text("fae_column_destination", translate),
+        state = BoardView.text("fae_column_state", translate),
+        claimant = BoardView.text("fae_column_claimant", translate),
+        empty = BoardView.text("fae_empty_board", translate),
+        act = BoardView.text(stepKey or "fae_button_act", translate),
+        release = BoardView.text("fae_button_release", translate),
+        add = BoardView.text("fae_button_add", translate),
+        clear = BoardView.text("fae_button_clear", translate),
+        back = BoardView.text("fae_button_back", translate),
+    }
+end
+
+--- Return the translated dialog title with the current job count.
+local function dialogTitle()
+    local view = currentView()
+    local jobs = view ~= nil and JobBoard.list(view.board) or nil
+    local count = jobs ~= nil and #jobs or 0
+    return BoardView.text("fae_dialog_title", translate) .. " - " .. count .. " "
+        .. BoardView.text("fae_jobs", translate)
+end
+
+--- Return the translated pending notice or refusal line for the dialog's message text.
+local function dialogMessage()
+    local state = Mod.state
+    local key = state ~= nil and (state.notice or (state.view ~= nil and state.view.message or nil)) or nil
+    return key ~= nil and BoardView.text(key, translate) or ""
+end
+
+--- Start the add form from the dialog's Add button, recording any immediate refusal.
+local function dialogAdd()
+    local view = currentView()
+    if view == nil then
+        return
+    end
+    local started, why = addFromBoard(view)
+    if started ~= nil then
+        why = nil
+    end
+    BoardView.say(view, why)
+end
+
+--- Return the ten callbacks BoardDialog.create wires to the dialog controls.
+local function dialogHooks()
+    return {
+        title = dialogTitle,
+        rows = function()
+            local view = currentView()
+            return view ~= nil and BoardView.rows(view, translate) or {}
+        end,
+        message = dialogMessage,
+        labels = dialogLabels,
+        act = function(index) actAt(index, BoardView.act) end,
+        release = function(index) actAt(index, BoardView.release) end,
+        add = dialogAdd,
+        clear = clearAt,
+        opened = function()
+            local view = currentView()
+            if view ~= nil then
+                view.open = true
+            end
+        end,
+        closed = function()
+            local view = currentView()
+            if view ~= nil then
+                view.open = false
+            end
+        end,
+    }
+end
+
+--- Check every engine symbol the menu board needs; return nil when all are present, else the missing name.
+local function dialogPart()
+    if type(Mod.modDirectory) ~= "string" or Mod.modDirectory == "" then
+        missing("g_currentModDirectory", MENU_BOARD)
+        return "g_currentModDirectory"
+    end
+    if not present(Class, "Class", MENU_BOARD) then
+        return "Class"
+    end
+    if type(DialogElement) ~= "table" then
+        missing("DialogElement", MENU_BOARD)
+        return "DialogElement"
+    end
+    for _, method in ipairs({ "new", "close", "onClickBack" }) do -- bound: three DialogElement methods
+        local full = "DialogElement." .. method
+        if not present(DialogElement[method], full, MENU_BOARD) then
+            return full
+        end
+    end
+    if type(g_gui) ~= "table" then
+        missing("g_gui", MENU_BOARD)
+        return "g_gui"
+    end
+    local guiMethods = { "loadProfiles", "loadGui", "showDialog", "getIsGuiVisible", "closeDialogByName" }
+    for _, method in ipairs(guiMethods) do -- bound: five g_gui methods
+        local full = "g_gui." .. method
+        if not present(g_gui[method], full, MENU_BOARD) then
+            return full
+        end
+    end
+    return nil
+end
+
+local DIALOG_CALLS = {
+    "onCreate", "onOpen", "onClose", "populateCellForItemInSection",
+    "onClickAct", "onClickRelease", "onClickAdd", "onClickClear", "onClickBack",
+}
+
+--- Wrap every entry point the game's GUI calls on `controller` under `guarded`.
+local function guardDialog(controller)
+    for _, name in ipairs(DIALOG_CALLS) do -- bound: nine controller callbacks
+        local method = controller[name]
+        controller[name] = function(self, ...)
+            guarded("menu board " .. name, method, self, ...)
+        end
+    end
+    local countItems = controller.getNumberOfItemsInSection
+    controller.getNumberOfItemsInSection = function(self, ...)
+        local count = 0
+        guarded("menu board getNumberOfItemsInSection", function(...)
+            count = countItems(self, ...)
+        end, ...)
+        return count
+    end
+end
+
+--- Load the menu board profiles and dialog into `state.dialog`, or log the fallback to the text board.
+setupDialog = function(state)
+    local missingPart = dialogPart()
+    if missingPart ~= nil then
+        fallbackLog(missingPart)
+        return
+    end
+    local dir = Mod.modDirectory
+    local base = string.sub(dir, -1) == "/" and dir or (dir .. "/")
+    local dialogPath = base .. DIALOG_XML
+    local controller, failedPart
+    local ok = guarded("loading the menu board", function()
+        g_gui:loadProfiles(base .. PROFILES_XML)
+        local created, why = BoardDialog.create({ Class = Class, DialogElement = DialogElement }, dialogHooks())
+        if created == nil then
+            failedPart = why or DIALOG_NAME
+            return
+        end
+        guardDialog(created)
+        if g_gui:loadGui(dialogPath, DIALOG_NAME, created) == nil then
+            failedPart = dialogPath
+            return
+        end
+        controller = created
+    end)
+    if not ok or controller == nil then
+        fallbackLog(failedPart or "loading the menu board")
+        return
+    end
+    state.dialog = controller
+    log("FAE: menu board ready")
+end
+
 --- What each input action does with the view; each returns a result, or nil and the reason.
 local ACTIONS = {
     { "FAE_BOARD_TOGGLE", BoardView.toggle },
@@ -443,17 +710,25 @@ local ACTIONS = {
     { "FAE_BOARD_DOWN", function(view) return BoardView.move(view, 1) end },
     { "FAE_BOARD_ACT", BoardView.act },
     { "FAE_BOARD_RELEASE", BoardView.release },
-    { "FAE_BOARD_ADD", add },
+    { "FAE_BOARD_ADD", addFromBoard },
     { "FAE_BOARD_CLEAR", BoardView.clear },
 }
 
 --- Run one input action. All but the toggle do nothing while the board is closed; the toggle also hides the notice.
 local function onAction(name, run)
+    if name == "FAE_BOARD_TOGGLE" and guiBlocksToggle() then
+        return
+    end
+    local notice = Mod.state ~= nil and Mod.state.notice or nil
     if name == "FAE_BOARD_TOGGLE" and Mod.state ~= nil then
         Mod.state.notice = nil
     end
     local view = Mod.state ~= nil and Mod.state.view or nil
     if view == nil or (name ~= "FAE_BOARD_TOGGLE" and not view.open) then
+        return
+    end
+    if name == "FAE_BOARD_TOGGLE" and Mod.state.dialog ~= nil then
+        openDialog(Mod.state, notice)
         return
     end
     local result, reason = run(view)
@@ -556,7 +831,22 @@ local function render(rows)
     end
 end
 
---- Draw the notice and the open board's lines, and open a pending dialog.
+--- Reopen the menu board dialog from `draw` once the add form has ended and no other GUI is visible.
+local function reopenDialog(state)
+    if state.dialog == nil then
+        state.reopen = false
+        return
+    end
+    if BoardView.field(state.view) ~= nil or guiBlocksToggle() then
+        return
+    end
+    state.reopen = false
+    local pending = state.notice or state.view.message
+    state.notice = nil
+    openDialog(state, pending)
+end
+
+--- Draw the notice and the open fallback board's lines, and open a pending dialog.
 local function draw()
     local state = Mod.state
     if state == nil then
@@ -564,15 +854,21 @@ local function draw()
     end
     local rows = {}
     if state.notice ~= nil then
-        local text = BoardView.text(state.notice, translate)
-        rows[1] = { y = TEXT_Y + TEXT_STEP, selected = true, text = text }
+        if not dialogOpen(state) then
+            local text = BoardView.text(state.notice, translate)
+            rows[1] = { y = TEXT_Y + TEXT_STEP, selected = true, text = text }
+        end
     end
     if state.view ~= nil then
         if state.ask then
             state.ask = false
             ask()
+        elseif state.reopen then
+            reopenDialog(state)
         end
-        boardRows(state, rows)
+        if state.dialog == nil then
+            boardRows(state, rows)
+        end
     end
     if #rows > 0 then
         render(rows)
@@ -593,7 +889,12 @@ end
 
 --- Mod event: the map is closing.
 function Mod.deleteMap()
+    local state = Mod.state
     Mod.state = nil
+    if state ~= nil then
+        guarded("closing the menu board", closeDialog, state)
+        state.dialog = nil
+    end
 end
 
 --- Callback of the text dialog.

@@ -6,27 +6,39 @@ Every rule, limit and message on this page is taken from `mod/modDesc.xml` and
 
 ## Keys and actions
 
-In the game’s control settings, you can assign a key, gamepad button or
-steering wheel button to each action.
+Pressing `Left Ctrl + J` opens the job board as a dialog in the game’s own menu
+style (`mod/gui/FaeBoardDialog.xml` and `mod/gui/FaeProfiles.xml`, controlled by
+`lua/fae/BoardDialog.lua`). While the dialog is open, the game’s menu input
+context is active: keyboard, mouse, gamepad and steering wheel menu buttons
+select rows and trigger the dialog buttons, and the mod’s own `Left Ctrl`
+actions receive no events.
+
+For a gamepad or steering wheel, bind **Job board: open or close**
+(`FAE_BOARD_TOGGLE`) once in the game’s control settings; inside the open
+dialog, the game’s standard menu buttons work without extra bindings. If any
+GUI engine symbol is missing or the dialog XML fails to load, FAE logs one
+fallback line naming the missing part and uses the on-screen text board, where
+all seven `Left Ctrl` actions below remain active.
+
+This menu dialog has not been checked in the game yet. The earlier
+[career test](https://github.com/lusoris/fae/issues/237) confirmed that a
+player could add a job on the text board, save and reload it; it did not check
+each action on foot and in a vehicle ([Issue 253](https://github.com/lusoris/fae/issues/253)).
 
 `mod/modDesc.xml` declares all seven actions in the `ONFOOT VEHICLE` category.
 `lua/fae/FaeMod.lua` registers them through
 `PlayerInputComponent.registerGlobalPlayerActionEvents`.
 
-The [career test](https://github.com/lusoris/fae/issues/237) confirmed that a
-player could add a job, save and reload it. It did not check each action on
-foot and in a vehicle. [Issue 253](https://github.com/lusoris/fae/issues/253)
-tracks those checks.
-
-| Default key | Action ID | Control settings label | Behaviour |
+| Default key / menu action | Action ID / button | Control settings or button label | Behaviour |
 | --- | --- | --- | --- |
-| Left Ctrl + J | `FAE_BOARD_TOGGLE` | Job board: open or close | Opens or closes the board and hides any yellow save/load notice line. Works whether the board is open or closed, and hides a notice even when no board could be loaded. |
-| Left Ctrl + Up | `FAE_BOARD_UP` | Job board: job above | Moves the selection one line up, stopping at the first job. Requires the board to be open. |
-| Left Ctrl + Down | `FAE_BOARD_DOWN` | Job board: job below | Moves the selection one line down, stopping at the last job. Requires the board to be open. |
-| Left Ctrl + N | `FAE_BOARD_ADD` | Job board: add a job | Opens four text dialogs in order (`Cargo`, `Quantity (no thousands separator)`, `Source`, `Destination`). Drops any earlier unfinished add form; refuses immediately if the board already holds 256 jobs. Requires the board to be open. |
-| Left Ctrl + Enter | `FAE_BOARD_ACT` | Job board: next step of the job | Steps the selected job from `open` to `claimed`, from `claimed` to `active`, or from `active` to `finished`. Refuses on an empty board or on a `finished` job. Requires the board to be open. |
-| Left Ctrl + Backspace | `FAE_BOARD_RELEASE` | Job board: hand the job back | Returns a selected `claimed` or `active` job to `open`. Refuses on an empty board or when the selected job is `open` or `finished`. Requires the board to be open. |
-| Left Ctrl + Delete | `FAE_BOARD_CLEAR` | Job board: remove finished jobs | Removes every `finished` job from the board at once, retires their job IDs, preserves the order of remaining jobs, and clamps the selection to the remaining list. Requires the board to be open. |
+| Left Ctrl + J | `FAE_BOARD_TOGGLE` | Job board: open or close | With the menu board ready, opens the dialog unless another game menu is already visible, passing any pending yellow save/load notice into the dialog’s message line and dismissing it from the HUD. In text-board fallback mode (or when no board could be loaded), toggles the text board and hides any on-screen notice. |
+| Menu accept (`buttonOK`) / fallback Left Ctrl + Enter | `actButton` / `FAE_BOARD_ACT` | Claim, Start, Finish, or Next step / Job board: next step of the job | Steps the selected job from `open` to `claimed`, `claimed` to `active`, or `active` to `finished`. In the menu dialog the button caption names the next step (`Claim`, `Start`, `Finish`, else `Next step`) and is disabled when the list is empty; refuses on a `finished` job. |
+| Menu cancel (`buttonCancel`) / fallback Left Ctrl + Backspace | `releaseButton` / `FAE_BOARD_RELEASE` | Hand back / Job board: hand the job back | Returns a selected `claimed` or `active` job to `open`. Disabled in the menu dialog when the list is empty; refuses when the selected job is `open` or `finished`. |
+| Menu activate (`buttonActivate`) / fallback Left Ctrl + N | `addButton` / `FAE_BOARD_ADD` | Add job / Job board: add a job | Closes the menu dialog first (when open), opens the four `TextInputDialog` prompts in order (`Cargo`, `Quantity (no thousands separator)`, `Source`, `Destination`), and reopens the menu dialog from `draw` once the form ends (accepted, refused or cancelled). Refuses immediately if the board already holds 256 jobs. |
+| `MENU_EXTRA_1` (`buttonActivate`) / fallback Left Ctrl + Delete | `clearButton` / `FAE_BOARD_CLEAR` | Remove finished / Job board: remove finished jobs | Removes every `finished` job from the board at once, retires their job IDs, preserves the order of remaining jobs, and clamps the selection to the remaining list. Disabled in the menu dialog when the list is empty. |
+| Menu back (`buttonBack`) | `backButton` (`onClickBack`) | Back | Closes the menu dialog and sets `view.open` to `false`. |
+| Fallback Left Ctrl + Up | `FAE_BOARD_UP` | Job board: job above | Text-board fallback only: moves the selection one line up, stopping at the first job. Requires the text board to be open. |
+| Fallback Left Ctrl + Down | `FAE_BOARD_DOWN` | Job board: job below | Text-board fallback only: moves the selection one line down, stopping at the last job. Requires the text board to be open. |
 
 ## Job states and transitions
 
@@ -69,8 +81,10 @@ out of numbers closes the form.
   rejects values that overflow to infinity.
 - **Jobs on the board at once:** `256` (`JobBoard.MAX_JOBS`). Finished jobs can
   be cleared as often as you like.
-- **Jobs drawn on screen at once:** `12` (`BoardView.MAX_LINES`), scrolling
-  around the selected job. The title line still counts all jobs on the board.
+- **Jobs shown at once:** the menu dialog lists every job on the board in a
+  scrollable list (`BoardView.rows`); the text-board fallback draws up to `12`
+  (`BoardView.MAX_LINES`) jobs around the selected job while still counting all
+  jobs in the title line.
 - **Text dialog length:** `64` characters per field (`MAX_CHARACTERS` in
   `lua/fae/FaeMod.lua`). Leading and trailing whitespace is trimmed; blank or
   whitespace-only answers are refused.
@@ -93,7 +107,7 @@ out of numbers closes the form.
 
 | File | Where it lives | Purpose |
 | --- | --- | --- |
-| `FS25_FAE.zip` | Game `mods` folder (`Documents\My Games\FarmingSimulator2025\mods` on Windows; inside the Proton prefix on Linux) | Installable mod zip holding `modDesc.xml`, `icon_fae.dds`, `LICENSE.txt` (EUPL-1.2) and `lua/fae/*.lua`. Keep zipped and keep this exact file name. |
+| `FS25_FAE.zip` | Game `mods` folder (`Documents\My Games\FarmingSimulator2025\mods` on Windows; inside the Proton prefix on Linux) | Installable mod zip holding `modDesc.xml`, `icon_fae.dds`, `gui/FaeBoardDialog.xml`, `gui/FaeProfiles.xml`, `LICENSE.txt` (EUPL-1.2) and `lua/fae/*.lua`. Keep zipped and keep this exact file name. |
 | `faeJobBoard.xml` | Savegame folder (`savegame1`, `savegame2`, ...) | Current saved job board (`formatVersion`, `jobCount`, `retiredCount`, `checksum`, jobs and retired IDs). |
 | `faeJobBoardPrevious.xml` | Same savegame folder | Backup copy holding the board from the save before. |
 | `log.txt` | Parent folder of `mods` (`Documents\My Games\FarmingSimulator2025\log.txt`) | Game log file where FAE writes `FAE:` status and diagnostic lines. |
@@ -141,11 +155,30 @@ a failed file this session wrote. FAE keeps an unverified write out of the backu
 Check for a yellow notice when the menu closes after a save. If saving
 failed, keep the game open while you check the log and back up your files.
 
-## On-screen lines
+## Menu dialog and on-screen lines
 
-### Board view (while open)
+### Menu board dialog (default)
 
-Drawn on the left side of the screen:
+When `FAE: menu board ready` is logged, `Left Ctrl + J` opens `FaeBoardDialog`
+and `draw()` renders no HUD text rows while the dialog is open:
+
+1. **Title:** `Job board - <N> jobs` (`Auftragstafel - <N> Aufträge`).
+2. **Columns:** `Cargo`, `Quantity`, `Source`, `Destination`, `State`, `Claimant`
+   (`Ladung`, `Menge`, `Von`, `Nach`, `Status`, `Bearbeiter`), populated from
+   `BoardView.rows` for all jobs on the board.
+3. **Empty-list line:** `No jobs on the board.` (`Keine Aufträge auf der Tafel.`)
+   when the board holds zero jobs.
+4. **Message line:** shows any pending save/load notice passed in on open or any
+   refusal message from the last button click.
+5. **Buttons:** `Back` (`MENU_BACK`), `Claim` / `Start` / `Finish` / `Next step`
+   (`MENU_ACCEPT`), `Hand back` (`MENU_CANCEL`), `Add job` (`MENU_ACTIVATE`), and
+   `Remove finished` (`MENU_EXTRA_1`). Every visible caption is set from Lua via
+   `setText`.
+
+### Fallback text board (while open)
+
+Used only when the menu dialog could not be loaded, drawn on the left side of
+the screen:
 
 1. **Title:** `Job board - <N> jobs` (`Auftragstafel - <N> Aufträge`).
 2. **Job rows (up to 12 around the selection):** selected row prefixed with
@@ -169,13 +202,15 @@ Drawn on the left side of the screen:
 4. **Hint line:**
    `Ctrl+Up/Down select, Return next step, Backspace hand back, N add, Delete clear`.
 
-### Notice lines above the board (shown even while closed)
+### Notice lines (on screen while closed, and in the dialog)
 
-A notice appears in yellow above the board. `Left Ctrl + J` dismisses it.
-A successful save also clears the notice. A later failed or blocked save can
-show it again. When a board loads without a working save hook, the
-saving-disabled notice takes precedence over both the missing-directory
-warning and the recovery notice.
+When the board is closed, a pending notice appears in yellow on screen (and one
+line above the fallback text board when the fallback is open). Pressing
+`Left Ctrl + J` dismisses the HUD notice and, when the menu dialog opens, shows
+that notice in the dialog’s message line. A successful save also clears the
+notice; a later failed or blocked save shows it again. When a board loads
+without a working save hook, the saving-disabled notice takes precedence over
+both the missing-directory warning and the recovery notice.
 
 | English text | When it appears |
 | --- | --- |
@@ -193,6 +228,8 @@ cannot start a forged log line.
 | `log.txt` line | Meaning |
 | --- | --- |
 | `FAE: job board ready, <N> jobs` | The mod loaded and the board holds `<N>` jobs. |
+| `FAE: menu board ready` | `gui/FaeProfiles.xml` and `gui/FaeBoardDialog.xml` loaded and the menu dialog is active. |
+| `FAE: menu board unavailable (<part>), the text board is used` | A GUI engine symbol was missing or loading the profiles/dialog failed at `<part>`; the fallback text board is used for the session. |
 | `FAE: this savegame has no folder yet, starting an empty board` | A newly started career slot has not been saved to disk yet. |
 | `FAE: the key for <ACTION> was not registered; another action may use its key` | The game reported a key binding collision for `<ACTION>`; rebind it in the control settings (logged once per action). |
 | `FAE: <path> was not read: <reason>; the board of the save before was loaded from <previous>` | Primary board file was missing or damaged; backup file loaded instead. |
@@ -204,4 +241,4 @@ cannot start a forged log line.
 | `FAE: the older board was not put back into <previous>: <reason>` | Restoring `faeJobBoardPrevious.xml` after a failed save did not succeed. |
 | `FAE: <name> is missing in this game version, <what> is off` | An expected game engine global or method is missing; the affected feature is disabled (logged once per name). If the entire `TextInputDialog` is missing, adding jobs is unavailable without this log line. If `g_i18n` is absent, text falls back to translation keys without this line either. |
 | `FAE: <what> failed: <problem>` | An unexpected runtime error was caught without crashing the game (drawing errors log once). |
-| `FAE: JobBoard, BoardSave or BoardView is not loaded, the job board is off` | Required FAE Lua script was not loaded before `FaeMod.lua`. |
+| `FAE: JobBoard, BoardSave, BoardView or BoardDialog is not loaded, the job board is off` | Required FAE Lua script was not loaded before `FaeMod.lua`. |

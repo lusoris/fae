@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!--
+SPDX-FileCopyrightText: 2026 Lusoris
+SPDX-License-Identifier: EUPL-1.2
+-->
+<!-- Element structure informed by AutoDrive (Stephan-S/FS25_AutoDrive, MIT). -->
+<GUI onOpen="onOpen" onClose="onClose" onCreate="onCreate">
+    <GuiElement profile="newLayer"/>
+    <Bitmap profile="dialogFullscreenBg"/>
+    <GuiElement profile="fs25_dialogBg" size="1180px 640px">
+        <ThreePartBitmap profile="fs25_dialogBgMiddleSmall"/>
+        <ThreePartBitmap profile="fs25_dialogBgTopSmall"/>
+        <ThreePartBitmap profile="fs25_dialogBgBottom"/>
+        <BoxLayout profile="faeContentBox">
+            <Text id="dialogTitle" profile="faeTitleText"/>
+            <GuiElement profile="faeHeaderBox">
+                <Text id="cargoHeader" profile="faeHeaderText" position="0px 0px" size="210px 28px"/>
+                <Text id="quantityHeader" profile="faeHeaderText" position="210px 0px" size="130px 28px"/>
+                <Text id="sourceHeader" profile="faeHeaderText" position="340px 0px" size="220px 28px"/>
+                <Text id="destinationHeader" profile="faeHeaderText" position="560px 0px" size="220px 28px"/>
+                <Text id="stateHeader" profile="faeHeaderText" position="780px 0px" size="140px 28px"/>
+                <Text id="claimantHeader" profile="faeHeaderText" position="920px 0px" size="140px 28px"/>
+            </GuiElement>
+            <GuiElement profile="faeListRow">
+                <SmoothList id="jobList" profile="faeList">
+                    <ListItem profile="faeListItem">
+                        <Text name="cargo" profile="faeListText" position="0px 0px" size="210px 32px"/>
+                        <Text name="quantity" profile="faeListText" position="210px 0px" size="130px 32px"/>
+                        <Text name="source" profile="faeListText" position="340px 0px" size="220px 32px"/>
+                        <Text name="destination" profile="faeListText" position="560px 0px" size="220px 32px"/>
+                        <Text name="state" profile="faeListText" position="780px 0px" size="140px 32px"/>
+                        <Text name="claimant" profile="faeListText" position="920px 0px" size="140px 32px"/>
+                    </ListItem>
+                </SmoothList>
+                <ThreePartBitmap profile="fs25_listSliderBox">
+                    <Slider profile="fs25_listSlider" dataElementId="jobList"/>
+                </ThreePartBitmap>
+            </GuiElement>
+            <Text id="emptyText" profile="faeEmptyText"/>
+            <Text id="messageText" profile="faeMessageText"/>
+        </BoxLayout>
+        <BoxLayout profile="fs25_dialogButtonBox">
+            <Button id="backButton" profile="buttonBack" onClick="onClickBack"/>
+            <Bitmap profile="fs25_dialogButtonBoxSeparator"/>
+            <Button id="actButton" profile="buttonOK" onClick="onClickAct"/>
+            <Bitmap profile="fs25_dialogButtonBoxSeparator"/>
+            <Button id="releaseButton" profile="buttonCancel" onClick="onClickRelease"/>
+            <Bitmap profile="fs25_dialogButtonBoxSeparator"/>
+            <Button id="addButton" profile="buttonActivate" onClick="onClickAdd"/>
+            <Bitmap profile="fs25_dialogButtonBoxSeparator"/>
+            <Button id="clearButton" profile="buttonActivate" inputAction="MENU_EXTRA_1" onClick="onClickClear"/>
+        </BoxLayout>
+    </GuiElement>
+</GUI>
