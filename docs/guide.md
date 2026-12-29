@@ -173,10 +173,17 @@ in the order they were added.
 ## Let a helper drive
 
 Press `Left Ctrl + K` (**Helper: hand over or take back the job**) while no
-game menu is open to hire the game's own load-and-deliver helper for your
-guided job. Close the job board dialog first, because open menus block the key.
+game menu is open. Close the job board dialog first.
 
-To start a helper trip, four things are needed:
+If [AutoDrive](https://github.com/Stephan-S/FS25_AutoDrive) by Stephan and
+contributors (MIT licence) supports your vehicle, FAE tries it first. Place a
+different AutoDrive destination marker within 40 m of each station. If a
+marker is missing or AutoDrive declines the route before starting, FAE tries
+the game's own load-and-deliver helper. If a helper fails to start after
+taking the job, FAE shows the failure and leaves the next attempt to you.
+Courseplay is unsupported.
+
+These four conditions let you hand over the job.
 
 1. You hold the currently guided `claimed` or `active` job (`you` in
    `Claimant`); otherwise FAE shows `Claim a job on the board first`.
@@ -186,20 +193,23 @@ To start a helper trip, four things are needed:
    IDs and sampled positive capacity for the job's cargo on your vehicle or
    trailer (checked twice a second); otherwise FAE shows
    `Helper cannot take this vehicle or route`.
-4. The game's AI helper limit has a free slot and the game accepts the vehicle
-   and route; otherwise FAE shows `Helper cannot take this vehicle or route`,
-   or `Helper could not start, try again on a clear road` if starting fails.
+4. The vehicle is idle. The game's own helper also needs a free AI slot
+   and a route the game accepts. If neither helper can take the job, FAE shows
+   `Helper cannot take this vehicle or route`. A failed start shows
+   `Helper could not start, try again on a clear road`.
 
 Once the helper starts, the `Claimant` column on the board shows `helper`, and
-the screen shows `Helper is driving the job` while the board is closed.
+the line below guidance says who drives while the board is closed.
+`AutoDrive is driving the job` identifies AutoDrive. `Helper is driving the job`
+identifies the game's own helper.
 Guidance, cargo measuring and the map marker follow the helper's vehicle even
 if you step out. If the helper unloads the full job quantity, FAE waits up to
 3 seconds for the final reading to settle and marks the job `finished` with
 `helper` as its claimant.
 
 To take the job back at any time, press `Left Ctrl + K` again while no menu is
-open. You do not need to be inside the helper's vehicle. FAE stops the game's
-helper, returns the board claim to `you`, and shows `You have the job again`
+open. You do not need to be inside the helper's vehicle. FAE returns the board
+claim to `you`, asks the helper to stop and shows `You have the job again`
 for 10 seconds. While `helper` holds a job, **Start**, **Finish** and
 **Hand back** on that row in the board dialog refuse with
 `Another player has this job now`.
@@ -210,7 +220,7 @@ delivered, FAE returns the job to `open` (`-` in `Claimant`) and shows a
 `Helper is blocked, clear the way and claim the job again`. Clear the road and
 claim the job again on the board to continue.
 
-Saving and reloading does not keep a helper driving. When you load a savegame,
+FAE never restarts a helper on load. When you load a savegame,
 every `claimed` or `active` job that was held by `helper` returns to `open`
 with its recorded loads and deliveries intact so you can claim it again.
 

@@ -11,6 +11,12 @@ AUTO = SOURCE / "AutoShell.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("retry finished job", "and held(job, trip)", "",
+     "a finished job retaining its claimant and epoch gets no second check"),
+    ("board refusal treated as check", "auto.refused and returned == nil", "returned == nil",
+     "board refusal after a successful check never falls back"),
+    ("retry failed start", "if not retry then", "if false then",
+     "failed start never offers the job to another driver"),
     ("no wait", "auto.now + 3", "auto.now",
      "ended before the last sample still delivers"),
     ("wait restarted", "auto.deadline or auto.now", "auto.now",

@@ -2064,8 +2064,8 @@ end)
 local function loadDrive()
     if not FaeAutoShell then
         local names = { "Units", "RoadGraph", "RoadImport", "Guidance", "GameCargo", "JobDrive",
-            "Haul", "DriveShell", "Handover", "HelperDriver", "AutoShell" }
-        for _, name in ipairs(names) do -- bound: eleven guidance and helper modules
+            "Haul", "DriveShell", "Handover", "HelperDriver", "AutoDriveDriver", "AutoShell" }
+        for _, name in ipairs(names) do -- bound: twelve guidance and helper modules
             dofile(specDir .. "/../../lua/fae/" .. name .. ".lua")
         end
     end
@@ -2767,6 +2767,92 @@ local function helperSample(w, z, litres, settle)
         w.mod:update(2000)
     end
 end
+
+local function attachAutoDrive(w)
+    local state = { Mode = 2, FillType = 3, LoopCounter = 9, StartHelper = true }
+    local vehicle = w.vehicle
+    w.markers = { [8] = { id = 8, x = 30, z = -220 }, [30] = { id = 30, x = 30, z = 265 } }
+    vehicle.ad = { stateModule = state }
+    vehicle.spec_autodrive = { MODE_PICKUPANDDELIVER = 4, GetAvailableDestinations = function() return w.markers end }
+    function state:isActive() return w.aiActive == true end
+    for _, key in ipairs({ "Mode", "FillType", "LoopCounter", "StartHelper" }) do -- bound: four saved settings
+        state["get" .. key] = function(self) return self[key] end
+        state["set" .. key] = function(self, value) self[key] = value end
+    end
+    function state:getFirstMarkerId() return self.first end
+    function state:getSecondMarkerId() return self.second end
+    function state:setLoopsDone(value) self.done = value end
+    function state:setSelectedFillTypes(values) self.selected = values end
+    function state:setAutomaticPickupTarget(value) self.pickup = value end
+    function state:setAutomaticUnloadTarget(value) self.unload = value end
+    function vehicle.spec_autodrive:StartDriving(rig, first, second)
+        assert(rig == vehicle and first == 8 and second == 30 and state.FillType == 1)
+        if w.aiActive then return end
+        w.aiActive, state.first, state.second = true, first, second
+    end
+    function vehicle:stopAutoDrive()
+        assert(state.StartHelper == false)
+        w.aiActive = false
+    end
+end
+
+case("AutoDrive gets the guided job before native and reopens it on load", function()
+    local w = helperWorld(attachAutoDrive)
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    expectEqual(w.aiActive, true, "driving")
+    expectEqual(w.helperStarts, 0, "no native job")
+    expectEqual(w.startedPlan.vehicle, nil, "no native preparation")
+    expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "helper:autodrive", "claim")
+    assert(frame(w):find("<fae_auto_driving_autodrive>", 1, true))
+    save(w)
+    expectEqual(w.files[PATH]["faeJobBoard.jobs.job(0)#claimant"], "helper:autodrive", "saved")
+    local again = resume(w.files)
+    local job = assert(Board.get(again.mod.state.view.board, "j"))
+    expectEqual(job.state, "open", "reopened")
+    expectEqual(job.claimant, nil, "released")
+end)
+
+case("AutoDrive can start without native AI names", function()
+    local w = helperWorld(attachAutoDrive)
+    g_currentMission.aiSystem, g_currentMission.aiJobTypeManager, AIMessageSuccessStoppedByUser = nil, nil, nil
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    expectEqual(w.aiActive, true, "AutoDrive started")
+    expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "helper:autodrive", "driver")
+    expectEqual(w.helperStarts, 0, "no native job")
+    press(w, "FAE_HELPER")
+    expectEqual(w.aiActive, false, "manual takeover")
+end)
+
+case("no AutoDrive vehicle stays quiet but missing markers log once and fall back", function()
+    for _, supported in ipairs({ false, true }) do -- bound: unsupported vehicle and missing marker
+        local w = helperWorld()
+        if supported then
+            attachAutoDrive(w)
+            w.markers[8] = nil
+        end
+        w.mod:update(500)
+        local before = #w.printed
+        press(w, "FAE_HELPER")
+        expectEqual(w.helperStarts, 1, "native fallback")
+        expectEqual(#w.printed - before, supported and 1 or 0, "refusal count")
+        expectEqual(printed(w, "no loading marker"), supported and 1 or 0, "reason")
+    end
+end)
+
+case("unloaded AutoDrive driver logs once and leaves native available", function()
+    loadDrive()
+    local saved = FaeAutoDriveDriver
+    local w = driveWorld(function() FaeAutoDriveDriver = nil end)
+    FaeAutoDriveDriver = saved
+    attachHelper(w)
+    attachAutoDrive(w)
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    expectEqual(printed(w, "AutoDriveDriver is not loaded"), 1, "one line")
+    expectEqual(w.helperStarts, 1, "native available")
+end)
 
 case("hand over in the vehicle", function()
     local w = helperWorld()

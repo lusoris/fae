@@ -77,7 +77,7 @@ local function fixture(quantity)
     w.job = assert(Board.add(w.board, { id = "j", source = "Farm", destination = "Mill",
         cargo = "WHEAT", quantity = quantity or 100 }))
     w.epoch = assert(Board.claim(w.board, "j", "player"))
-    w.auto = assert(Auto.new(w.board, w.driver, { log = function() w.logs = w.logs + 1 end }))
+    w.auto = assert(Auto.new(w.board, { w.driver }, { log = function() w.logs = w.logs + 1 end }))
     w.shell = Shell.new(engine(w))
     return w
 end
@@ -373,7 +373,7 @@ case("restore reopens a saved helper claim without driver calls", function()
     assert(Board.recordCustody(w.board, "j", "player", w.epoch, { loaded = 50, delivered = 0, carrier = "rig" }))
     assert(Board.handOff(w.board, "j", "player", w.epoch, "helper:native"))
     local board = assert(Board.fromRecords(Board.toRecords(w.board)))
-    local auto = assert(Auto.new(board, w.driver))
+    local auto = assert(Auto.new(board, { w.driver }))
     Auto.tick(auto, w.shell, "player", 60)
     local job = assert(Board.get(board, "j"))
     equal(job.state, "open", "released")
@@ -391,7 +391,7 @@ case("bad boards and incomplete drivers refuse construction", function()
     for _, field in ipairs({ "name", "check", "start", "poll", "stop" }) do -- bound: five driver fields
         local w = fixture()
         w.driver[field] = nil
-        refused("fae_auto_driver", Auto.new(w.board, w.driver))
+        refused("fae_auto_driver", Auto.new(w.board, { w.driver }))
     end
 end)
 
@@ -425,6 +425,94 @@ case("each helper trip gets a fresh wait and reason", function()
     tick(w, 0.01)
     equal(w.stops, 2, "second deadline")
     equal(Auto.line(w.auto), w.detail, "new reason")
+end)
+
+local function pair()
+    local w, other = fixture(), fixture()
+    other.driver.name = "autodrive"
+    w.auto = assert(Auto.new(w.board, { w.driver, other.driver }, { log = function(line)
+        w.logs, w.warning = w.logs + 1, line
+    end }))
+    tick(w)
+    return w, other
+end
+
+case("check refusal offers the same plan to the next driver and names it", function()
+    local w, other = pair()
+    w.reject = "fae_auto_limit"
+    assert(toggle(w))
+    equal(w.logs, 1, "one refusal")
+    assert(w.warning:find("native", 1, true) and w.warning:find(w.reject, 1, true))
+    equal(w.starts, 0, "first refused")
+    equal(other.checked, w.checked, "same plan")
+    equal(other.starts, 1, "second started")
+    equal(w.job.claimant, "helper:autodrive", "second claim")
+    equal(w.job.claimEpoch, w.epoch + 1, "one handoff")
+    equal(Auto.line(w.auto), "fae_auto_driving_autodrive", "second driver")
+    assert(toggle(w))
+    equal(other.stops, 1, "stopped second")
+end)
+
+case("failed start never offers the job to another driver", function()
+    local w, other = pair()
+    w.failStart = true
+    refused("fae_auto_start", toggle(w))
+    equal(w.job.claimEpoch, w.epoch + 2, "rolled back")
+    equal(other.checks, 0, "no second check")
+    equal(w.logs, 0, "no check refusal")
+    equal(Auto.line(w.auto), "fae_auto_start", "start reason")
+end)
+
+case("all refuse once per toggle and only the last reason shows", function()
+    local w, other = pair()
+    w.reject, other.reject = "fae_auto_limit", "fae_auto_vehicle"
+    for i = 1, 2 do -- bound: two toggles
+        refusal(w, other.reject, w.shell, "player", w.rig)
+        equal(w.logs, i, "one warning per toggle")
+        equal(other.checks, i, "last driver checked")
+    end
+end)
+
+case("a changed claim on refusal prevents fallback", function()
+    local w, other = pair()
+    w.driver.check = function()
+        assert(Board.handOff(w.board, "j", "player", w.epoch, "other"))
+        return false
+    end
+    w.auto = assert(Auto.new(w.board, { w.driver, other.driver }))
+    refused("fae_auto_check", toggle(w))
+    equal(other.checks, 0, "claim lost")
+end)
+
+case("a finished job retaining its claimant and epoch gets no second check", function()
+    local w, other = pair()
+    w.driver.check = function()
+        assert(Board.start(w.board, "j", "player", w.epoch))
+        assert(Board.finish(w.board, "j", "player", w.epoch))
+        return false
+    end
+    w.auto = assert(Auto.new(w.board, { w.driver, other.driver }))
+    refused("fae_auto_check", toggle(w))
+    equal(other.checks, 0, "finished during check")
+    equal(Auto.line(w.auto), nil, "no stale refusal")
+end)
+
+case("board refusal after a successful check never falls back", function()
+    local w, other = pair()
+    w.job.claimEpoch = FaeJobLifecycle.MAX_EPOCH
+    tick(w)
+    refused("fae_auto_board", toggle(w))
+    equal(w.checks, 1, "check succeeded")
+    equal(other.checks, 0, "board refusal")
+    equal(w.logs, 0, "no check refused")
+end)
+
+case("empty lists single objects and duplicate or incomplete entries refuse", function()
+    local w = fixture()
+    refused("fae_auto_driver", Auto.new(w.board, {}))
+    refused("fae_auto_driver", Auto.new(w.board, w.driver))
+    refused("fae_auto_driver", Auto.new(w.board, { w.driver, fixture().driver }))
+    refused("fae_auto_driver", Auto.new(w.board, { w.driver, { name = "other" } }))
 end)
 
 Spec.run()

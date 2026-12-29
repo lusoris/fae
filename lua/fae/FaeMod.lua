@@ -33,16 +33,17 @@
 -- help. A board that was not read, cannot be saved or came from the second file is said in one line on screen while
 -- the board is closed (and above the fallback text board), and in the menu dialog's message line when opened, until
 -- the toggle key hides it; when no board view is loaded, the toggle key toggles the unread-board notice on and off.
--- Hosts reopen saved player: claims and use AutoShell over HelperDriver to reopen saved helper claims. If
--- either module is unloaded or AutoShell refuses, one line is logged and the board and guidance continue without the
--- helper. FAE_HELPER refreshes live helper engine fields and hands the guided job in the player's own vehicle to a
--- hired helper or takes it back while no game menu is open. Mod.update advances helper time, ticks AutoShell (or
--- DriveShell without AutoShell), keeps polling a running helper even when guidance is unavailable or raises, and
+-- Hosts reopen saved player: and helper claims through SharedBoard and AutoShell. Without AutoShell or
+-- HelperDriver, or if setup fails, log once and keep the board and guidance. AutoDriveDriver is optional.
+-- With no menu open, FAE_HELPER refreshes live bindings and offers the guided job in the player's vehicle to
+-- AutoDrive first, then the native helper on check refusal, or takes a running job back.
+-- Mod.update advances helper time, ticks AutoShell (or DriveShell without AutoShell),
+-- keeps polling a running helper even when guidance is unavailable or raises, and
 -- tracks the helper's vehicle before the player's for cargo, position and the map marker. Drawing shows guidance and
 -- any helper status line below the notice while the board is closed. A marker failure leaves text guidance
 -- available, and a guidance failure leaves the board and helper handover available.
 --
--- Load JobLifecycle, JobBoard, Handover, HelperDriver, Receipts, BoardSave, SharedBoard, BoardView,
+-- Load JobLifecycle, JobBoard, Handover, HelperDriver, AutoDriveDriver, Receipts, BoardSave, SharedBoard, BoardView,
 -- BoardEvents, BoardDialog, GameCargo, DriveShell and AutoShell first.
 -- `source()` defines the global `FaeMod` and installs its hooks once. `dofile` also returns the table.
 
@@ -54,6 +55,7 @@ end
 local JobBoard, BoardSave, BoardView, BoardDialog = FaeJobBoard, FaeBoardSave, FaeBoardView, FaeBoardDialog
 local DriveShell, Receipts = FaeDriveShell, FaeReceipts
 local SharedBoard, BoardEvents = FaeSharedBoard, FaeBoardEvents
+local AutoDriveDriver = FaeAutoDriveDriver
 local AutoShell, HelperDriver, GameCargo = FaeAutoShell, FaeHelperDriver, FaeGameCargo
 
 --- The listener table; a second load of this file reuses it, so the hooks stay installed once.
@@ -899,16 +901,12 @@ local function playerVehicle()
     end
 end
 
---- Refresh the helper engine's live game bindings through present(), leaving missing fields nil.
-local function fillHelper(engine)
-    engine.isServer, engine.limitReached, engine.types, engine.mission = nil, nil, nil, nil
-    engine.farmId, engine.station, engine.fillType = nil, nil, nil
-    engine.system, engine.stopMessage = nil, nil
-    local mission, player, stop = g_currentMission, g_localPlayer, AIMessageSuccessStoppedByUser
-    local ai = mission and mission.aiSystem
-    local types = mission and mission.aiJobTypeManager
-    if not (present(mission, "g_currentMission", HELPER, "table")
-        and present(ai, "g_currentMission.aiSystem", HELPER, "table")
+--- Bind native job control separately from limits, job creation and farm information.
+local function fillNative(engine, mission)
+    local player, stop = g_localPlayer, AIMessageSuccessStoppedByUser
+    local ai = mission.aiSystem
+    local types = mission.aiJobTypeManager
+    if not (present(ai, "g_currentMission.aiSystem", HELPER, "table")
         and present(ai.startJob, "g_currentMission.aiSystem.startJob", HELPER)
         and present(ai.stopJob, "g_currentMission.aiSystem.stopJob", HELPER)
         and present(ai.activeJobs, "g_currentMission.aiSystem.activeJobs", HELPER, "table")
@@ -918,14 +916,29 @@ local function fillHelper(engine)
     end
     engine.system = ai
     engine.stopMessage = function() return stop.new() end
-    if not (present(mission.getIsServer, "g_currentMission.getIsServer", HELPER)
-        and present(ai.getAILimitedReached, "g_currentMission.aiSystem.getAILimitedReached", HELPER)
+    if not (present(ai.getAILimitedReached, "g_currentMission.aiSystem.getAILimitedReached", HELPER)
         and present(types, "g_currentMission.aiJobTypeManager", HELPER, "table")
         and present(types.getJobTypeIndexByName,
             "g_currentMission.aiJobTypeManager.getJobTypeIndexByName", HELPER)
         and present(types.createJob, "g_currentMission.aiJobTypeManager.createJob", HELPER)
         and present(player, "g_localPlayer", HELPER, "table")
-        and present(player.farmId, "g_localPlayer.farmId", HELPER, "number")
+        and present(player.farmId, "g_localPlayer.farmId", HELPER, "number")) then
+        return
+    end
+    engine.limitReached = function() return ai:getAILimitedReached() end
+    engine.types, engine.mission = types, mission
+    engine.farmId = function() return player.farmId end
+end
+
+--- Share the server and cargo bindings even when the native AI interface is incomplete.
+local function fillHelper(engine)
+    engine.isServer, engine.limitReached, engine.types, engine.mission = nil, nil, nil, nil
+    engine.farmId, engine.station, engine.fillType, engine.place = nil, nil, nil, nil
+    engine.system, engine.stopMessage = nil, nil
+    local mission = g_currentMission
+    if not present(mission, "g_currentMission", HELPER, "table") then return end
+    fillNative(engine, mission)
+    if not (present(mission.getIsServer, "g_currentMission.getIsServer", HELPER)
         and present(GameCargo, "FaeGameCargo", HELPER, "table")
         and present(mission.storageSystem, "g_currentMission.storageSystem", HELPER, "table")
         and present(g_fillTypeManager, "g_fillTypeManager", HELPER, "table")
@@ -938,21 +951,40 @@ local function fillHelper(engine)
         unknownFillType = FillType.UNKNOWN }
     local ok, isServer = pcall(mission.getIsServer, mission)
     engine.isServer = ok and isServer or nil
-    engine.limitReached = function() return ai:getAILimitedReached() end
-    engine.types, engine.mission = types, mission
-    engine.farmId = function() return player.farmId end
     engine.station = function(kind, id) return (GameCargo.find(game, kind, id)) end
     engine.fillType = function(name) return (GameCargo.fillType(game, name)) end
+    local stations
+    engine.place = function(kind, id)
+        stations = stations or GameCargo.stations(game)
+        local list = stations[kind]
+        for i = 1, #list do -- bound: station snapshots for this kind
+            local item = list[i]
+            if item.id == id then return item.x, item.z end
+        end
+    end
 end
 
---- Create the helper engine table once and register HelperDriver with AutoShell, reopening saved helper claims.
+--- Vehicles without AutoDrive normally use the native driver. Keep actual route refusals and stop warnings.
+local function helperLog(line, name, vehicle)
+    if name == "autodrive" and vehicle.spec_autodrive == nil then return end
+    log(line)
+end
+
+--- Register drivers in preference order against one live engine and reopen saved helper claims.
 setupAuto = function(state, board)
     if not AutoShell or not HelperDriver then
         log("FAE: AutoShell or HelperDriver is not loaded, the hired helper is off")
         return
     end
     local helper = { now = function() return state.now end }
-    local auto, why = AutoShell.new(board, HelperDriver.new(helper), { log = log })
+    local drivers = {}
+    if AutoDriveDriver then
+        drivers[1] = AutoDriveDriver.new(helper)
+    else
+        log("FAE: AutoDriveDriver is not loaded, using the native helper only")
+    end
+    drivers[#drivers + 1] = HelperDriver.new(helper)
+    local auto, why = AutoShell.new(board, drivers, { log = helperLog })
     if not auto then
         log("FAE: the hired helper is off: " .. tostring(why))
         return
@@ -1084,7 +1116,17 @@ local function takeText(text, clickOk)
     end
 end
 
---- Check the live names separately from the board and from the optional hotspot API.
+--- Follow the helper's vehicle while a helper trip is active or stopping, otherwise the player's vehicle.
+local function guidedVehicle()
+    local auto = Mod.state and Mod.state.auto
+    return (auto and AutoShell.vehicle(auto)) or playerVehicle()
+end
+
+local function hasRoadSplines(ai)
+    return type(ai) == "table" and type(ai.getRoadSplines) == "function"
+end
+
+--- AutoDrive vehicles can keep a guided plan through DriveShell's direct bearings without native road data.
 local function guidanceAvailable()
     local player, mission = g_localPlayer, g_currentMission
     local ai = mission and mission.aiSystem
@@ -1096,8 +1138,10 @@ local function guidanceAvailable()
         and present(player.getPosition, "g_localPlayer.getPosition", what)
         and present(getWorldTranslation, "getWorldTranslation", what)
         and present(localDirectionToWorld, "localDirectionToWorld", what)
-        and present(ai, "g_currentMission.aiSystem", what, "table")
-        and present(ai.getRoadSplines, "g_currentMission.aiSystem.getRoadSplines", what)
+        and (hasRoadSplines(ai)
+            or mission and AutoDriveDriver and (guidedVehicle() or {}).spec_autodrive
+            or present(ai, "g_currentMission.aiSystem", what, "table")
+                and present(ai.getRoadSplines, "g_currentMission.aiSystem.getRoadSplines", what))
         and present(getSplineLength, "getSplineLength", what)
         and present(getSplinePosition, "getSplinePosition", what)
         and present(getIsSplineClosed, "getIsSplineClosed", what)
@@ -1105,12 +1149,6 @@ local function guidanceAvailable()
         and present(mission.storageSystem, "g_currentMission.storageSystem", what, "table")
         and present(g_fillTypeManager, "g_fillTypeManager", what, "table")
         and present(FillType and FillType.UNKNOWN, "FillType.UNKNOWN", what, "number")
-end
-
---- Follow the helper's vehicle while a helper trip is active or stopping, otherwise the player's vehicle.
-local function guidedVehicle()
-    local auto = Mod.state and Mod.state.auto
-    return (auto and AutoShell.vehicle(auto)) or playerVehicle()
 end
 
 local function playerPlace()
@@ -1136,6 +1174,7 @@ local ENGINE = {
             unknownFillType = FillType.UNKNOWN, groundDischarge = groundDischarge }
     end,
     splines = function()
+        assert(hasRoadSplines(g_currentMission.aiSystem), "native road splines unavailable")
         local adapter = { getSplineLength = getSplineLength, getSplinePosition = getSplinePosition,
             getIsSplineClosed = getIsSplineClosed, getUserAttribute = getUserAttribute }
         return adapter, g_currentMission.aiSystem:getRoadSplines(), { width = 6, height = 10, step = 5 }

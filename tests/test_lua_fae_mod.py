@@ -21,6 +21,11 @@ MOD = SOURCE / "FaeMod.lua"
 
 # Each mutant plants one defect in FaeMod.lua the spec must catch: (name, original text, replacement).
 MOD_MUTANTS = (
+    ("native offered first", "drivers[#drivers + 1] = HelperDriver.new(helper)",
+     "table.insert(drivers, 1, HelperDriver.new(helper))"),
+    ("native AI required for both", "    fillNative(engine, mission)\n",
+     "    fillNative(engine, mission)\n    if not engine.system then return end\n"),
+    ("log unsupported vehicle", 'if name == "autodrive" and vehicle.spec_autodrive == nil then', "if false then"),
     ("client reads the file", "if client then return ready(emptySnapshot(),",
      "if client then fileExists(FILE_NAME) return ready(emptySnapshot(),"),
     ("client saves", "if state == nil or state.client then",
@@ -253,6 +258,9 @@ MOD_MUTANTS = (
 
 # The spec case each mutant must fail, by mutant name.
 MOD_CASES = {
+    "native offered first": "AutoDrive gets the guided job before native and reopens it on load",
+    "native AI required for both": "AutoDrive can start without native AI names",
+    "log unsupported vehicle": "no AutoDrive vehicle stays quiet but missing markers log once and fall back",
     "client reads the file": "client load skips files and sends hello on the first update",
     "client saves": "client save touches no files or notices and helper and guidance stay off",
     "client save changes notice": "client save touches no files or notices and helper and guidance stay off",
