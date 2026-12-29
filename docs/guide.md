@@ -101,6 +101,22 @@ without ever steering your vehicle:
   route and map marker, and retries every 5 seconds. Everything on the board
   still works by hand: you can drive the load yourself and use **Start**,
   **Finish** and **Hand back** on the board.
+- While a guided job is held, FAE checks the map's road splines every 10
+  seconds, and also checks before planning when you pick up a job again after
+  being idle (`lua/fae/DriveShell.lua`, `lua/fae/RoadImport.lua`; no road reads
+  run while no job is guided). If a road on your remaining route is removed,
+  moved, closed, split by a new junction or narrowed below your vehicle, FAE
+  replans at once on the updated roads (or falls back to `Direct · <degrees>°`
+  or `No route` until a passable road returns, without changing your job, phase
+  or counted litres, `lua/fae/JobDrive.lua`). Edits to roads off your remaining
+  route leave your current line and remaining distance steady and take effect
+  on the next leg or off-route replan; a failed road refresh logs the reason
+  once and keeps the current road network. The game exposes no confirmed report
+  for dynamic obstacles on a road: driving around one onto another road for 3
+  seconds replans on the newest road network (`lua/fae/Guidance.lua`,
+  `lua/fae/JobDrive.lua`), and a blocked hired helper returns the job to `open`
+  (`lua/fae/AutoShell.lua`). This road-edit handling has not been tried in the
+  game yet.
 
 ### 4. Start the job and load
 

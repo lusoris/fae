@@ -323,12 +323,15 @@ case("plain tables required at public boundaries and inside snapshots", function
         goal = { tables = { 1, 2, 3, 4 }, world, pair.source, sample.position, CAR },
         start = { tables = { 1, 2, 3, 4, 5 }, world, JOB, pair, sample, CAR },
         update = { tables = { 1, 2 }, drive, sample, 1 },
+        rebase = { tables = { 1, 2 }, drive, world },
         stop = { tables = { 1 }, drive },
         lines = { tables = { 1 }, report, translate },
     })
     local bad = setmetatable({}, { __metatable = false, __index = function() error("field read") end })
     refused("", Drive.place({ bad }, "s", "WHEAT"))
     refused("", Drive.start({ graph = world.graph, index = {} }, JOB, pair, sample, CAR))
+    refused("", Drive.rebase({}, world))
+    refused("", Drive.rebase(drive, { graph = world.graph, index = {} }))
     refused("", Drive.start(world, JOB, pair, sample, { width = math.huge, height = 1 }))
     refused("", Drive.start(world, {}, pair, sample, CAR))
     refused("", Drive.stop({}))
@@ -352,6 +355,133 @@ case("large integer coordinates become floats before subtraction", function()
         equal(math.type(report.metres), "float", "distance float")
         equal(math.type(report.left), "float", "litres float")
     end
+end)
+
+local function shortcutNetwork(extra)
+    local graph, shapes = assert(Roads.new("trip")), {}
+    local points = {
+        A = at(0, 0), B = at(200, 0), C = at(200, 200), D = at(600, 200), E = at(400, 0),
+        M = at(400, 200), F = at(0, -80), G = at(200, -80),
+    }
+    for id, point in pairs(points) do -- bound: seven fixture nodes
+        assert(Roads.addNode(graph, id, point))
+    end
+    local function edge(a, b, length, width)
+        local id = a .. b
+        assert(Roads.addEdge(graph, { id = id, from = a, to = b, length = length, width = width or 6, height = 5 }))
+        shapes[id] = { points[a], points[b] }
+    end
+    edge("A", "B", 200, extra and extra.width)
+    if not (extra and extra.dropBC) then edge("B", "C", 200, extra and extra.width) end
+    edge("C", "M", 200, extra and extra.width)
+    edge("M", "D", 200, extra and extra.width)
+    edge("B", "E", 200, extra and extra.width)
+    edge("E", "C", 283, extra and extra.width)
+    if extra and extra.shortcut then edge("B", "M", extra.shortcut) end
+    if extra and extra.returnRoad then edge("M", "B", 283) end
+    if extra and extra.fieldRoad then
+        edge("F", "G", 200)
+        edge("G", "B", 80)
+    end
+    return { graph = graph, index = assert(Guidance.index(graph, shapes, 50)) }
+end
+
+case("broken remaining route replans at once on the new network and falls back when roadless", function()
+    local world1 = network()
+    local drive = start(seen(50, 0, 80), world1)
+    step(drive, seen(200, 80, 80))
+    -- Closing already-passed AB leaves the remaining BC -> CD tail valid on world1.
+    assert(Roads.closeEdge(world1.graph, "AB"))
+    local keptRoute = drive.guidance.route
+    assert(Drive.rebase(drive, shortcutNetwork({ dropBC = true })))
+    equal(drive.guidance.graph, world1.graph, "passed edge closure keeps remaining tail")
+    close(step(drive, seen(200, 80, 80), 0).metres, 320)
+
+    -- Closing BC ahead invalidates the remaining route, names BC and replans at once.
+    world1 = network()
+    drive = start(seen(50, 0, 80), world1)
+    keptRoute = drive.guidance.route
+    assert(Roads.closeEdge(world1.graph, "BC"))
+    refused("BC", Roads.checkRoute(world1.graph, keptRoute))
+    local detourWorld = shortcutNetwork({ dropBC = true })
+    assert(Drive.rebase(drive, detourWorld))
+    equal(drive.guidance.graph, detourWorld.graph, "replanned immediately")
+    local replanned = step(drive, seen(50, 0, 80), 0)
+    equal(replanned.phase, "to_destination", "phase preserved")
+    close(replanned.metres, 150 + 200 + 283 + 200)
+
+    assert(Roads.closeEdge(detourWorld.graph, "BE"))
+    assert(Drive.rebase(drive, emptyMap()))
+    local roadless = step(drive, seen(50, 0, 80), 0)
+    equal(roadless.status, "direct", "only road removed")
+    equal(roadless.phase, "to_destination", "phase unchanged without roads")
+    assert(Drive.rebase(drive, shortcutNetwork({ width = 1.5 })))
+    equal(step(drive, seen(50, 0, 80), 0).status, "no_route", "width reduced under vehicle")
+    assert(Drive.rebase(drive, network()))
+    equal(step(drive, seen(50, 0, 80), 0).status, "driving", "road restored")
+end)
+
+case("unaffected routes stay steady through rebase and switch networks on the next leg or replan", function()
+    local world1 = network()
+    local drive = start(seen(20, 0), world1)
+    local before = step(drive, seen(80, 0))
+    local kept = drive.guidance.route
+    assert(Roads.closeEdge(world1.graph, "BE"))
+    -- Two edits before the next leg: world3's shorter BM (285 m vs 350 m) must win over world2.
+    local world2 = shortcutNetwork({ shortcut = 350 })
+    local world3 = shortcutNetwork({ shortcut = 285, fieldRoad = true })
+    assert(Drive.rebase(drive, world2))
+    assert(Drive.rebase(drive, world3))
+    local after = step(drive, seen(80, 0), 0)
+    equal(drive.guidance.route, kept, "same route object")
+    close(after.metres, before.metres)
+    equal(#after.ahead, #before.ahead, "same ahead count")
+    close(after.ahead[1].east, before.ahead[1].east)
+    close(after.ahead[2].east, before.ahead[2].east)
+
+    -- Leaving onto a newly added road in world3 replans on world3 after patience.
+    equal(step(drive, seen(80, -130), 1).status, "direct", "off road in field")
+    equal(step(drive, seen(80, -80), 2).status, "off_route", "on new road before patience")
+    local rerouted = step(drive, seen(90, -80), 1.1)
+    equal(rerouted.status, "driving", "replanned on new network")
+    equal(drive.guidance.graph, world3.graph, "switched to world3 on off-route replan")
+
+    -- Re-run clean leg switch to prove next leg takes world3 without any off-route detour.
+    world1 = network()
+    drive = start(seen(80, 0), world1)
+    assert(Drive.rebase(drive, world2))
+    assert(Drive.rebase(drive, world3))
+    local nextLeg = step(drive, seen(200, -10, 100))
+    equal(nextLeg.phase, "to_destination", "switched leg")
+    equal(drive.guidance.graph, world3.graph, "newest network used on next leg")
+    close(nextLeg.metres, 285)
+end)
+
+case("rebase during loading and unloading keeps phase and cargo and plans the next leg on the new network", function()
+    local drive = start(seen(20, 0), network())
+    equal(step(drive, seen(200, -25)).phase, "loading", "entered loading within 40 m")
+    equal(step(drive, seen(200, -40, 25)).phase, "loading", "held at 50 m")
+    local fastDelivery = shortcutNetwork({ shortcut = 285, returnRoad = true })
+    assert(Drive.rebase(drive, fastDelivery))
+    local stillLoading = step(drive, seen(200, -40, 25), 0)
+    equal(stillLoading.phase, "loading", "loading preserved in 40-60 m band")
+    close(stillLoading.left, 75)
+    local delivery = step(drive, seen(200, -10, 50, 0))
+    equal(delivery.phase, "to_destination", "trailer full")
+    equal(drive.guidance.graph, fastDelivery.graph, "delivery leg uses new network")
+    close(delivery.metres, 285)
+
+    equal(step(drive, seen(400, 230, 50, 0)).phase, "unloading", "entered unloading within 40 m")
+    equal(step(drive, seen(400, 250, 20, 80, 30)).phase, "unloading", "held unloading at 50 m")
+    local fastReturn = shortcutNetwork({ returnRoad = true })
+    assert(Drive.rebase(drive, fastReturn))
+    local stillUnloading = step(drive, seen(400, 250, 20, 80, 30), 0)
+    equal(stillUnloading.phase, "unloading", "unloading preserved in 40-60 m band")
+    close(stillUnloading.left, 50)
+    local back = step(drive, seen(400, 210, 0, 100, 50))
+    equal(back.phase, "to_source", "second pickup trip")
+    equal(drive.guidance.graph, fastReturn.graph, "return leg uses new network")
+    close(back.metres, 293)
 end)
 
 Spec.run()

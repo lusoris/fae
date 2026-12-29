@@ -1,7 +1,11 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Import game road splines into a FaeRoadGraph and compare routes with baselines (work package P06, issue 154).
+--- Import game road splines into a FaeRoadGraph, detect edits and compare routes (work package P06, issues 154, 157).
+--
+-- `fingerprint` builds an order-independent digest of `splines` using at most five engine calls per spline
+-- (`getSplineLength`, `getIsSplineClosed`, and `getSplinePosition` at `t = 0`, `0.5` and `1`), applying the same
+-- `engine` and `splines` checks, `MAX_ROADS` bound and skip/error rules as `read` without full spline sampling.
 --
 -- `read` samples the road spline table from the mission's AI system through an engine adapter table
 -- `{ getSplineLength, getSplinePosition, getIsSplineClosed, getUserAttribute }`, calling every engine function
@@ -42,12 +46,18 @@
 -- per distinct node pair with ends within both limits, sorted by node number. The shortest such horizontal
 -- distance between ends is reported without adding a connection.
 --
+-- `closeChanged` compares `(oldGraph, oldShapes)` against `(newGraph, newShapes)`, indexing new directed edges by
+-- their first and last `{ east, north }` points and closing on `oldGraph` through `RoadGraph.closeEdge` every open
+-- edge that has no edge in `newGraph` with the exact same point list, `width`, `height` and open state. `newGraph` is
+-- never modified.
+--
 -- `compare` evaluates baseline routes `{ from = { east, north }, to = { east, north }, metres }` on a graph for a
 -- `vehicle` by matching `from` and `to` to the nearest node within `within` metres, planning with `RoadGraph.route`,
 -- and reporting `{ from, to, baseline, length, difference, edges }` (`difference = length - baseline`) or
 -- `{ from, to, baseline, reason }` for each route not found.
 --
--- Not known until the P01 game probe and in-game verification: the horizontal axes, signs and `metresPerUnit`
+-- Not known until the P01 game probe and in-game verification (none of these functions have been tried in the game
+-- yet): the horizontal axes, signs and `metresPerUnit`
 -- (`Units.frame`), whether `y` is vertical at the same scale on every map, whether splines run one-way from `t = 0`
 -- to `t = 1` or carry two-way traffic (`options.direction`), and how `"maxWidth"`, `"maxHeight"` and AI system
 -- defaults relate to usable lane width and clearance.
@@ -1067,6 +1077,188 @@ function RoadImport.compare(graph, routes, vehicle, within)
         end
     end
     return results
+end
+
+--- Format a finite float so `-0.0`, `0.0` and Lua 5.4 integers produce identical text.
+local function floatText(value)
+    local num = value * 1.0
+    if num == 0 then
+        num = 0.0
+    end
+    return string.format("%.17g", num)
+end
+
+--- Read cheap identity and three sample points of one spline (at most five engine calls).
+local function fingerprintOneSpline(engine, id)
+    if not isFinite(id) then
+        return nil, "skip"
+    end
+    local okLen, length = pcall(engine.getSplineLength, id)
+    if not okLen then
+        return nil, "error", "getSplineLength failed: " .. tostring(length)
+    end
+    if not isPositive(length) then
+        return nil, "skip"
+    end
+    local okClosed, closed = pcall(engine.getIsSplineClosed, id)
+    if not okClosed then
+        return nil, "error", "getIsSplineClosed failed: " .. tostring(closed)
+    end
+    if type(closed) ~= "boolean" then
+        return nil, "error", "getIsSplineClosed must return a boolean"
+    end
+    local parts = { floatText(id), floatText(length), closed and "1" or "0" }
+    for _, t in ipairs({ 0.0, 0.5, 1.0 }) do -- bound: three fixed sample positions
+        local okPos, x, y, z = pcall(engine.getSplinePosition, id, t)
+        if not okPos then
+            return nil, "error", "getSplinePosition failed: " .. tostring(x)
+        end
+        if not isFinite(x) or not isFinite(y) or not isFinite(z) then
+            return nil, "skip"
+        end
+        parts[#parts + 1] = floatText(x) .. "," .. floatText(y) .. "," .. floatText(z)
+    end
+    return table.concat(parts, ":")
+end
+
+--- Build an order-independent digest of `splines` using at most five engine calls per spline.
+-- Returns the digest string, or `nil` and the failure reason.
+function RoadImport.fingerprint(engine, splines)
+    local problem = engineProblem(engine)
+    if problem ~= nil then
+        return nil, problem
+    end
+    local raw, rawReason = collectSplines(splines)
+    if raw == nil then
+        return nil, rawReason
+    end
+    local entries = {}
+    for index = 1, #raw do -- bound: #raw <= RoadImport.MAX_ROADS
+        local entry, kind, reason = fingerprintOneSpline(engine, raw[index].id)
+        if entry ~= nil then
+            entries[#entries + 1] = entry
+        elseif kind ~= "skip" then
+            return nil, reason
+        end
+    end
+    table.sort(entries)
+    return table.concat(entries, "\n")
+end
+
+--- Validate `graph` and `shapes` for `closeChanged`; returns edges ordered `1 .. edgeCount`, or nil and the reason.
+local function graphEdgesAndShapes(graph, shapes, label)
+    local _, edgeReason = RoadGraph.edge(graph, "")
+    if edgeReason ~= "no edge  in the graph" then
+        return nil, edgeReason
+    end
+    local problem = metatableProblem(shapes, label)
+    if problem ~= nil or type(shapes) ~= "table" then
+        return nil, problem or (label .. " must be a table of edge polylines")
+    end
+    for edgeId in pairs(shapes) do -- bound: graph.edgeCount + 1 before unknown edge refusal
+        if not isText(edgeId) or graph.edges[edgeId] == nil then
+            local shownId = type(edgeId) == "string" and edgeId or type(edgeId)
+            return nil, label .. " names unknown edge " .. shownId
+        end
+    end
+    local ordered = {}
+    for _, edge in pairs(graph.edges) do -- bound: graph.edgeCount <= RoadGraph.MAX_EDGES
+        ordered[edge.order] = edge
+    end
+    local maxPoints = RoadImport.MAX_SAMPLES + 2
+    for order = 1, graph.edgeCount do -- bound: graph.edgeCount <= RoadGraph.MAX_EDGES
+        local id = ordered[order].id
+        local poly = shapes[id]
+        if poly == nil then
+            return nil, "missing shape for edge " .. id
+        end
+        local count, listReason = listLength(poly, "shape for edge " .. id, maxPoints, "MAX_SAMPLES")
+        if count == nil or count < 2 then
+            return nil, listReason or ("shape for edge " .. id .. " needs at least 2 points")
+        end
+        for i = 1, count do -- bound: count <= RoadImport.MAX_SAMPLES + 2
+            local pt = poly[i]
+            problem = metatableProblem(pt, "shape point")
+            if problem ~= nil or type(pt) ~= "table" or not isFinite(pt.east) or not isFinite(pt.north) then
+                return nil, problem or ("shape for edge " .. id .. ": point must have finite east and north")
+            end
+        end
+    end
+    return ordered
+end
+
+--- Key a directed polyline by its first and last map coordinates.
+local function shapeEndsKey(shape)
+    local first, last = shape[1], shape[#shape]
+    return floatText(first.east) .. "," .. floatText(first.north) .. ">"
+        .. floatText(last.east) .. "," .. floatText(last.north)
+end
+
+--- Report whether `oldEdge` (`oldShape`) and `newEdge` (`newShape`) match in shape, clearance and open state.
+local function edgeUnchanged(oldEdge, oldShape, newEdge, newShape)
+    if oldEdge.closed ~= newEdge.closed or #oldShape ~= #newShape
+        or oldEdge.width * 1.0 ~= newEdge.width * 1.0 or oldEdge.height * 1.0 ~= newEdge.height * 1.0 then
+        return false
+    end
+    for i = 1, #oldShape do -- bound: #oldShape <= RoadImport.MAX_SAMPLES + 2
+        if oldShape[i].east * 1.0 ~= newShape[i].east * 1.0
+            or oldShape[i].north * 1.0 ~= newShape[i].north * 1.0 then
+            return false
+        end
+    end
+    return true
+end
+
+--- Close on `oldGraph` every open edge missing an identical directed edge in `(newGraph, newShapes)`.
+-- Keys `newGraph` edges by first and last point so comparison avoids an all-pairs scan. Never modifies `newGraph`.
+-- Returns the ordered list of edge ids closed on `oldGraph`, or `nil` and the reason.
+function RoadImport.closeChanged(oldGraph, oldShapes, newGraph, newShapes)
+    local oldOrdered, oldReason = graphEdgesAndShapes(oldGraph, oldShapes, "oldShapes")
+    if oldOrdered == nil then
+        return nil, oldReason
+    end
+    local newOrdered, newReason = graphEdgesAndShapes(newGraph, newShapes, "newShapes")
+    if newOrdered == nil then
+        return nil, newReason
+    end
+    if oldGraph == newGraph then
+        return nil, "oldGraph and newGraph must be distinct graphs"
+    end
+    local buckets = {}
+    for order = 1, newGraph.edgeCount do -- bound: newGraph.edgeCount <= RoadGraph.MAX_EDGES
+        local edge = newOrdered[order]
+        local key = shapeEndsKey(newShapes[edge.id])
+        local bucket = buckets[key]
+        if bucket == nil then
+            bucket = {}
+            buckets[key] = bucket
+        end
+        bucket[#bucket + 1] = edge
+    end
+    local closed = {}
+    for order = 1, oldGraph.edgeCount do -- bound: oldGraph.edgeCount <= RoadGraph.MAX_EDGES
+        local oldEdge = oldOrdered[order]
+        local oldShape = oldShapes[oldEdge.id]
+        local bucket = buckets[shapeEndsKey(oldShape)]
+        local matched = false
+        if bucket ~= nil then
+            for k = 1, #bucket do -- bound: #bucket <= newGraph.edgeCount <= RoadGraph.MAX_EDGES
+                local newEdge = bucket[k]
+                if edgeUnchanged(oldEdge, oldShape, newEdge, newShapes[newEdge.id]) then
+                    matched = true
+                    break
+                end
+            end
+        end
+        if not matched and not oldEdge.closed then
+            local rev, closeReason = RoadGraph.closeEdge(oldGraph, oldEdge.id)
+            if rev == nil then
+                return nil, closeReason
+            end
+            closed[#closed + 1] = oldEdge.id
+        end
+    end
+    return closed
 end
 
 FaeRoadImport = RoadImport

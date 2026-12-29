@@ -170,6 +170,46 @@ IMPORT_MUTANTS = (
         'metatableProblem(vehicle, "vehicle")',
         "nil",
     ),
+    (
+        "order of the list counts",
+        "    table.sort(entries)\n",
+        "",
+    ),
+    (
+        "fingerprint ignores closed flag",
+        'closed and "1" or "0"',
+        '"0"',
+    ),
+    (
+        "fingerprint skips middle position",
+        "{ 0.0, 0.5, 1.0 }",
+        "{ 0.0, 1.0 }",
+    ),
+    (
+        "all edges closed",
+        "matched = true",
+        "matched = false",
+    ),
+    (
+        "none closed",
+        "if not matched and not oldEdge.closed then",
+        "if false then",
+    ),
+    (
+        "edge width change ignored",
+        " or oldEdge.width * 1.0 ~= newEdge.width * 1.0",
+        "",
+    ),
+    (
+        "edge height change ignored",
+        " or oldEdge.height * 1.0 ~= newEdge.height * 1.0",
+        "",
+    ),
+    (
+        "edge open state ignored",
+        "oldEdge.closed ~= newEdge.closed or ",
+        "",
+    ),
 )
 
 # Defects only a runtime with an integer subtype shows.
@@ -248,6 +288,22 @@ IMPORT_CASES = {
         "RoadImport refuses metatables and bad arguments across read, build and compare",
     "compare vehicle metatable read":
         "RoadImport refuses metatables and bad arguments across read, build and compare",
+    "order of the list counts":
+        "fingerprint ignores spline order and uses at most five calls per spline",
+    "fingerprint ignores closed flag":
+        "fingerprint ignores spline order and uses at most five calls per spline",
+    "fingerprint skips middle position":
+        "fingerprint ignores spline order and uses at most five calls per spline",
+    "all edges closed":
+        "closeChanged closes only altered edges on the old graph and leaves the new graph untouched",
+    "none closed":
+        "closeChanged closes only altered edges on the old graph and leaves the new graph untouched",
+    "edge width change ignored":
+        "closeChanged closes only altered edges on the old graph and leaves the new graph untouched",
+    "edge height change ignored":
+        "closeChanged closes only altered edges on the old graph and leaves the new graph untouched",
+    "edge open state ignored":
+        "closeChanged closes only altered edges on the old graph and leaves the new graph untouched",
     "integer default width":
         "RoadImport integer limits match float inputs",
     "integer road width":

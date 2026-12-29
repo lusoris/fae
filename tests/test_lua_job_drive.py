@@ -127,6 +127,36 @@ DEFECTS = (
         "vehicle = vehicle",
         "caller snapshots are independent and stop is permanent",
     ),
+    (
+        "next leg keeps the old network",
+        "if drive.guidance and drive.guidance.graph == drive.world.graph then",
+        "if drive.guidance then",
+        "unaffected routes stay steady through rebase and switch networks on the next leg or replan",
+    ),
+    (
+        "phase reset by rebase",
+        'if drive.phase == "done" or drive.phase == "loading" or drive.phase == "unloading" then',
+        "drive.phase = nil\n    if false then",
+        "rebase during loading and unloading keeps phase and cargo and plans the next leg on the new network",
+    ),
+    (
+        "rebase ignores broken remaining route",
+        "if remainingRouteHolds(drive) then",
+        "if drive.guidance ~= nil then",
+        "broken remaining route replans at once on the new network and falls back when roadless",
+    ),
+    (
+        "rebase checks passed edges instead of remaining tail",
+        "if #route.edges == 0 or idx <= 1 then",
+        "if true then",
+        "broken remaining route replans at once on the new network and falls back when roadless",
+    ),
+    (
+        "off-route replan ignores new network",
+        "if drive.guidance.graph == drive.world.graph then",
+        "if true then",
+        "unaffected routes stay steady through rebase and switch networks on the next leg or replan",
+    ),
 )
 
 

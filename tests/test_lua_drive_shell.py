@@ -50,6 +50,17 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
         ("epoch ignored", " and job.claimEpoch == trip.epoch", ""),
         ("width ignored", "options and options.vehicle or ", ""),
         ("job written", "trip.phase = report.phase", "trip.job.quantity = 1\n        trip.phase = report.phase"),
+        ("comparison skipped", "assert(Import.closeChanged(old.graph, old.shapes, result.graph, result.shapes))", ""),
+        ("network dropped after a failed read",
+         'warn(shell, "keep:" .. why, "road import failed, keeping current roads: " .. why)',
+         'shell.world = emptyWorld()\n            warn(shell, "keep:" .. why, "failed: " .. why)'),
+        ("interval ignored",
+         "local function world(shell)\n    shell.roads, shell.idle = shell.now + 10, false",
+         "local function world(shell)\n    shell.roads, shell.idle = shell.now + 0, false"),
+        ("idle resume check skipped", "if shell.idle or due(shell, shell.roads) then",
+         "if due(shell, shell.roads) then"),
+        ("initial failed import never retried", "if current ~= nil and fingerprint == current then",
+         "if current == nil or fingerprint == current then"),
     )
     MUTANT_CASES = {
         "free only": "plan needs a current claim two station ids and a cargo reading",
@@ -78,6 +89,14 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
         "epoch ignored": "half second samples move the target and walking preserves cargo",
         "width ignored": "vehicle dimensions select a passable route",
         "job written": "a thousand ticks reuse roads and leave both board records untouched",
+        "comparison skipped": "road removal on the route replans on the check tick while off-route edits stay steady",
+        "network dropped after a failed read":
+            "failed road refreshes keep the network log once per reason and recover next interval",
+        "interval ignored": "no spline reads run while idle or before ten seconds and resuming checks before planning",
+        "idle resume check skipped":
+            "no spline reads run while idle or before ten seconds and resuming checks before planning",
+        "initial failed import never retried":
+            "failed road refreshes keep the network log once per reason and recover next interval",
     }
 
 

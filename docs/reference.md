@@ -108,15 +108,44 @@ places one `PlaceableHotspot` with the station’s name on `source` (`to_source`
 it when idle, during a retry wait, or on hotspot failure.
 
 On the first guided trip on a map, `lua/fae/DriveShell.lua` imports road
-splines once from `g_currentMission.aiSystem:getRoadSplines()` through
-`RoadImport.read` and `RoadImport.build` (`lua/fae/RoadImport.lua`) with
-two-way edges (`direction = "both"`), default clearance `width = 6` m and
-`height = 10` m, and sample step `5` game units (`RoadImport.DEFAULT_STEP`,
-`lua/fae/FaeMod.lua`). If road import fails, `DriveShell` logs the failure and
-falls back to an empty `RoadGraph` (`lua/fae/RoadGraph.lua`) with direct
-compass bearings. If any engine global required by `guidanceAvailable` in
-`lua/fae/FaeMod.lua` is missing, FAE logs the missing name once, clears
-guidance and the marker, and keeps the board and running helper polls active.
+splines from `g_currentMission.aiSystem:getRoadSplines()` through
+`RoadImport.fingerprint`, `RoadImport.read` and `RoadImport.build`
+(`lua/fae/RoadImport.lua`) with two-way edges (`direction = "both"`), default
+clearance `width = 6` m and `height = 10` m, and sample step `5` game units
+(`RoadImport.DEFAULT_STEP`, `lua/fae/FaeMod.lua`). If that initial import
+fails, `DriveShell` logs `FAE: using direct guidance: <reason>` once per
+distinct reason and starts on an empty `RoadGraph` (`lua/fae/RoadGraph.lua`)
+with direct compass bearings. While a guided trip is held, `DriveShell`
+compares `RoadImport.fingerprint` every `10` s of tick time and before planning
+when a trip is picked up again after an idle period (making no spline calls
+while idle). Equal fingerprints leave the graph untouched. Changed fingerprints
+(and retries after a failed initial import) run `RoadImport.read`,
+`RoadImport.build` and `Guidance.index` in one protected call and log
+`FAE: roads <R>, nodes <N>, edges <E>, components <C>, skipped <S>, gaps <G>`.
+If a refresh fails while a road network is already loaded, `DriveShell` keeps
+that network, logs `FAE: road import failed, keeping current roads: <reason>`
+once per distinct reason, and retries at the next `10` s interval.
+
+When a rebuild succeeds, `RoadImport.closeChanged` (`lua/fae/RoadImport.lua`)
+indexes the new directed edges by first and last map point and closes on the
+old `RoadGraph` through `RoadGraph.closeEdge` every open edge lacking a new
+directed edge with the exact same point list, `width`, `height` and open state,
+never altering the new graph. `JobDrive.rebase` (`lua/fae/JobDrive.lua`) checks
+what remains of the active route on its graph with `RoadGraph.checkRoute`: if
+the remaining edges still hold, guidance finishes that route without a line or
+distance jump and switches to the newest network on the next leg or off-route
+replan (keeping the previous network in memory only while a drive still uses
+it); otherwise (or when no route was active) it plans at once on the new
+network from the last observed position, falling back to `direct` or `no_route`
+when needed while keeping job, places, phase and cargo readings unchanged. No
+confirmed game report exists for dynamic obstacles on a road: guidance stays
+unchanged until leaving the route replans after `3` s on the newest network
+(`lua/fae/Guidance.lua`, `lua/fae/JobDrive.lua`), and a blocked helper gives
+the job back to `open` (`lua/fae/AutoShell.lua`, `lua/fae/Handover.lua`). Live
+road-change tracking has not been tried in the game yet. If any engine global
+required by `guidanceAvailable` in `lua/fae/FaeMod.lua` is missing, FAE logs
+the missing name once, clears guidance and the marker, and keeps the board and
+running helper polls active.
 
 ### Station names and matching
 
@@ -163,8 +192,11 @@ through `fillTypeManager:getFillTypeByIndex(index).name` and excluding
   capacity `<= 0.5` l, or distance from `source > 60.0` m; otherwise it targets
   `source`.
 - **Road graph and index bounds:** up to `16,384` splines
-  (`RoadImport.MAX_ROADS`), `4,096` samples per spline
-  (`RoadImport.MAX_SAMPLES`), `2.0` m horizontal merge radius
+  (`RoadImport.MAX_ROADS`), at most `5` engine calls per spline in
+  `RoadImport.fingerprint` (`getSplineLength`, `getIsSplineClosed`, and
+  `getSplinePosition` at `t = 0`, `0.5`, `1`), `4,096` samples per spline
+  (`RoadImport.MAX_SAMPLES`, up to `MAX_SAMPLES + 2` shape points with node
+  endpoints in `RoadImport.closeChanged`), `2.0` m horizontal merge radius
   (`RoadImport.DEFAULT_JOIN`) and `2.0` m height merge limit
   (`RoadImport.DEFAULT_RISE`) in `lua/fae/RoadImport.lua`; up to `65,536` nodes
   (`RoadGraph.MAX_NODES`) and `262,144` edges (`RoadGraph.MAX_EDGES`) in
@@ -192,14 +224,15 @@ through `fillTypeManager:getFillTypeByIndex(index).name` and excluding
   to the nearest `10` m (`<N> m`); `1,000` m and above print as `<N.N> km`. On
   line 1, `%s l left to load` shows `max(0, quantity - delivered - carried)`
   formatted to whole litres (`%.0f`, `lua/fae/JobDrive.lua`).
-- **Timers:** `10` s station list refresh (`trip.refresh = trip.now + 10`),
-  `5` s shell retry after a station, position or start refusal
-  (`trip.retry = trip.now + 5`), and `0.5` s cargo sampling step
-  (`trip.sample = trip.now + 0.5`) in `lua/fae/DriveShell.lua`; `RETRY = 5.0` s
-  route-plan retry in `lua/fae/JobDrive.lua`;
+- **Timers:** `10` s road-spline fingerprint check (`shell.roads = shell.now + 10`,
+  plus a check before planning after an idle period), `10` s station list
+  refresh (`trip.refresh = trip.now + 10`), `5` s shell retry after a station,
+  position or start refusal (`trip.retry = trip.now + 5`), and `0.5` s cargo
+  sampling step (`trip.sample = trip.now + 0.5`) in `lua/fae/DriveShell.lua`;
+  `RETRY = 5.0` s route-plan retry in `lua/fae/JobDrive.lua`;
   `Guidance.DEFAULT_PATIENCE = 3` s off-route wait on another open road before
-  `RoadGraph.replan` (`lua/fae/Guidance.lua`, while a closed or altered route
-  edge replans immediately).
+  replanning (`lua/fae/Guidance.lua`, `lua/fae/JobDrive.lua`, while a closed or
+  altered route edge replans immediately).
 
 ### Guidance texts
 
@@ -213,8 +246,8 @@ closed by `lua/fae/FaeMod.lua`):
 | `fae_drive_place_twice` | `Several stations match` | Two stations shared the exact placeable ID, or no exact ID matched and two or more folded-name matches supported `job.cargo`. |
 | `fae_drive_wrong_cargo` | `Wrong cargo for this station` | An exact-ID station does not support `job.cargo`, one or more folded-name stations matched without supporting `job.cargo`, or a station’s cargo table was invalid. |
 | `fae_drive_no_position` | `Position unknown` | Vehicle or player coordinates could not be read or converted, or the matched station had no finite AI target position. |
-| `fae_drive_no_road` | `No road nearby` | Returned by `JobDrive.goal` when no open road lies within `250.0` m (`REACH`) of the station or driver, or by `JobDrive.start` on an invalid world, road index or vehicle spec. During live `JobDrive.update`, missing nearby roads fall back to `fae_drive_direct` instead. |
-| `fae_drive_no_route` | `No route` | Shown as line 3 under the phase line and `fae_drive_direct` when roads exist near driver and station (or after an off-route or broken-route replan) and no open path fits the vehicle (`3` m wide, `4` m high); also returned by `JobDrive.goal` and `JobDrive.stop`. |
+| `fae_drive_no_road` | `No road nearby` | Returned by `JobDrive.goal` when no open road lies within `250.0` m (`REACH`) of the station or driver, or by `JobDrive.start` and `JobDrive.rebase` on an invalid world, road index or vehicle spec. During live `JobDrive.update`, missing nearby roads fall back to `fae_drive_direct` instead. |
+| `fae_drive_no_route` | `No route` | Shown as line 3 under the phase line and `fae_drive_direct` when roads exist near driver and station (or after an off-route or broken-route replan) and no open path fits the vehicle (`3` m wide, `4` m high); also returned by `JobDrive.goal`, `JobDrive.rebase` and `JobDrive.stop`. |
 | `fae_drive_to_source` | `Pick up at %s · %s · %s l left to load` | Line 1 while guiding to `source` outside `40.0` m (`NEAR`), or outside `60.0` m (`LEAVE`) after loading began. |
 | `fae_drive_loading` | `Load at %s · %s · %s l left to load` | Line 1 at `source` (entered within `40.0` m, held up to `60.0` m). |
 | `fae_drive_to_destination` | `Deliver to %s · %s · %s l left to load` | Line 1 while guiding to `destination` with counted cargo (`> 0.5` l) outside `40.0` m (or outside `60.0` m after unloading began). |

@@ -141,7 +141,7 @@ case("a thousand ticks reuse roads and leave both board records untouched", func
     for _ = 1, 1000 do -- bound: 1000 frames of 1/64 s
         equal(tick(w, 1 / 64), first, "stable target")
     end
-    equal(w.builds, 1, "imports")
+    equal(w.builds, 2, "initial import plus one ten second fingerprint check")
     equal(w.scans, 2, "station scans")
     equal(w.reads, 32, "cargo samples")
     equal(w.logs[1], "FAE: roads 2, nodes 3, edges 4, components 1, skipped 1, gaps 0", "road counts")
@@ -153,7 +153,7 @@ case("a thousand ticks reuse roads and leave both board records untouched", func
     assert(Board.start(w.board, "a", "player", w.epoch))
     assert(Board.finish(w.board, "a", "player", w.epoch))
     equal(tick(w).name, "Silo", "second held job")
-    equal(w.builds, 1, "same map")
+    equal(w.builds, 2, "same map")
 end)
 
 case("release and clear drop guidance but keep the map", function()
@@ -164,7 +164,8 @@ case("release and clear drop guidance but keep the map", function()
     equal(#lines(w), 0, "released lines")
     assert(Board.claim(w.board, "a", "player"))
     assert(tick(w))
-    equal(w.builds, 1, "imports")
+    equal(w.builds, 2, "checked fingerprint after idle without rebuilding")
+    equal(#w.logs, 3, "no second road import log")
     Shell.clear(w.shell)
     equal(Shell.target(w.shell), nil, "cleared")
     equal(#lines(w), 0, "cleared lines")
@@ -234,7 +235,7 @@ case("a failed road read gives a direct bearing and no repeat import", function(
     equal(tick(w).name, "Farm", "station")
     equal(lines(w)[2], "direct 0", "north")
     tick(w, 10)
-    equal(w.builds, 1, "one try")
+    equal(w.builds, 2, "retried at ten seconds")
     equal(#w.logs, 2, "one failure and one phase")
     assert(w.logs[1]:find("splines unavailable", 1, true))
 end)
@@ -482,6 +483,253 @@ case("outside reach never counts and flush retires a delivered job", function()
     Shell.flush(w.shell, w.board)
     equal(Shell.target(w.shell), nil, "retired")
     equal(logCount(w, "FAE: job a delivered, 100 l"), 1, "once")
+end)
+
+--- Build an editable spline engine fixture over `{ [id] = { from, to, closed, width, height } }`.
+local function editableFixture(initial)
+    local w = fixture()
+    w.catalog, w.order = initial, {}
+    for id in pairs(initial) do -- bound: fixture spline catalog
+        w.order[#w.order + 1] = id
+    end
+    table.sort(w.order)
+    w.engine.splines = function()
+        w.builds = w.builds + 1
+        if w.broken then error(w.broken) end
+        local adapter = {
+            getSplineLength = function(id)
+                local s = w.catalog[id]
+                if not s then return 0 end
+                if s.length then return s.length end
+                local dx, dz = s.to.x - s.from.x, s.to.z - s.from.z
+                return math.sqrt(dx * dx + dz * dz)
+            end,
+            getSplinePosition = function(id, t)
+                if w.badGetter then error(w.badGetter) end
+                local s = w.catalog[id]
+                if s.at then return s.at(t) end
+                return s.from.x + (s.to.x - s.from.x) * t, 0, s.from.z + (s.to.z - s.from.z) * t
+            end,
+            getIsSplineClosed = function(id) return w.catalog[id] and w.catalog[id].closed == true or false end,
+            getUserAttribute = function(id, name)
+                local s = w.catalog[id]
+                return s and s[name] or nil
+            end,
+        }
+        return adapter, w.customSplines or w.order, { width = 6, height = 10, step = 5 }
+    end
+    return w
+end
+
+case("no spline reads run while idle or before ten seconds and resuming checks before planning", function()
+    local w = editableFixture({
+        [1] = { from = { x = 10, z = 0 }, to = { x = 10, z = -200 } },
+        [2] = { from = { x = 10, z = -200 }, to = { x = 10, z = -400 } },
+    })
+    local graphBuilds, realBuild = 0, FaeRoadImport.build
+    FaeRoadImport.build = function(...)
+        graphBuilds = graphBuilds + 1
+        return realBuild(...)
+    end
+    local ok, err = pcall(function()
+        tick(w)
+        equal(w.builds, 1, "initial read")
+        equal(graphBuilds, 1, "initial build")
+        tick(w, 9.99)
+        equal(w.builds, 1, "no check before 10 s")
+        w.customSplines = { 2, 1 }
+        tick(w, 0.01)
+        equal(w.builds, 2, "checked at 10 s")
+        equal(graphBuilds, 1, "reordered list does not rebuild")
+        w.customSplines = { [1] = true, [2] = true }
+        tick(w, 10)
+        equal(graphBuilds, 1, "set order does not rebuild")
+        assert(Board.handBack(w.board, "a", "player", w.epoch))
+        tick(w, 30)
+        equal(w.builds, 3, "no spline reads while idle")
+        w.catalog, w.customSplines = {}, {}
+        w.epoch = assert(Board.claim(w.board, "a", "player"))
+        tick(w)
+        equal(graphBuilds, 2, "idle resume checked before planning")
+        equal(lines(w)[2], "direct 0", "planned against updated empty roads")
+    end)
+    FaeRoadImport.build = realBuild
+    assert(ok, err)
+end)
+
+case("road removal on the route replans on the check tick while off-route edits stay steady", function()
+    local w = editableFixture({
+        [1] = { from = { x = 10, z = 0 }, to = { x = 10, z = -200 } },
+        [2] = { from = { x = 10, z = -20 }, to = { x = 90, z = -20 } },
+        [3] = { from = { x = 90, z = -20 }, to = { x = 90, z = -200 } },
+        [4] = { from = { x = 90, z = -200 }, to = { x = 10, z = -200 } },
+        [5] = { from = { x = 10, z = -200 }, to = { x = 90, z = -300 } },
+        [6] = { from = { x = 90, z = -300 }, to = { x = 10, z = -400 } },
+    })
+    local weak = setmetatable({}, { __mode = "v" })
+    tick(w)
+    weak.first = w.shell.world.graph
+    local beforeLine = lines(w)[1]
+    local beforeRoute = w.shell.trip.drive.guidance.route
+    -- Off-route edit 1 + edit 2 in one leg: direct Farm->Mill road added; current leg stays steady.
+    w.catalog[7], w.order = { from = { x = 10, z = -200 }, to = { x = 50, z = -300 } }, { 1, 2, 3, 4, 5, 6, 7 }
+    tick(w, 10)
+    equal(lines(w)[1], beforeLine, "same distance after off-route edit")
+    equal(w.shell.trip.drive.guidance.route, beforeRoute, "same route kept")
+    w.catalog[8] = { from = { x = 10, z = -200 }, to = { x = 10, z = -400 } }
+    w.order = { 1, 2, 3, 4, 5, 6, 8 }
+    tick(w, 10)
+    equal(lines(w)[1], beforeLine, "steady across second off-route edit")
+    -- Switch leg by recording load: newest network (straight Farm->Mill) is used and first graph releases.
+    priorLoad(w, 100)
+    w.litres, w.position.z = 100, -210
+    tick(w, 0.5)
+    equal(lines(w)[2], "fae_drive_straight", "next leg uses newest straight shortcut")
+    beforeRoute = nil
+    collectgarbage("collect")
+    collectgarbage("collect")
+    equal(weak.first, nil, "previous network collected once drive moved on")
+
+    -- Removing the active Farm->Mill shortcut replans over 5->6 on the same check tick and names the edge.
+    local activeGraph = w.shell.world.graph
+    local activeRoute = w.shell.trip.drive.guidance.route
+    w.catalog[8], w.order = nil, { 1, 2, 3, 4, 5, 6 }
+    tick(w, 10)
+    local ok, reason = FaeRoadGraph.checkRoute(activeGraph, activeRoute)
+    equal(ok, nil, "old route invalidated")
+    assert(reason:find(activeRoute.edges[1], 1, true))
+    assert(lines(w)[2] ~= "fae_drive_straight", "replanned over turning detour on check tick")
+end)
+
+case("moved closed narrowed and split route roads trigger replans and roadless trips recover", function()
+    local w = editableFixture({
+        [1] = { from = { x = 10, z = 0 }, to = { x = 10, z = -200 } },
+        [2] = { from = { x = 10, z = -200 }, to = { x = 10, z = -400 } },
+    })
+    tick(w)
+    local g1, r1 = w.shell.world.graph, w.shell.trip.drive.guidance.route
+    -- Move by 1 m.
+    w.catalog[1] = { from = { x = 11, z = 0 }, to = { x = 11, z = -200 } }
+    tick(w, 10)
+    equal(FaeRoadGraph.checkRoute(g1, r1), nil, "1 m move invalidates old route")
+    equal(lines(w)[2], "fae_drive_straight", "replanned on moved road")
+    -- New road joins in the middle of the route edge (T split at z = -100).
+    local g2, r2 = w.shell.world.graph, w.shell.trip.drive.guidance.route
+    w.catalog[3], w.order = { from = { x = 60, z = -100 }, to = { x = 11.5, z = -100 } }, { 1, 2, 3 }
+    tick(w, 10)
+    equal(FaeRoadGraph.checkRoute(g2, r2), nil, "mid-edge split invalidates unsplit edge")
+    equal(lines(w)[2], "fae_drive_straight", "replanned across split edge")
+    -- Closed flag set on loop spline.
+    local g3, r3 = w.shell.world.graph, w.shell.trip.drive.guidance.route
+    w.catalog[3], w.order = nil, { 1, 2 }
+    w.catalog[1] = { closed = true, length = 460, at = function(t)
+        local angle = 2 * math.pi * t
+        return 10 + 20 * math.sin(angle), 0, -100 + 100 * math.cos(angle)
+    end }
+    tick(w, 10)
+    equal(FaeRoadGraph.checkRoute(g3, r3), nil, "closed attribute invalidates old route")
+    -- Width reduced under vehicle (2 m < 3 m) via replaced spline id.
+    w.catalog[1], w.catalog[9] = nil, { from = { x = 10, z = 0 }, to = { x = 10, z = -200 }, maxWidth = 2 }
+    w.order = { 2, 9 }
+    tick(w, 10)
+    equal(lines(w)[3], "fae_drive_no_route", "narrowed under vehicle width")
+    -- Only road removed -> direct, job & phase kept; road comes back -> planned again.
+    w.catalog, w.order = {}, {}
+    tick(w, 10)
+    equal(lines(w)[2], "direct 0", "only road removed gives direct")
+    equal(Board.get(w.board, "a").state, "claimed", "job state untouched")
+    w.catalog = { [10] = { from = { x = 10, z = 0 }, to = { x = 10, z = -200 } } }
+    w.order = { 10 }
+    tick(w, 10)
+    equal(lines(w)[2], "fae_drive_straight", "road restored plans again")
+end)
+
+case("edits off road and during loading or unloading preserve state and use the new network", function()
+    local w = editableFixture({
+        [1] = { from = { x = 10, z = 0 }, to = { x = 10, z = -200 } },
+        [2] = { from = { x = 10, z = -200 }, to = { x = 90, z = -300 } },
+        [3] = { from = { x = 90, z = -300 }, to = { x = 10, z = -400 } },
+    })
+    tick(w)
+    -- Off-road edit: move into field, replace route road at x = 20 joining Farm at (10, -200), drive onto new road.
+    w.position.x = 120
+    tick(w, 1)
+    equal(lines(w)[2]:sub(1, 6), "direct", "off road")
+    w.catalog[1] = { from = { x = 20, z = 0 }, to = { x = 10, z = -200 } }
+    tick(w, 10)
+    w.position.x = 19
+    tick(w, 5)
+    equal(lines(w)[2], "fae_drive_straight", "recovered onto edited road")
+
+    -- Loading edit: enter loading at Farm, load 50 l, add straight Farm->Mill road during loading.
+    w.position = { x = 10, z = -180, dirX = 0, dirZ = -1 }
+    tick(w, 0.5)
+    w.litres = 50
+    tick(w, 0.5)
+    tick(w, 2.5)
+    equal(w.shell.trip.phase, "loading", "in loading")
+    equal(Board.custody(w.board, "a").loaded, 50, "settled before road edit")
+    w.catalog[4], w.order = { from = { x = 10, z = -200 }, to = { x = 10, z = -400 } }, { 1, 2, 3, 4 }
+    tick(w, 10)
+    equal(w.shell.trip.phase, "loading", "loading phase kept")
+    equal(Board.custody(w.board, "a").loaded, 50, "loaded litres kept")
+    w.position.z = -270
+    tick(w, 0.5)
+    equal(w.shell.trip.phase, "to_destination", "left loading")
+    equal(lines(w)[2], "fae_drive_straight", "delivery uses new straight road")
+
+    -- Unloading edit: arrive at Mill with 50 l of 100 l, unload while replacing return road.
+    w.position.z = -380
+    tick(w, 0.5)
+    equal(w.shell.trip.phase, "unloading", "in unloading")
+    w.catalog[1] = { from = { x = 10, z = 0 }, to = { x = 10, z = -200 } }
+    tick(w, 10)
+    equal(w.shell.trip.phase, "unloading", "unloading phase kept")
+    w.litres = 0
+    w.position = { x = 10, z = -400, dirX = 0, dirZ = 1 }
+    tick(w, 0.5)
+    tick(w, 2.5)
+    equal(Board.custody(w.board, "a").delivered, 50, "delivered litres kept")
+    equal(w.shell.trip.phase, "to_source", "return leg started")
+    equal(lines(w)[2], "fae_drive_straight", "return leg uses new network")
+end)
+
+case("failed road refreshes keep the network log once per reason and recover next interval", function()
+    local w = editableFixture({
+        [1] = { from = { x = 10, z = 0 }, to = { x = 10, z = -200 } },
+    })
+    w.broken = "boot unavailable"
+    tick(w)
+    equal(lines(w)[2], "direct 0", "direct at failed start")
+    w.broken = nil
+    tick(w, 9.99)
+    equal(lines(w)[2], "direct 0", "still direct before 10 s")
+    tick(w, 0.01)
+    equal(lines(w)[2], "fae_drive_straight", "route appears once import succeeds")
+
+    local beforeLogs = #w.logs
+    w.customSplines = "unreadable"
+    tick(w, 10)
+    equal(lines(w)[2], "fae_drive_straight", "unreadable list keeps network")
+    equal(#w.logs, beforeLogs + 1, "logged unreadable list once")
+    tick(w, 10)
+    equal(#w.logs, beforeLogs + 1, "duplicate reason suppressed")
+
+    w.customSplines, w.badGetter = nil, "getter fault"
+    tick(w, 10)
+    equal(lines(w)[2], "fae_drive_straight", "getter error keeps network")
+    equal(#w.logs, beforeLogs + 2, "distinct getter reason logged once")
+
+    w.badGetter = nil
+    w.catalog[2] = { closed = true, length = 1, at = function(t) return 10 + 0.2 * t, 0, 50 end }
+    w.order = { 1, 2 }
+    tick(w, 10)
+    equal(lines(w)[2], "fae_drive_straight", "build error keeps network")
+    equal(#w.logs, beforeLogs + 3, "distinct build error logged once")
+
+    w.catalog, w.order = {}, {}
+    tick(w, 10)
+    equal(lines(w)[2], "direct 0", "next interval works cleanly")
 end)
 
 Spec.run()
