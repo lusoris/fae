@@ -16,30 +16,34 @@ board in a session yet.
 
 ## Controls
 
-Press `Left Ctrl + J` to open the job board in the game's menu style. Inside
-the open dialog, keyboard, mouse, gamepad and steering wheel menu buttons select
-rows in the list and trigger the five buttons along the bottom:
+Press `Left Ctrl + J` to open the job board in the game's menu style; pressing
+`Left Ctrl + J` again does not close the dialog, and `Esc` (**Back**, menu
+back) closes it. Inside the open dialog, keyboard, mouse, gamepad and steering
+wheel menu buttons select rows in the list and trigger the five buttons along
+the bottom:
 
 | Control | What it does |
 | --- | --- |
-| `Left Ctrl + J` (`Job board: open or close`) | Open the board dialog (when no other menu is open) |
+| `Left Ctrl + J` (`Job board: open or close`) | Open the board dialog when no menu is open (does not close it) |
 | List selection (mouse, arrows, gamepad D-pad / stick) | Choose a job across all rows |
 | **Claim** / **Start** / **Finish** / **Next step** (menu accept) | Advance the chosen job one step |
 | **Hand back** (menu cancel) | Return a `claimed` or `active` job to `open` |
 | **Add job** (menu activate) | Close the board, ask cargo, quantity, source and destination, then reopen |
 | **Remove finished** (`MENU_EXTRA_1`) | Remove all `finished` jobs |
-| **Back** (menu back) | Close the board dialog |
+| **Back** (`Esc`, menu back) | Close the board dialog |
 | `Left Ctrl + K` (`Helper: hand over or take back the job`) | Hand your guided job in your vehicle to AutoDrive or the game's own helper, or take it back (when no menu is open) |
 
 For a gamepad or steering wheel, bind **Job board: open or close** once in the
-game's control settings; the game's own menu buttons then work inside the
-dialog.
+game's control settings to open the dialog; the game's own menu buttons
+(including menu back to close it) then work inside the dialog.
 
 If the menu dialog cannot load in a game version, FAE logs the fallback in
-`log.txt` and uses the on-screen text board instead (`Left Ctrl + Up / Down` to
-select, `Left Ctrl + N` to add, `Left Ctrl + Enter` for the next step,
-`Left Ctrl + Backspace` to hand back, `Left Ctrl + Delete` to remove finished
-jobs, and `Left Ctrl + J` to open or close).
+`log.txt` and uses the on-screen text board instead: there `Left Ctrl + J`
+toggles the text board open and closed (hiding any yellow on-screen notice and
+clearing any refusal message), with `Left Ctrl + Up / Down` to select,
+`Left Ctrl + N` to add, `Left Ctrl + Enter` for the next step,
+`Left Ctrl + Backspace` to hand back, and `Left Ctrl + Delete` to remove
+finished jobs.
 
 Type quantities without a thousands separator: `18000`, not `18.000`, which is
 read as 18 (a decimal point or comma such as `12.5` or `12,5` is read as a
@@ -175,8 +179,8 @@ shows `This job is already finished` on the dialog's message line.
 
 ### 6. Save and clear
 
-Close the board dialog with **Back** before opening the game's pause menu to
-save. When you save the game, FAE writes the current board to your savegame
+Close the board dialog with `Esc` (**Back**) before opening the game's pause
+menu to save. When you save the game, FAE writes the current board to your savegame
 folder automatically. Return briefly from the pause menu after saving so you
 can see if any yellow warning notice appeared on screen (or in the dialog's
 message line the next time you open the board); details are in
