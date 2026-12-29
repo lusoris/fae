@@ -18,6 +18,15 @@ MOD = SOURCE / "FaeMod.lua"
 
 # Each mutant plants one defect in FaeMod.lua the spec must catch: (name, original text, replacement).
 MOD_MUTANTS = (
+    ("marker left on deleteMap", "        guarded(MARKER, removeMarker, state)\n", ""),
+    ("milliseconds taken as seconds", "dt / 1000", "dt"),
+    ("marker never moved", "target ~= state.target", "state.target == nil"),
+    ("guidance over board", "state.drive and not state.view.open", "state.drive"),
+    ("update flood", " or what == UPDATING", ""),
+    ("missing spline name ignored", '        and present(getSplineLength, "getSplineLength", what)\n', ""),
+    ("marker failure retried", "not state.markerOff and target ~= state.target", "target ~= state.target"),
+    ("missing marker delete ignored", 'if not present(marker.delete, "PlaceableHotspot.delete", MARKER) then',
+     "if false then"),
     ("document not released", "    delete(id)\n", ""),
     ("refused load starts empty", 'leave without saving to keep it")\n        return\n',
      'leave without saving to keep it")\n        ready(JobBoard.new(), true, false)\n        return\n'),
@@ -144,6 +153,14 @@ MOD_MUTANTS = (
 
 # The spec case each mutant must fail, by mutant name.
 MOD_CASES = {
+    "marker left on deleteMap": "deleteMap retires a live marker before dropping state",
+    "milliseconds taken as seconds": "guidance adds moves and releases one marker",
+    "marker never moved": "guidance adds moves and releases one marker",
+    "guidance over board": "guidance sits below notices and hides behind either board",
+    "update flood": "an update exception logs once across a hundred frames",
+    "missing spline name ignored": "each missing guidance name logs once and leaves the board working",
+    "marker failure retried": "a failed marker logs once and leaves guidance visible",
+    "missing marker delete ignored": "each missing hotspot name leaves text guidance and the board working",
     "document not released": "a job added by hand survives save and load",
     "refused load starts empty": "a refused load keeps the board closed and saving off",
     "refused load gives no hint": "a refused load keeps the board closed and saving off",

@@ -1995,4 +1995,243 @@ case("damaged board file notice visible in the dialog", function()
     expectEqual(frame(world), "", "dismissed after opening")
 end)
 
+--- Use the shipped guidance modules with the same board the dialog cases loaded.
+local function loadDrive()
+    if not FaeDriveShell then
+        local names = { "Units", "RoadGraph", "RoadImport", "Guidance", "GameCargo", "JobDrive", "DriveShell" }
+        for _, name in ipairs(names) do -- bound: seven guidance modules
+            dofile(specDir .. "/../../lua/fae/" .. name .. ".lua")
+        end
+    end
+end
+
+local function stubHotspot(w)
+    w.adds, w.moves, w.removes, w.deletes = 0, 0, 0, 0
+    w.hotspot = {
+        setWorldPosition = function(self, x, z)
+            w.moves = w.moves + 1
+            self.x, self.z = x, z
+        end,
+        setName = function(self, name) self.name = name end,
+        delete = function() w.deletes = w.deletes + 1 end,
+    }
+    PlaceableHotspot = { new = function() return w.hotspot end }
+    function g_currentMission:addMapHotspot(marker)
+        w.adds, w.onMap = w.adds + 1, marker
+    end
+    function g_currentMission:removeMapHotspot(marker)
+        assert(w.onMap == marker)
+        w.removes, w.onMap = w.removes + 1, nil
+        w.removedBeforeClear = w.mod.state ~= nil
+    end
+end
+
+local function stubDrive(w)
+    stubHotspot(w)
+    w.litres, w.samples, w.imports = 0, 0, 0
+    local vehicle = {
+        rootNode = 17, getUniqueId = function() return "tractor" end,
+        getChildVehicles = function(self) return { self } end,
+        getFillUnits = function() return { {} } end,
+        getFillUnitFillType = function() return 1 end,
+        getFillUnitFreeCapacity = function() return 100 - w.litres end,
+        getFillUnitFillLevel = function()
+            w.samples = w.samples + 1
+            return w.litres
+        end,
+    }
+    g_localPlayer = {
+        getIsInVehicle = function() return not w.walking end,
+        getCurrentVehicle = function() return vehicle end,
+        getPosition = function() return 30, 400, -195 end,
+    }
+    getWorldTranslation = function(node) assert(node == 17) return 30, 400, 0 end
+    localDirectionToWorld = function(node, x, y, z)
+        assert(node == 17 and x == 0 and y == 0 and z == 1)
+        return 0, 0, -1
+    end
+    g_currentMission.aiSystem = { getRoadSplines = function()
+        w.imports = w.imports + 1
+        return { 1 }
+    end }
+    getSplineLength = function() return 200 end
+    getSplinePosition = function(_, t) return 30, 0, -200 * t end
+    getIsSplineClosed = function() return false end
+    getUserAttribute = function() return nil end
+    FillType = { UNKNOWN = 0 }
+    g_fillTypeManager = { getFillTypeByIndex = function() return { name = "Wheat" } end }
+    local function station(name, z)
+        return { supportedFillTypes = { true }, getName = function() return name end,
+            getAITargetPositionAndDirection = function() return 30, z end }
+    end
+    g_currentMission.storageSystem = {
+        getLoadingStations = function() return { station("North", -200) } end,
+        getUnloadingStations = function() return { station("South", 250) } end,
+    }
+end
+
+local function driveWorld(change)
+    loadDrive()
+    local w = newWorld(nil, function(world)
+        stubDrive(world)
+        if change then change(world) end
+    end)
+    start(w)
+    local view = w.mod.state.view
+    assert(Board.add(view.board, { id = "j", source = "North", destination = "South", cargo = "Wheat", quantity = 50 }))
+    assert(View.act(view))
+    return w
+end
+
+case("guidance adds moves and releases one marker", function()
+    local w = driveWorld()
+    expectEqual(w.imports, 0, "lazy roads")
+    w.mod:update(16)
+    expectEqual(w.onMap, w.hotspot, "added")
+    expectEqual(w.onMap.x, 30, "x")
+    expectEqual(w.onMap.z, -200, "z")
+    expectEqual(w.onMap.name, "North", "name")
+    expectEqual(printed(w, "FAE: roads 1, nodes 2, edges 2"), 1, "bidirectional road")
+    expectEqual(printed(w, "FAE: guidance to_source North, 200 m"), 1, "phase log")
+    w.litres = 50
+    w.mod:update(499)
+    expectEqual(w.samples, 1, "milliseconds")
+    expectEqual(w.moves, 1, "unchanged")
+    w.mod:update(1)
+    expectEqual(w.onMap.name, "South", "delivery")
+    expectEqual(w.onMap.z, 250, "moved")
+    expectEqual(w.adds, 1, "reused")
+    expectEqual(w.moves, 2, "one move")
+    expectEqual(printed(w, "FAE: guidance to_destination South,"), 1, "new phase")
+    expectEqual(printed(w, "FAE: guidance to_source"), 1, "no repeat")
+    assert(View.release(w.mod.state.view))
+    w.mod:update(16)
+    expectEqual(w.removes, 1, "removed")
+    expectEqual(w.deletes, 1, "deleted")
+    expectEqual(frame(w), "", "guidance ended")
+    w.mod:deleteMap()
+    expectEqual(w.deletes, 1, "no double deletion")
+end)
+
+case("deleteMap retires a live marker before dropping state", function()
+    local w = driveWorld()
+    w.mod:update(16)
+    g_currentMission = nil
+    w.mod:deleteMap()
+    expectEqual(w.removedBeforeClear, true, "order")
+    expectEqual(w.removes, 1, "removed")
+    expectEqual(w.deletes, 1, "deleted")
+    expectEqual(w.onMap, nil, "off map")
+    w.mod:update(16)
+    expectEqual(w.adds, 1, "no more updates")
+end)
+
+case("guidance sits below notices and hides behind either board", function()
+    for _, textBoard in ipairs({ true, false }) do -- bound: text board and dialog
+        local w = driveWorld(textBoard and noGui or nil)
+        w.mod:update(16)
+        w.mod.state.notice = "fae_notice_save_off"
+        assert(frame(w):find("<fae_drive_to_source>", 1, true))
+        expectEqual(w.drawn[1].text, "<fae_notice_save_off>", "notice")
+        expectEqual(w.drawn[2].y, 0.7, "guidance")
+        assert(w.drawn[1].y > w.drawn[2].y and w.drawn[2].y > w.drawn[3].y)
+        press(w, "FAE_BOARD_TOGGLE")
+        expectEqual(frame(w):find("fae_drive_", 1, true), nil, "hidden")
+        if w.gui.current then
+            w.gui.current:onClickBack()
+        else
+            press(w, "FAE_BOARD_TOGGLE")
+        end
+        w.walking = true
+        w.mod:update(500)
+        assert(frame(w):find("<fae_drive_loading>", 1, true))
+        expectEqual(w.samples, 1, "on foot")
+        expectEqual(w.moves, 1, "same station")
+    end
+end)
+
+local function boardStillWorks(w)
+    press(w, "FAE_BOARD_TOGGLE")
+    local dialog = assert(w.gui.current)
+    dialog:onClickAct()
+    expectEqual(dialog.jobList.cells[1].attributes.state.text, "<fae_state_active>", "board acts")
+    dialog:onClickBack()
+end
+
+case("each missing guidance name logs once and leaves the board working", function()
+    local names = {
+        "g_localPlayer", "g_localPlayer.getCurrentVehicle", "g_localPlayer.getIsInVehicle", "g_localPlayer.getPosition",
+        "getWorldTranslation", "localDirectionToWorld", "g_currentMission.aiSystem", "aiSystem.getRoadSplines",
+        "getSplineLength", "getSplinePosition", "getIsSplineClosed", "getUserAttribute",
+        "g_currentMission.storageSystem", "g_fillTypeManager", "FillType.UNKNOWN",
+    }
+    for _, name in ipairs(names) do -- bound: fifteen engine names
+        local w = driveWorld()
+        local owner, field = name:match("^([^.]+)%.(.+)$")
+        local object = owner == "aiSystem" and g_currentMission.aiSystem or _G[owner] or _G
+        object[field or name] = nil
+        local count = #w.printed
+        w.mod:update(16)
+        w.mod:update(16)
+        expectEqual(printed(w, name .. " is missing"), 1, name)
+        expectEqual(#w.printed, count + 1, "one line")
+        expectEqual(frame(w), "", "guidance off")
+        expectEqual(w.adds, 0, "marker off")
+        boardStillWorks(w)
+    end
+end)
+
+case("an update exception logs once across a hundred frames", function()
+    local w = driveWorld()
+    local saved = FaeDriveShell.tick
+    FaeDriveShell.tick = function() error("update exploded") end
+    local ok, problem = pcall(function()
+        for _ = 1, 100 do w.mod:update(16) end -- bound: 100 frames
+    end)
+    FaeDriveShell.tick = saved
+    assert(ok, problem)
+    expectEqual(printed(w, "update exploded"), 1, "one update error")
+    boardStillWorks(w)
+end)
+
+case("each missing hotspot name leaves text guidance and the board working", function()
+    local names = { "new", "setWorldPosition", "setName", "delete", "addMapHotspot", "removeMapHotspot" }
+    for _, name in ipairs(names) do -- bound: six marker names
+        local w = driveWorld()
+        local owner = name == "new" and PlaceableHotspot or w.hotspot[name] and w.hotspot or g_currentMission
+        owner[name] = nil
+        w.mod:update(10)
+        w.mod:update(10)
+        expectEqual(printed(w, "." .. name .. " is missing"), 1, name)
+        expectEqual(w.adds, 0, "no incomplete marker")
+        assert(frame(w):find("<fae_drive_to_source>", 1, true))
+        boardStillWorks(w)
+    end
+end)
+
+case("a failed marker logs once and leaves guidance visible", function()
+    local function fail() error("marker exploded") end
+    local changes = {
+        function() PlaceableHotspot.new = fail end,
+        function(w) w.hotspot.setWorldPosition = fail end,
+        function(w) w.hotspot.setName = fail end,
+        function() g_currentMission.addMapHotspot = fail end,
+        function() g_currentMission.removeMapHotspot = fail end,
+        function(w) w.hotspot.delete = fail end,
+    }
+    for _, change in ipairs(changes) do -- bound: six marker calls
+        local w = driveWorld(change)
+        w.mod:update(10)
+        w.mod:update(10)
+        assert(frame(w):find("<fae_drive_to_source>", 1, true))
+        assert(View.release(w.mod.state.view))
+        w.mod:update(10)
+        assert(View.act(w.mod.state.view))
+        w.mod:update(10)
+        expectEqual(printed(w, "marker exploded"), 1, "one marker error")
+        assert(frame(w):find("<fae_drive_to_source>", 1, true))
+        assert(w.adds <= 1, "disabled after failure")
+    end
+end)
+
 Spec.run()

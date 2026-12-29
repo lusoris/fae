@@ -1,0 +1,247 @@
+-- SPDX-FileCopyrightText: 2026 Lusoris
+-- SPDX-License-Identifier: EUPL-1.2
+
+--- Observe one claimant's job and give JobDrive road geometry, station snapshots and live readings.
+-- One shell per map. Keep the road index across claims, but never carry readings across claim epochs.
+-- The caller supplies plain engine functions. Only the log writes anything outside the shell.
+-- Load Units, RoadGraph, RoadImport, Guidance, GameCargo, JobBoard and JobDrive first.
+
+local Units, Graph, Import, Guidance = FaeUnits, FaeRoadGraph, FaeRoadImport, FaeGuidance
+local Board, Cargo, Drive = FaeJobBoard, FaeGameCargo, FaeJobDrive
+local DriveShell = {}
+local FRAME = assert(Units.frame({
+    east = "x", north = "-z", metresPerUnit = 1, source = "GIANTS world axes, metres; confirmed by game run",
+}))
+local CELL, EPSILON = 50, 1e-9
+
+--- Allow for rounding when the elapsed time arrives in small frame increments.
+local function due(trip, deadline)
+    return trip.now >= deadline - EPSILON
+end
+
+local function log(shell, line)
+    pcall(shell.engine.log, "FAE: " .. line)
+end
+
+local function warn(shell, key, line)
+    if not shell.warned[key] then
+        shell.warned[key] = true
+        log(shell, line)
+    end
+end
+
+--- Run inside the map's single protected import attempt, including the adapter call.
+local function importRoads(engine)
+    local adapter, splines, defaults = engine.splines()
+    local roads, read = assert(Import.read(adapter, splines, defaults))
+    local graph, stats = assert(Import.build("map", roads, { frame = FRAME, direction = "both" }))
+    local index = assert(Guidance.index(graph, stats.shapes, CELL))
+    local line = string.format("roads %d, nodes %d, edges %d, components %d, skipped %d, gaps %d",
+        #roads, stats.nodes, stats.edges, stats.components, #read.skipped, #stats.gaps)
+    return { graph = graph, index = index }, line
+end
+
+local function world(shell)
+    local ok, result, line = pcall(importRoads, shell.engine)
+    if ok then
+        log(shell, line)
+        return result
+    end
+    local why = type(result) == "string" and result or "road import failed"
+    log(shell, "using direct guidance: " .. why)
+    local graph = assert(Graph.new("map"))
+    return { graph = graph, index = assert(Guidance.index(graph, {}, CELL)) }
+end
+
+--- Make a shell without reading the map or the player.
+function DriveShell.new(engine, options)
+    local vehicle = options and options.vehicle or { width = 3, height = 4 }
+    return { engine = engine, vehicle = vehicle, warned = {} }
+end
+
+--- Drop only the current claim and its display.
+function DriveShell.clear(shell)
+    if shell.trip and shell.trip.drive then
+        Drive.stop(shell.trip.drive)
+    end
+    shell.trip = nil
+end
+
+local function held(job, claimant)
+    return job and job.claimant == claimant and (job.state == "claimed" or job.state == "active")
+end
+
+local function selectTrip(shell, board, claimant)
+    local trip = shell.trip
+    if trip then
+        local job = Board.get(board, trip.job.id)
+        if job == trip.job and held(job, claimant) and job.claimEpoch == trip.epoch then
+            return trip
+        end
+        DriveShell.clear(shell)
+    end
+    for _, job in ipairs(Board.list(board) or {}) do -- bound: JobBoard.MAX_JOBS
+        if held(job, claimant) then
+            shell.world = shell.world or world(shell)
+            trip = { job = job, epoch = job.claimEpoch, carried = 0, capacity = 0, now = 0, sample = 0, refresh = 0 }
+            shell.trip = trip
+            return trip
+        end
+    end
+end
+
+local function mapStations(items)
+    for _, item in ipairs(items) do -- bound: GameCargo's 5000 stations per kind
+        local point = Units.toMap(FRAME, item)
+        if point then
+            item.east, item.north = point.east, point.north
+        end
+    end
+end
+
+local function samePlace(a, b)
+    return a and b and a.id == b.id and a.name == b.name and a.east == b.east and a.north == b.north
+end
+
+--- Recheck a refusal against cached stations after five seconds. Rescan stations only every ten.
+local function resolve(shell, trip)
+    if due(trip, trip.refresh) then
+        trip.refresh = trip.now + 10
+        local ok, game = pcall(shell.engine.cargo)
+        trip.stations = Cargo.stations(ok and game or nil)
+        mapStations(trip.stations.loading)
+        mapStations(trip.stations.unloading)
+    end
+    local job = trip.job
+    local source, why = Drive.place(trip.stations.loading, job.source, job.cargo)
+    local destination, reason = Drive.place(trip.stations.unloading, job.destination, job.cargo)
+    local old = trip.places
+    if old and samePlace(old.source, source) and samePlace(old.destination, destination) then
+        return true
+    end
+    if trip.drive then
+        Drive.stop(trip.drive)
+        trip.drive = nil
+    end
+    trip.places = nil
+    if not source or not destination then
+        return nil, why or reason
+    end
+    trip.places = { source = source, destination = destination }
+    return true
+end
+
+local function sample(shell, trip)
+    trip.sample = trip.now + 0.5
+    local ok, vehicle = pcall(shell.engine.vehicle)
+    if ok and vehicle == nil then
+        return
+    end
+    local read, game = pcall(shell.engine.cargo)
+    local cargo = ok and read and game and Cargo.carried(vehicle, game)
+    if cargo then
+        local name = trip.job.cargo
+        trip.carried, trip.capacity = cargo.byCargo[name] or 0, cargo.free[name] or 0
+    else
+        warn(shell, "cargo", "cargo read failed, keeping the last reading")
+    end
+end
+
+local function observe(shell, trip, board)
+    local ok, place = pcall(shell.engine.place)
+    local position = ok and Units.toMap(FRAME, place)
+    if not position then
+        warn(shell, "position", "guidance position read failed")
+        return nil, "fae_drive_no_position"
+    end
+    if due(trip, trip.sample) then
+        sample(shell, trip)
+    end
+    local heading = Units.toMap(FRAME, { x = place.dirX, z = place.dirZ })
+    local custody = Board.custody(board, trip.job.id)
+    if not custody then
+        return nil, "fae_reason_no_job"
+    end
+    return { position = position, heading = heading, carried = trip.carried, capacity = trip.capacity,
+        delivered = custody.delivered }
+end
+
+local function advance(shell, trip, board, seconds)
+    if not trip.places or due(trip, trip.refresh) then
+        local resolved, reason = resolve(shell, trip)
+        if not resolved then
+            return nil, reason
+        end
+    end
+    local seen, reason = observe(shell, trip, board)
+    if not seen then
+        return nil, reason
+    end
+    if not trip.drive then
+        trip.drive, reason = Drive.start(shell.world, trip.job, trip.places, seen, shell.vehicle)
+        if not trip.drive then
+            return nil, reason
+        end
+        seconds = 0
+    end
+    return Drive.update(trip.drive, seen, seconds)
+end
+
+--- Update the marker only when the station identity, name or position changes.
+local function show(shell, trip, report)
+    if trip.phase ~= report.phase then
+        trip.phase = report.phase
+        log(shell, string.format("guidance %s %s, %.0f m", report.phase, report.place, report.metres))
+    end
+    local pickup = report.phase == "to_source" or report.phase == "loading"
+    local place = pickup and trip.places.source or trip.places.destination
+    if not samePlace(place, trip.place) then
+        trip.place = place
+        trip.target = assert(Units.toGame(FRAME, place))
+        trip.target.name = place.name
+    end
+end
+
+--- Advance by elapsed seconds. Check ownership even during the retry delay.
+function DriveShell.tick(shell, board, claimant, seconds)
+    local previous = shell.trip
+    local trip = selectTrip(shell, board, claimant)
+    if not trip then
+        return
+    end
+    if previous == trip then
+        trip.now = trip.now + seconds
+    end
+    if trip.retry and not due(trip, trip.retry) then
+        return
+    end
+    trip.report, trip.reason = advance(shell, trip, board, seconds)
+    if trip.report then
+        trip.retry = nil
+        show(shell, trip, trip.report)
+    else
+        trip.retry = trip.now + 5
+        trip.target, trip.place = nil, nil
+    end
+end
+
+--- Return up to three translated lines, or a single reason while waiting for a retry.
+function DriveShell.lines(shell, translate)
+    local trip = shell.trip
+    if not trip then
+        return {}
+    end
+    if trip.report then
+        return Drive.lines(trip.report, translate) or {}
+    end
+    local ok, line = pcall(translate, trip.reason)
+    return { ok and type(line) == "string" and line or trip.reason }
+end
+
+--- Return the current marker in game coordinates, or nil while idle or waiting for a retry.
+function DriveShell.target(shell)
+    return shell.trip and shell.trip.target
+end
+
+FaeDriveShell = DriveShell
+return DriveShell

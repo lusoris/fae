@@ -14,9 +14,11 @@
 -- second file's own board back into it. Every entry point the game calls runs under pcall, so nothing raises into
 -- the game. A board that was not read, cannot be saved or came from the second file is said in one line on screen
 -- while the board is closed (and above the fallback text board), and in the menu dialog's message line when opened,
--- until the toggle key hides it.
+-- until the toggle key hides it. Mod.update feeds the player's held job to DriveShell and maintains its map
+-- marker. Drawing shows guidance below the notice while the board is closed. A marker failure leaves text
+-- guidance available, and a guidance failure leaves the board available.
 --
--- Load JobLifecycle, JobBoard, BoardSave, BoardView and BoardDialog first. Loaded with `source()` this file defines
+-- Load JobLifecycle, JobBoard, BoardSave, BoardView, BoardDialog and DriveShell first. With `source()` this defines
 -- the global `FaeMod` and installs its hooks once; loaded with `dofile` it also returns the table.
 
 if not (FaeJobBoard and FaeBoardSave and FaeBoardView and FaeBoardDialog) then
@@ -25,6 +27,7 @@ if not (FaeJobBoard and FaeBoardSave and FaeBoardView and FaeBoardDialog) then
 end
 
 local JobBoard, BoardSave, BoardView, BoardDialog = FaeJobBoard, FaeBoardSave, FaeBoardView, FaeBoardDialog
+local DriveShell = FaeDriveShell
 
 --- The listener table; a second load of this file reuses it, so the hooks stay installed once.
 local Mod = FaeMod or { reported = {} }
@@ -42,6 +45,7 @@ local DIALOG_XML = "gui/FaeBoardDialog.xml"
 local MENU_BOARD = "the menu board"
 --- What `draw` is called in a failure line; it runs every frame.
 local DRAWING = "drawing the job board"
+local UPDATING, MARKER = "updating guidance", "the guidance marker"
 --- Most characters the text dialog takes.
 local MAX_CHARACTERS = 64
 --- Left edge, top, line height and size of the board text, in screen fractions from the bottom left.
@@ -65,19 +69,20 @@ local function missing(name, what)
     end
 end
 
---- Report whether `value` is a function, printing the missing line for `name` when it is not.
-local function present(value, name, what)
-    if type(value) == "function" then
+--- Check an engine name against its expected type (a function by default).
+local function present(value, name, what, kind)
+    if type(value) == (kind or "function") then
         return true
     end
     missing(name, what)
     return false
 end
 
---- Run `fn` under pcall. A failure prints and returns false; a failure of drawing prints only once.
+--- Run `fn` under pcall. Log failures of per-frame callbacks only once.
 local function guarded(what, fn, ...)
     local ok, problem = pcall(fn, ...)
-    if not ok and not (what == DRAWING and Mod.reported[what]) then
+    local repeated = what == DRAWING or what == UPDATING or what == MARKER
+    if not ok and not (repeated and Mod.reported[what]) then
         Mod.reported[what] = true
         log("FAE: " .. what .. " failed: " .. tostring(problem))
     end
@@ -794,6 +799,131 @@ local function takeText(text, clickOk)
     end
 end
 
+--- Check the live names separately from the board and from the optional hotspot API.
+local function guidanceAvailable()
+    local player, mission = g_localPlayer, g_currentMission
+    local ai = mission and mission.aiSystem
+    local what = "guidance"
+    return present(DriveShell, "FaeDriveShell", what, "table")
+        and present(player, "g_localPlayer", what, "table")
+        and present(player.getCurrentVehicle, "g_localPlayer.getCurrentVehicle", what)
+        and present(player.getIsInVehicle, "g_localPlayer.getIsInVehicle", what)
+        and present(player.getPosition, "g_localPlayer.getPosition", what)
+        and present(getWorldTranslation, "getWorldTranslation", what)
+        and present(localDirectionToWorld, "localDirectionToWorld", what)
+        and present(ai, "g_currentMission.aiSystem", what, "table")
+        and present(ai.getRoadSplines, "g_currentMission.aiSystem.getRoadSplines", what)
+        and present(getSplineLength, "getSplineLength", what)
+        and present(getSplinePosition, "getSplinePosition", what)
+        and present(getIsSplineClosed, "getIsSplineClosed", what)
+        and present(getUserAttribute, "getUserAttribute", what)
+        and present(mission.storageSystem, "g_currentMission.storageSystem", what, "table")
+        and present(g_fillTypeManager, "g_fillTypeManager", what, "table")
+        and present(FillType and FillType.UNKNOWN, "FillType.UNKNOWN", what, "number")
+end
+
+local function currentVehicle()
+    if g_localPlayer:getIsInVehicle() then
+        return g_localPlayer:getCurrentVehicle()
+    end
+end
+
+local function playerPlace()
+    local vehicle = currentVehicle()
+    if vehicle then
+        local x, _, z = getWorldTranslation(vehicle.rootNode)
+        local dx, _, dz = localDirectionToWorld(vehicle.rootNode, 0, 0, 1)
+        return { x = x, z = z, dirX = dx, dirZ = dz }
+    end
+    local x, _, z = g_localPlayer:getPosition()
+    return { x = x, z = z }
+end
+
+local ENGINE = {
+    log = log, vehicle = currentVehicle, place = playerPlace,
+    cargo = function()
+        return { storageSystem = g_currentMission.storageSystem, fillTypeManager = g_fillTypeManager,
+            unknownFillType = FillType.UNKNOWN }
+    end,
+    splines = function()
+        local adapter = { getSplineLength = getSplineLength, getSplinePosition = getSplinePosition,
+            getIsSplineClosed = getIsSplineClosed, getUserAttribute = getUserAttribute }
+        return adapter, g_currentMission.aiSystem:getRoadSplines(), { width = 6, height = 10, step = 5 }
+    end,
+}
+
+--- Release both resources even if the mission refuses to remove the hotspot.
+local function removeMarker(state)
+    local marker = state.marker
+    if not marker then
+        return
+    end
+    state.marker, state.target = nil, nil
+    local mission = state.markerMission
+    if mission then
+        state.markerMission = nil
+        if not guarded(MARKER, function() mission:removeMapHotspot(marker) end) then
+            state.markerOff = true
+        end
+    end
+    if not guarded(MARKER, function() marker:delete() end) then
+        state.markerOff = true
+    end
+end
+
+local function createMarker(state)
+    if not (present(PlaceableHotspot and PlaceableHotspot.new, "PlaceableHotspot.new", MARKER)
+        and present(g_currentMission.addMapHotspot, "g_currentMission.addMapHotspot", MARKER)
+        and present(g_currentMission.removeMapHotspot, "g_currentMission.removeMapHotspot", MARKER)) then
+        return false
+    end
+    local marker = assert(PlaceableHotspot.new(), "PlaceableHotspot.new returned nil")
+    if not present(marker.delete, "PlaceableHotspot.delete", MARKER) then
+        return false
+    end
+    state.marker = marker
+    return present(marker.setWorldPosition, "PlaceableHotspot.setWorldPosition", MARKER)
+        and present(marker.setName, "PlaceableHotspot.setName", MARKER)
+end
+
+local function moveMarker(state, target)
+    if not state.marker and not createMarker(state) then
+        state.markerOff = true
+        removeMarker(state)
+        return
+    end
+    state.marker:setWorldPosition(target.x, target.z)
+    state.marker:setName(target.name)
+    if not state.markerMission then
+        state.markerMission = g_currentMission
+        g_currentMission:addMapHotspot(state.marker)
+    end
+    state.target = target
+end
+
+local function update(dt)
+    local state = Mod.state
+    if not state or not state.view then
+        return
+    end
+    if not guidanceAvailable() then
+        if state.drive then
+            DriveShell.clear(state.drive)
+            removeMarker(state)
+        end
+        return
+    end
+    state.drive = state.drive or DriveShell.new(ENGINE)
+    DriveShell.tick(state.drive, state.view.board, state.view.claimant, dt / 1000)
+    local target = DriveShell.target(state.drive)
+    if not target then
+        removeMarker(state)
+    elseif not state.markerOff and target ~= state.target and not guarded(MARKER, moveMarker, state, target) then
+        state.markerOff = true
+        removeMarker(state)
+    end
+end
+
 --- Add the open board's lines to `rows`, from TEXT_Y down.
 local function boardRows(state, rows)
     if not state.view.open then
@@ -808,7 +938,7 @@ end
 --- Render `rows` at the left side.
 local function renderRows(rows)
     setTextAlignment(RenderText.ALIGN_LEFT)
-    for _, row in ipairs(rows) do -- bound: the board's lines and the notice
+    for _, row in ipairs(rows) do -- bound: notice plus board lines or three guidance lines
         setTextBold(row.selected)
         setTextColor(1, 1, row.selected and 0.4 or 1, 1)
         renderText(TEXT_X, row.y, TEXT_SIZE, row.text)
@@ -846,7 +976,7 @@ local function reopenDialog(state)
     openDialog(state, pending)
 end
 
---- Draw the notice and the open fallback board's lines, and open a pending dialog.
+--- Draw the notice, the open fallback board or closed-board guidance, and open a pending dialog.
 local function draw()
     local state = Mod.state
     if state == nil then
@@ -866,7 +996,12 @@ local function draw()
         elseif state.reopen then
             reopenDialog(state)
         end
-        if state.dialog == nil then
+        if state.drive and not state.view.open then
+            local lines = DriveShell.lines(state.drive, translate)
+            for i, line in ipairs(lines) do -- bound: three guidance lines
+                rows[#rows + 1] = { y = TEXT_Y - (i - 1) * TEXT_STEP, selected = false, text = line }
+            end
+        elseif state.dialog == nil then
             boardRows(state, rows)
         end
     end
@@ -882,6 +1017,11 @@ function Mod.loadMap()
     end
 end
 
+--- Mod event: advance guidance by the elapsed milliseconds.
+function Mod.update(_, dt)
+    guarded(UPDATING, update, dt)
+end
+
 --- Mod event: one frame is drawn.
 function Mod.draw()
     guarded(DRAWING, draw)
@@ -890,6 +1030,9 @@ end
 --- Mod event: the map is closing.
 function Mod.deleteMap()
     local state = Mod.state
+    if state then
+        guarded(MARKER, removeMarker, state)
+    end
     Mod.state = nil
     if state ~= nil then
         guarded("closing the menu board", closeDialog, state)
