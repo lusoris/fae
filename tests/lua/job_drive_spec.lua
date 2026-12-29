@@ -1,12 +1,13 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Job drive spec with the real Units, RoadGraph, Guidance and GameCargo modules, loaded in that order.
-dofile(arg[1])
+--- Job drive spec with the real Units, RoadGraph, RoadImport, Guidance and GameCargo modules, loaded in that order.
+local Units = dofile(arg[1])
 local Roads = dofile(arg[2])
-local Guidance = dofile(arg[3])
-dofile(arg[4])
-local Drive = dofile(arg[5])
+local Import = dofile(arg[3])
+local Guidance = dofile(arg[4])
+dofile(arg[5])
+local Drive = dofile(arg[6])
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
 local case, equal, refused = Spec.case, Spec.expectEqual, Spec.expectRefused
 
@@ -107,6 +108,174 @@ case("goal compares reachable endpoints and enforces the road radius", function(
     refused("fae_drive_no_road", Drive.goal(world, at(100, -251), at(50, 0), CAR))
     refused("fae_drive_no_route", Drive.goal(world, at(400, 200), at(50, 0), { width = 7, height = 2 }))
     refused("fae_drive_no_road", Drive.goal(world, at(400, 200), at(-500, 0), CAR))
+end)
+
+--- Rows give edge id, north, east endpoints, optional length, width and shared node ids.
+local function lanes(rows)
+    local graph, shapes = assert(Roads.new("lanes")), {}
+    for _, row in ipairs(rows) do -- bound: at most nine fixture roads
+        local id, y, x, z = row[1], row[2], row[3], row[4]
+        local a, b = row[7] or id .. "A", row[8] or id .. "B"
+        if not graph.nodes[a] then assert(Roads.addNode(graph, a, at(x, y))) end
+        if not graph.nodes[b] then assert(Roads.addNode(graph, b, at(z, y))) end
+        assert(Roads.addEdge(graph, { id = id, from = a, to = b, length = row[5] or math.abs(z - x),
+            width = row[6] or 6, height = 5 }))
+        shapes[id] = { at(x, y), at(z, y) }
+    end
+    return { graph = graph, index = assert(Guidance.index(graph, shapes, 50)) }
+end
+
+local function pickup(world, sample, north)
+    local pair = places()
+    pair.source = station("s", "Silo", 400, north or 0)
+    return assert(Drive.start(world, JOB, pair, sample, CAR))
+end
+
+case("silo stub leaves a route on the main road 43 m away", function()
+    -- Silo and both terminals, with measured stub lengths and station distances.
+    for _, row in ipairs({ { 19, 0, 43 }, { 88, 0, 28 }, { 89, 2, 18 } }) do -- bound: three stations
+        local length, gap, main = row[1], row[2], row[3]
+        local world = lanes({ { "yard", gap, 400 - length, 400 }, { "main", main, 0, 400 } })
+        local drive = pickup(world, seen(10, main))
+        equal(drive.guidance.route.edges[1], "main", "connected road")
+        close(drive.off, main)
+        close(step(drive, seen(10, main)).metres, 390 + main)
+    end
+end)
+
+case("the driver starts on the connected road past a nearer stub", function()
+    local world = lanes({ { "yard", 0, 0, 19 }, { "main", 18, 0, 400 } })
+    local drive = pickup(world, seen(10, 0), 18)
+    equal(drive.guidance.route.edges[1], "main", "start")
+    close(step(drive, seen(10, 0), 4).ahead[1].north, 18)
+    local barn = lanes({ { "yard", 48, 0, 19 }, { "main", 76, 0, 400 } })
+    equal(assert(Drive.goal(barn, at(400, 76), at(10, 0), CAR)).node, "mainB", "wide lookup")
+    equal(step(pickup(barn, seen(10, 0)), seen(10, 0)).status, "direct", "live snap still 25 m")
+end)
+
+case("both ends on a 19 m stub stay there", function()
+    local world = lanes({ { "main", 43, 0, 400 }, { "yard", 0, 381, 400 } })
+    equal(assert(Drive.goal(world, at(400, 0), at(385, 0), CAR)).node, "yardB", "short trip")
+end)
+
+case("a shorter route beats smaller road offsets", function()
+    local world = lanes({ { "slow", 0, 0, 400, 500 }, { "fast", 18, 0, 400 } })
+    equal(pickup(world, seen(40, 0)).guidance.route.edges[1], "fast", "total")
+end)
+
+case("the driver offset counts in the total", function()
+    local world = lanes({ { "far", 18, 0, 400 }, { "near", 0, 0, 400, 410 } })
+    equal(pickup(world, seen(40, 0), 9).guidance.route.edges[1], "near", "18 m costs more than 9 m")
+end)
+
+case("equal totals prefer the from end before component number", function()
+    local world = lanes({ { "first", -10, 0, 400 }, { "second", 10, 0, 400 },
+        { "tail", 10, 400, 500, nil, nil, "secondB" } })
+    equal(assert(Drive.goal(world, at(410, 0), at(10, 0), CAR)).node, "secondB", "from before to")
+end)
+
+case("equal totals and ends prefer the lower component number", function()
+    local world = lanes({ { "first", 10, 0, 400 }, { "second", -10, 0, 400 } })
+    equal(pickup(world, seen(10, 0)).guidance.route.edges[1], "first", "component order")
+end)
+
+case("only a common road within 250 m inclusive can win", function()
+    local world = lanes({ { "yard", 0, 381, 400 }, { "main", 250, 0, 400 } })
+    equal(assert(Drive.goal(world, at(400, 0), at(10, 250), CAR)).node, "mainB", "exact reach")
+    refused("fae_drive_no_route", Drive.goal(world, at(400, -1), at(10, 250), CAR))
+end)
+
+local function divided()
+    return lanes({ { "in", 0, 0, 100 }, { "bridge", 0, 100, 300, nil, nil, "inB", "outA" },
+        { "out", 0, 300, 400 }, { "other", 18, 0, 400 } })
+end
+
+case("a closed bridge forces the next component or no route", function()
+    local world = divided()
+    assert(Roads.closeEdge(world.graph, "bridge"))
+    equal(pickup(world, seen(10, 0)).guidance.goalNode, "otherB", "second component")
+    assert(Roads.closeEdge(world.graph, "other"))
+    refused("fae_drive_no_route", Drive.goal(world, at(400, 0), at(10, 0), CAR))
+end)
+
+case("breaking a live route reselects both roads immediately", function()
+    local world = divided()
+    local drive = pickup(world, seen(10, 0))
+    equal(drive.guidance.goalNode, "outA", "from end wins the tie before closure")
+    assert(Roads.closeEdge(world.graph, "bridge"))
+    close(step(drive, seen(10, 0), 0).metres, 408)
+    equal(drive.guidance.goalNode, "otherB", "replacement goal")
+end)
+
+case("leaving the road reselects both ends after patience", function()
+    local world = lanes({ { "old", 0, 0, 400 }, { "yard", 58, 0, 19 }, { "new", 76, 0, 400 } })
+    local drive = pickup(world, seen(10, 0))
+    equal(step(drive, seen(10, 58), 2).status, "off_route", "wait")
+    equal(step(drive, seen(10, 58), 1).status, "driving", "new road")
+    equal(drive.guidance.goalNode, "newB", "new endpoint")
+    close(drive.off, 76)
+end)
+
+case("rebase uses the new graph labels beside a yard stub", function()
+    local old = lanes({ { "main", 0, 0, 400 } })
+    local drive = pickup(old, seen(10, 0))
+    assert(Roads.closeEdge(old.graph, "main"))
+    local frame = assert(Units.frame({ east = "x", north = "z", metresPerUnit = 1, source = "fixture" }))
+    local graph, stats = assert(Import.build("lanes", {
+        { id = "barn", width = 6, height = 5, points = { { x = 0, y = 0, z = 0 }, { x = 19, y = 0, z = 0 } } },
+        { id = "main", width = 6, height = 5, points = { { x = 0, y = 0, z = 18 }, { x = 400, y = 0, z = 18 } } },
+    }, { frame = frame, direction = "both" }))
+    local fresh = { graph = graph, index = assert(Guidance.index(graph, stats.shapes, 50)) }
+    equal(fresh.index.componentOf, graph.componentOf, "reuse the import walk")
+    assert(Drive.rebase(drive, fresh))
+    equal(drive.guidance.graph, fresh.graph, "fresh graph")
+    equal(drive.guidance.route.edges[1], "main", "shared component")
+    close(step(drive, seen(10, 0), 0).ahead[1].north, 18)
+    close(drive.off, 18)
+end)
+
+case("a single component preserves the original guidance fields", function()
+    local world = network()
+    local sample = seen(20, 5)
+    sample.heading = at(1, 0)
+    local drive = start(sample, world)
+    local expected = assert(Guidance.start(world.graph, world.index, sample.position, "B", CAR,
+        { within = 25, heading = sample.heading }))
+    local actual = drive.guidance
+    for key, value in pairs(expected) do -- bound: fields of one guidance state
+        if type(value) ~= "table" or key == "graph" or key == "index" then
+            equal(actual[key], value, "state field")
+        end
+    end
+    for _, key in ipairs({ "options", "route", "vehicle" }) do -- bound: three records
+        for field, value in pairs(expected[key]) do -- bound: fields of one guidance record
+            if type(value) ~= "table" then equal(actual[key][field], value, field) end
+        end
+    end
+    equal(actual.options.heading.east, 1, "heading east")
+    equal(actual.options.heading.north, 0, "heading north")
+    equal(table.concat(actual.route.edges, ","), "AB", "directed edge")
+    equal(actual.route.revisions.AB, expected.route.revisions.AB, "revision")
+    close(drive.off, 10)
+end)
+
+case("only eight components in combined offset order reach the planner", function()
+    -- The ninth road touches the driver, the eighth touches the station. Both lose to short combined gaps.
+    local rows = { { "ninth", 0, 0, 380 }, { "road8", 0, 400, 26, nil, 1 } }
+    for i = 7, 1, -1 do -- bound: seven closer narrow roads
+        rows[#rows + 1] = { "road" .. i, i, 0, 400, nil, 1 }
+    end
+    local world, calls, original = lanes(rows), {}, Guidance.start
+    Guidance.start = function(graph, index, pos, goal, ...)
+        calls[#calls + 1] = goal
+        return original(graph, index, pos, goal, ...)
+    end
+    local goal, reason = Drive.goal(world, at(400, 0), at(10, 0), CAR)
+    Guidance.start = original
+    refused("fae_drive_no_route", goal, reason)
+    equal(#calls, 16, "both ends of eight")
+    equal(calls[1], "road1A", "closest first")
+    equal(calls[16], "road8B", "eighth last")
 end)
 
 case("full trip counts road and final metres then loads unloads and finishes", function()

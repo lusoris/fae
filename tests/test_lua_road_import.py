@@ -15,6 +15,11 @@ IMPORT = lua_spec.ROOT / "lua" / "fae" / "RoadImport.lua"
 # Each mutant plants one defect in RoadImport.lua the spec must catch: (name, original text, replacement).
 IMPORT_MUTANTS = (
     (
+        "discard node labels after counting components",
+        "graph.componentOf, components = labelNodes(state.adj, state.nodeOrder)",
+        "graph.componentOf, components = labelNodes(state.adj, state.nodeOrder)\n    graph.componentOf = nil",
+    ),
+    (
         "join limit doubled",
         "join = join * 1.0,",
         "join = join * 2.0,",
@@ -233,6 +238,8 @@ IMPORT_LUA54_MUTANTS = (
 
 # The spec case each planted defect must fail.
 IMPORT_CASES = {
+    "discard node labels after counting components":
+        "the graph keeps weak component numbers in node order",
     "join limit doubled":
         "two ends 1.9 m apart join while two ends 2.1 m apart stay separate",
     "join limit strict inequality":

@@ -58,8 +58,8 @@
 -- Every function returns a result or `nil` plus a reason and never raises. Any
 -- table argument or nested record with a metatable (including `__metatable = false`)
 -- is refused before reading a field. Caller numbers are converted to floats so Lua
--- 5.4 integers do not wrap. Load `lua/fae/Units.lua` and `lua/fae/RoadGraph.lua`
--- first: `source()` defines `FaeGuidance`, and `dofile` also returns the table.
+-- 5.4 integers do not wrap. Load Units and RoadGraph first. RoadImport provides component labels for job plans.
+-- In game, `source()` defines `FaeGuidance`, and `dofile` also returns the table.
 
 local Units = FaeUnits or error("load lua/fae/Units.lua before lua/fae/Guidance.lua")
 local RoadGraph = FaeRoadGraph or error("load lua/fae/RoadGraph.lua before lua/fae/Guidance.lua")
@@ -330,9 +330,16 @@ function Guidance.index(graph, shapes, cell)
         byId[id] = shape
         edgeIds[order] = id
     end
+    -- Imported graphs already carry labels. Standalone Guidance can also track a plain graph without the importer.
+    local labels = graph.componentOf
+    if not labels and FaeRoadImport then
+        local reason
+        labels, reason = FaeRoadImport.components(graph)
+        if not labels then return nil, reason end
+    end
     return { [INDEX] = true, mapId = graph.mapId, cell = cell, shapes = byId, edgeIds = edgeIds, grid = grid,
         cellCount = counts.cells, minCx = counts.minCx, maxCx = counts.maxCx, minCy = counts.minCy,
-        maxCy = counts.maxCy }
+        maxCy = counts.maxCy, componentOf = labels }
 end
 
 --- Check that `index` was built by `Guidance.index` for `graph.mapId`; nil when valid, else the reason.
@@ -573,12 +580,8 @@ local function scoreCandidate(id, edge, shape, pos, spec)
     }
 end
 
---- Find the nearest open edge to `position` within `near` (`within` metres or `{ within, route, heading, visited }`).
--- Prefers an open edge not pointing against `heading` over one pointing against it, then an edge on `near.route`
--- over another edge within `within`, then the smallest distance `off` from the road. Scales `metres` along the edge
--- by `edge.length`. When `near.visited` is a plain table, writes `cells` and `edges` inspection counts into it.
--- Returns `{ edge = id, metres = m, off = m }`, or nil and `"no road within ..."` (or an input validation reason).
-function Guidance.locate(graph, index, position, near)
+--- Share projection and ranking between a single snap, a fixed goal and the per-component plan search.
+local function locate(graph, index, position, near, goalNode, grouped)
     local problem = graphProblem(graph) or indexProblem(index, graph) or positionProblem(position, "map position")
     if problem ~= nil then
         return nil, problem
@@ -593,18 +596,41 @@ function Guidance.locate(graph, index, position, near)
         spec.visited.cells = visitedCells
         spec.visited.edges = #candidates
     end
-    local best
+    local best, hits = nil, grouped and {} or nil
+    local labels = (grouped or goalNode) and index.componentOf
+    local wanted = labels and labels[goalNode]
     for i = 1, #candidates do -- bound: unique candidate edges in the search window
         local id = candidates[i]
-        local entry = scoreCandidate(id, graph.edges[id], index.shapes[id], pos, spec)
-        if entry ~= nil and (best == nil or betterCandidate(entry, best)) then
-            best = entry
+        local edge = graph.edges[id]
+        local component = labels and edge and labels[edge.from] or 1
+        if not wanted or component == wanted then
+            local entry = scoreCandidate(id, edge, index.shapes[id], pos, spec)
+            local previous = best
+            if hits then previous = hits[component] end
+            if entry and (not previous or betterCandidate(entry, previous)) then
+                best = entry
+                if hits then hits[component] = entry end
+            end
         end
     end
     if best == nil then
         return nil, "no road within " .. string.format("%g", spec.within) .. " m"
     end
-    return { edge = best.edge, metres = best.metres, off = best.off }
+    return hits or { edge = best.edge, metres = best.metres, off = best.off }
+end
+
+--- Find the nearest open edge to `position` within `near` (`within` metres or `{ within, route, heading, visited }`).
+-- Prefers an open edge not pointing against `heading` over one pointing against it, then an edge on `near.route`
+-- over another edge within `within`, then the smallest distance `off` from the road. Scales `metres` along the edge
+-- by `edge.length`. When `near.visited` is a plain table, writes `cells` and `edges` inspection counts into it.
+-- Returns `{ edge = id, metres = m, off = m }`, or nil and `"no road within ..."` (or an input validation reason).
+function Guidance.locate(graph, index, position, near)
+    return locate(graph, index, position, near)
+end
+
+--- Return the best open road hit per weak component for a plan or replan.
+function Guidance.byComponent(graph, index, position, near)
+    return locate(graph, index, position, near, nil, true)
 end
 
 --- Interpolate the map position at `target` metres (`0 .. shape.total`) along `shape`.
@@ -882,8 +908,8 @@ function Guidance.start(graph, index, position, goalNode, vehicle, options)
     if opts == nil then
         return nil, optReason
     end
-    local hit, locateReason = Guidance.locate(graph, index, position,
-        { within = opts.within, heading = opts.heading })
+    local hit, locateReason = locate(graph, index, position,
+        { within = opts.within, heading = opts.heading }, goalNode)
     if hit == nil then
         return nil, locateReason
     end
@@ -907,12 +933,12 @@ function Guidance.start(graph, index, position, goalNode, vehicle, options)
 end
 
 --- Build the `"driving"` report for `hit` on `state.route`.
-local function drivingReport(state, hit, replanned)
+local function drivingReport(state, hit, replanned, edgeIndex)
     local prog, progReason = RoadGraph.progress(state.graph, state.route, hit.edge, hit.metres)
     if prog == nil then
         return nil, progReason
     end
-    local edgeIndex = routeEdgeIndex(state.route, hit.edge)
+    edgeIndex = edgeIndex or routeEdgeIndex(state.route, hit.edge)
     local remaining = math.max(0.0, prog.remaining)
     return {
         status = "driving",
@@ -925,11 +951,11 @@ end
 
 --- Handle an update step where `RoadGraph.checkRoute` refused `state.route`: replan immediately on the same step.
 local function replanBrokenRoute(state, pos, heading)
-    local hit, locateReason = Guidance.locate(state.graph, state.index, pos,
-        { route = state.route, within = state.options.leave, heading = heading })
+    local hit, locateReason = locate(state.graph, state.index, pos,
+        { route = state.route, within = state.options.leave, heading = heading }, state.goalNode)
     if hit == nil or routeEdgeIndex(state.route, hit.edge) == nil then
-        hit, locateReason = Guidance.locate(state.graph, state.index, pos,
-            { within = state.options.within, heading = heading })
+        hit, locateReason = locate(state.graph, state.index, pos,
+            { within = state.options.within, heading = heading }, state.goalNode)
     end
     if hit == nil then
         local back, rem = nearestRoutePoint(state.graph, state.index, state.route, pos)
@@ -954,9 +980,10 @@ local function replanBrokenRoute(state, pos, heading)
 end
 
 --- Handle an update step where the driver is outside `options.leave` of `state.route` or facing against it.
-local function offRouteStep(state, pos, heading, seconds)
-    local hit, locateReason = Guidance.locate(state.graph, state.index, pos,
-        { within = state.options.within, heading = heading })
+local function offRouteStep(state, pos, heading, seconds, world)
+    local network = world or state
+    local hit, locateReason = locate(network.graph, network.index, pos,
+        { within = state.options.within, heading = heading }, not world and state.goalNode or nil)
     local back, rem = nearestRoutePoint(state.graph, state.index, state.route, pos)
     if back == nil then
         return nil, rem
@@ -969,8 +996,11 @@ local function offRouteStep(state, pos, heading, seconds)
     if state.offSeconds < state.options.patience then
         return { status = "off_route", remaining = rem, next = nil, ahead = {}, replanned = false }
     end
-    local fresh, replanReason = RoadGraph.replan(state.graph, state.route, hit.edge, hit.metres)
     state.offSeconds = 0.0
+    if world then
+        return { status = "replan" }
+    end
+    local fresh, replanReason = RoadGraph.replan(state.graph, state.route, hit.edge, hit.metres)
     if fresh == nil then
         return { status = "no_route", remaining = rem, next = nil, ahead = {},
             replanned = false, reason = replanReason }
@@ -980,7 +1010,7 @@ local function offRouteStep(state, pos, heading, seconds)
 end
 
 --- Run one active (non-stopped, non-arrived) guidance step at validated `pos`.
-local function activeStep(state, pos, heading, seconds)
+local function activeStep(state, pos, heading, seconds, world)
     local goalDist, distReason = Units.distance(pos, state.graph.nodes[state.goalNode])
     if goalDist == nil then
         return nil, distReason
@@ -991,6 +1021,7 @@ local function activeStep(state, pos, heading, seconds)
         return { status = "arrived", remaining = 0.0, next = nil, ahead = {}, replanned = false }
     end
     if not RoadGraph.checkRoute(state.graph, state.route) then
+        if world then return { status = "replan" } end
         return replanBrokenRoute(state, pos, heading)
     end
     if #state.route.edges == 0 and goalDist <= state.options.leave then
@@ -999,19 +1030,19 @@ local function activeStep(state, pos, heading, seconds)
         return { status = "driving", remaining = 0.0, next = nil,
             ahead = { { east = goal.east, north = goal.north } }, replanned = false }
     end
-    local routeHit = Guidance.locate(state.graph, state.index, pos,
-        { route = state.route, within = state.options.leave, heading = heading })
-    if routeHit ~= nil and routeEdgeIndex(state.route, routeHit.edge) ~= nil then
+    local routeHit = locate(state.graph, state.index, pos,
+        { route = state.route, within = state.options.leave, heading = heading }, state.goalNode)
+    local edgeIndex = routeHit and routeEdgeIndex(state.route, routeHit.edge)
+    if edgeIndex then
         state.offSeconds = 0.0
-        return drivingReport(state, routeHit, false)
+        local report, reason = drivingReport(state, routeHit, false, edgeIndex)
+        if world and report then report.routeIndex = edgeIndex end
+        return report, reason
     end
-    return offRouteStep(state, pos, heading, seconds)
+    return offRouteStep(state, pos, heading, seconds, world)
 end
 
---- Advance guidance by `seconds` at `position` and optional `heading`.
--- Returns `{ status, remaining, next, ahead, replanned, reason, back }`, or nil and the reason for invalid inputs.
--- Statuses: `"driving"`, `"off_route"`, `"arrived"`, `"no_road"`, `"no_route"` and `"stopped"`.
-function Guidance.update(state, position, heading, seconds)
+local function update(state, position, heading, seconds, world)
     local problem = stateProblem(state) or positionProblem(position, "map position")
     if problem ~= nil then
         return nil, problem
@@ -1031,7 +1062,24 @@ function Guidance.update(state, position, heading, seconds)
         return { status = "arrived", remaining = 0.0, next = nil, ahead = {}, replanned = false }
     end
     local pos = { east = position.east + 0.0, north = position.north + 0.0 }
-    return activeStep(state, pos, heading, seconds)
+    return activeStep(state, pos, heading, seconds, world)
+end
+
+--- Advance guidance by `seconds` at `position` and optional `heading`.
+-- Returns `{ status, remaining, next, ahead, replanned, reason, back }`, or nil and the reason for invalid inputs.
+-- Statuses: `"driving"`, `"off_route"`, `"arrived"`, `"no_road"`, `"no_route"` and `"stopped"`.
+function Guidance.update(state, position, heading, seconds)
+    return update(state, position, heading, seconds)
+end
+
+--- Track the active edge in `routeIndex`. Report "replan" when JobDrive must choose both ends on `world`.
+function Guidance.track(state, position, heading, seconds, world)
+    if type(world) ~= "table" or getmetatable(world) ~= nil then
+        return nil, "world must be a plain table"
+    end
+    local problem = graphProblem(world.graph) or indexProblem(world.index, world.graph)
+    if problem then return nil, problem end
+    return update(state, position, heading, seconds, world)
 end
 
 --- Switch an active guidance state to a new `goalNode` (such as from source to destination) with the same options.
@@ -1048,8 +1096,8 @@ function Guidance.retarget(state, position, goalNode)
     if state.stopped then
         return nil, "guidance is stopped"
     end
-    local hit, locateReason = Guidance.locate(state.graph, state.index, position,
-        { within = state.options.within })
+    local hit, locateReason = locate(state.graph, state.index, position,
+        { within = state.options.within }, goalNode)
     if hit == nil then
         return nil, locateReason
     end

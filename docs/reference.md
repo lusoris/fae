@@ -195,6 +195,41 @@ required by `guidanceAvailable` in `lua/fae/FaeMod.lua` is missing, FAE logs
 the missing name once, clears guidance and the marker, and keeps the board and
 running helper polls active.
 
+### How guidance picks a road
+
+On each plan or replan, `JobDrive` looks for roads near the driver and the
+current station. For each connected part of the map (a component), it keeps
+the nearest open edge at each end. The station limit is 250 m inclusive.
+The driver's initial snap and replans use 25 m and prefer a road aligned
+with the driver's heading. `JobDrive.goal` allows 250 m at both ends.
+A leg change looks up roads within 250 m of the driver, then requires a
+start within 25 m without a heading preference.
+
+Only components near both ends qualify. `JobDrive` tries at most eight,
+ordered by the sum of the two straight distances to the nearest edges,
+then by component number. It calls `Guidance.start` for both endpoints of
+each station edge (at most 16 calls). A shared component can still have
+a closed road, a wrong-way stretch or too little clearance. Guidance
+checks the directed route and skips any endpoint it cannot reach.
+
+The shortest total wins. It includes the straight approach to the driver's
+road, the road distance still to drive and the straight line from the chosen
+endpoint to the station. Equal totals favour the station edge's `from` end,
+then the lower component number. A short yard road can win a local trip
+without blocking a longer trip on a nearby main road. Guidance never adds
+a turn across a gap. It keeps the chosen route between plans.
+
+If either end lacks an open road in range, `JobDrive.goal` returns
+`fae_drive_no_road` and live guidance uses `Direct`. With roads at both ends
+but no usable connection among the eight candidates, `JobDrive.goal` returns
+`fae_drive_no_route`. Live guidance shows `No route` on line 3 with `Direct`.
+A leg change can also show this when the driver has a road within 250 m
+but none within 25 m.
+
+An invalid world or index on start or rebase, or an invalid vehicle on
+start, also returns `fae_drive_no_road`. An invalid drive on rebase or
+stop returns `fae_drive_no_route`.
+
 ### Station names and matching
 
 `GameCargo.stations` (`lua/fae/GameCargo.lua`) reads loading stations from
@@ -312,8 +347,8 @@ cargo" below is the resolved engine name:
 | `fae_drive_place_twice` | `Several stations match` | Two stations shared the exact placeable ID, or no exact ID matched and two or more folded-name matches supported the cargo. |
 | `fae_drive_wrong_cargo` | `Wrong cargo for this station` | An exact-ID station does not support the cargo, one or more folded-name stations matched without supporting the cargo, or a station’s cargo table was invalid. |
 | `fae_drive_no_position` | `Position unknown` | Vehicle or player coordinates could not be read or converted, or the matched station had no finite AI target position. |
-| `fae_drive_no_road` | `No road nearby` | Returned by `JobDrive.goal` when no open road lies within `250.0` m (`REACH`) of the station or driver, or by `JobDrive.start` and `JobDrive.rebase` on an invalid world, road index or vehicle spec. During live `JobDrive.update`, missing nearby roads fall back to `fae_drive_direct` instead. |
-| `fae_drive_no_route` | `No route` | Shown as line 3 under the phase line and `fae_drive_direct` when roads exist near driver and station (or after an off-route or broken-route replan) and no open path fits the vehicle (`3` m wide, `4` m high); also returned by `JobDrive.goal`, `JobDrive.rebase` and `JobDrive.stop`. |
+| `fae_drive_no_road` | `No road nearby` | No open edge in range at one or both ends. Live guidance uses `Direct`. |
+| `fae_drive_no_route` | `No route` | No shared component or no usable route in the first eight candidates. |
 | `fae_drive_to_source` | `Pick up at %s · %s · %s l left to load` | Line 1 while guiding to `source` outside `40.0` m (`NEAR`), or outside `60.0` m (`LEAVE`) after loading began. |
 | `fae_drive_loading` | `Load at %s · %s · %s l left to load` | Line 1 at `source` (entered within `40.0` m, held up to `60.0` m). |
 | `fae_drive_to_destination` | `Deliver to %s · %s · %s l left to load` | Line 1 while guiding to `destination` with counted cargo (`> 0.5` l) outside `40.0` m (or outside `60.0` m after unloading began). |

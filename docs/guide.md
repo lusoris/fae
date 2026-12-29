@@ -116,8 +116,12 @@ without ever steering your vehicle:
   `Pick up at Silo · <distance> · 5000 l left to load`.
   The second line shows the next road turn (`Turn left in <distance>`,
   `Turn right in <distance>`, `↶ <distance>`, or `Straight ahead`), or
-  `Direct · <degrees>°` off the road network. If roads exist nearby without a
-  connecting route for your vehicle, a third line shows `No route`.
+  `Direct · <degrees>°` off the road network. FAE can skip a short yard road
+  and guide you along a nearby main road. It tries up to eight road networks
+  near both you and the station, starting with the shortest combined access
+  distance. If line 3 shows `No route`, follow the direct bearing where safe
+  and move within 25 m of a through road. FAE retries after 5 seconds.
+  Drive the last stretch from the road to the station yourself.
 - When a station name or cargo does not match, FAE shows the station name you
   typed and the reason, such as `Silo: Station not found`,
   `Silo: Several stations match`, or

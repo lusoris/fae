@@ -2,12 +2,13 @@
 -- SPDX-License-Identifier: EUPL-1.2
 
 --- Specification of lua/fae/Guidance.lua, run outside the game.
--- usage: lua5.1 guidance_spec.lua <path to Units.lua> <path to RoadGraph.lua> <path to Guidance.lua>
--- Guidance needs the units and road graph modules loaded first. Output and exit status come from spec_harness.lua.
+-- usage: lua5.1 guidance_spec.lua <path to Units.lua> <RoadGraph.lua> <RoadImport.lua> <Guidance.lua>
+-- Load the modules in game order. Output and exit status come from spec_harness.lua.
 
 dofile(arg[1])
 local Roads = dofile(arg[2])
-local Guidance = dofile(arg[3])
+dofile(arg[3])
+local Guidance = dofile(arg[4])
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
 local case, expectEqual, expectRefused = Spec.case, Spec.expectEqual, Spec.expectRefused
 
@@ -88,6 +89,33 @@ local function hostileTables()
     local hidden = { __index = raise, __tostring = raise, __concat = raise, __eq = raise, __metatable = false }
     return { setmetatable({}, methods), setmetatable({}, hidden) }
 end
+
+local function besideStub()
+    local graph, shapes = buildNetwork({
+        { "A", at(0, 18) }, { "B", at(400, 18) }, { "X", at(0, 0) }, { "Y", at(19, 0) },
+    }, {
+        { id = "main", from = "A", to = "B", length = 400, width = 6, height = 5 },
+        { id = "stub", from = "Y", to = "X", length = 19, width = 6, height = 5 },
+    })
+    return graph, assert(Guidance.index(graph, shapes, 50))
+end
+
+case("start and retarget use the goal component even beside a closer stub", function()
+    local graph, index = besideStub()
+    local state = assert(Guidance.start(graph, index, at(10, 0), "B", CAR))
+    expectEqual(state.route.edges[1], "main", "initial road")
+    expectEqual(assert(Guidance.update(state, at(10, 0), nil, 4)).status, "driving", "stay on main")
+    assert(Guidance.retarget(state, at(10, 0), "B"))
+    expectEqual(state.route.edges[1], "main", "next leg")
+    expectRefused("", Guidance.start(graph, index, at(10, 0), "B", CAR, { within = 17 }))
+end)
+
+case("a disconnected lane facing the driver cannot pull tracking off the chosen road", function()
+    local graph, index = besideStub()
+    local state = assert(Guidance.start(graph, index, at(10, 18), "B", CAR))
+    local report = assert(Guidance.update(state, at(10, 0), at(-1, 0), 1))
+    expectEqual(report.status, "driving", "the opposite lane is on another component")
+end)
 
 case("straight drive reports falling remaining metres and bounded ahead points", function()
     local graph, index = straightCorridor()
@@ -420,8 +448,10 @@ case("every guidance function refuses metatables on each table argument and nest
     local state = assert(Guidance.start(graph, index, at(20, 0), "C", CAR))
     local rows = {
         index = { tables = { 1, 2, 3 }, graph, shapes, 50 },
+        byComponent = { tables = { 1, 2, 3, 4 }, graph, index, at(20, 0), { within = 25 } },
         locate = { tables = { 1, 2, 3, 4 }, graph, index, at(20, 0), { within = 25 } },
         start = { tables = { 1, 2, 3, 4, 5, 6 }, graph, index, at(20, 0), "C", CAR, { within = 25 } },
+        track = { tables = { 1, 2, 3, 4, 5 }, state, at(20, 0), at(1, 0), 1, { graph = graph, index = index } },
         update = { tables = { 1, 2, 3, 4 }, state, at(20, 0), at(1, 0), 1 },
         retarget = { tables = { 1, 2, 3 }, state, at(20, 0), "D" },
         stop = { tables = { 1 }, state },
@@ -465,9 +495,9 @@ case("Guidance integer limits match float inputs", function()
             { within = within, leave = leave, patience = patience, arrive = arrive, view = view })
         return st and st.route.length, reason
     end
-    local function runUpdate(_, east, north, hEast, hNorth, seconds)
+    local function runUpdate(fn, east, north, hEast, hNorth, seconds)
         local st = assert(Guidance.start(graph, index, at(20, 0), "C", CAR))
-        local rep, reason = Guidance.update(st, at(east, north), at(hEast, hNorth), seconds)
+        local rep, reason = fn(st, at(east, north), at(hEast, hNorth), seconds, { graph = graph, index = index })
         return rep and rep.remaining, reason
     end
     local function runRetarget(_, east, north)
@@ -481,10 +511,17 @@ case("Guidance integer limits match float inputs", function()
     end
     Spec.expectIntegerLimits(Guidance, {
         index = { args = { 50 }, numbers = { 1 }, invoke = runIndex },
+        byComponent = { args = { graph, index, at(20, 0), { within = 25 } },
+            numbers = { { 3, "east" }, { 3, "north" }, { 4, "within" } }, result = "table",
+            invoke = function(fn, g, idx, pos, near)
+                local hits, reason = fn(g, idx, pos, near)
+                return hits and hits[1], reason
+            end },
         locate = { args = { graph, index, at(20, 0), { within = 25 } },
             numbers = { { 3, "east" }, { 3, "north" }, { 4, "within" } }, result = "table" },
         start = { args = { 20, 0, 2, 2, 25, 30, 3, 15, 150 }, numbers = { 1, 2, 3, 4, 5, 6, 7, 8, 9 },
             invoke = runStart },
+        track = { args = { 40, 0, 1, 0, 1 }, numbers = { 1, 2, 3, 4, 5 }, invoke = runUpdate },
         update = { args = { 40, 0, 1, 0, 1 }, numbers = { 1, 2, 3, 4, 5 }, invoke = runUpdate },
         retarget = { args = { 40, 0 }, numbers = { 1, 2 }, invoke = runRetarget },
         stop = { args = { 1 }, numbers = {}, result = "boolean", invoke = runStop },

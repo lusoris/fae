@@ -19,6 +19,7 @@ local Cargo = FaeGameCargo or error("load lua/fae/GameCargo.lua before lua/fae/J
 local JobDrive = {}
 local DRIVE = {}
 local NEAR, LEAVE, REACH = 40.0, 60.0, 250.0
+local MAX_COMPONENTS = 8
 local RETRY, TOLERANCE = 5.0, 0.5
 local CLOCK_EPSILON = 1e-9 -- Accumulated rounding when counting down in frame-sized steps.
 local MAX_STATIONS = 5000 -- GameCargo's limit per station list.
@@ -140,25 +141,55 @@ local function candidate(world, place, from, vehicle, hit, node, options)
     end
 end
 
---- Compare both ends of the nearest open edge. On equal total distance keep the from end.
-local function chooseGoal(world, place, from, vehicle, options)
-    local near = Guidance.locate(world.graph, world.index, place, REACH)
-    if not near then
-        return nil, NO_ROAD
+--- Rank common components by the two projections before trying either endpoint.
+local function commonRoads(starts, goals, within)
+    local roads = {}
+    for id, hit in pairs(starts) do -- bound: one hit per component <= Roads.MAX_NODES
+        local near = goals[id]
+        if near and hit.off <= within then
+            roads[#roads + 1] = { id = id, hit = hit, edge = near.edge, offset = hit.off + near.off }
+        end
     end
-    local hit = Guidance.locate(world.graph, world.index, from, options)
-    local edge = Roads.edge(world.graph, near.edge)
-    if not hit or not edge then
-        return nil, NO_ROAD
-    end
+    table.sort(roads, function(a, b)
+        if a.offset ~= b.offset then return a.offset < b.offset end
+        return a.id < b.id
+    end)
+    return roads
+end
+
+--- Compare both ends of this component's nearest station edge. Keep the from end on a tie.
+local function bestEnd(world, place, from, vehicle, road, options)
+    local hit, edge = road.hit, world.graph.edges[road.edge]
     local first, a, firstPlan = candidate(world, place, from, vehicle, hit, edge.from, options)
     local second, b, secondPlan = candidate(world, place, from, vehicle, hit, edge.to, options)
     if second and (not first or b < a) then
-        return second, nil, secondPlan
+        return second, b, secondPlan, false
     end
-    if first then
-        return first, nil, firstPlan
+    return first, a, firstPlan, true
+end
+
+--- Two Guidance.start calls per shortlisted component. Only the winning plan survives.
+local function chooseGoal(world, place, from, vehicle, options, retarget)
+    local goals = Guidance.byComponent(world.graph, world.index, place, REACH)
+    local starts = Guidance.byComponent(world.graph, world.index, from, retarget and REACH or options)
+    if not goals or not starts then
+        return nil, NO_ROAD
     end
+    local roads = commonRoads(starts, goals, options.within)
+    local best, total, plan, fromEnd, component
+    for i = 1, math.min(#roads, MAX_COMPONENTS) do -- bound: eight shared components
+        local road = roads[i]
+        local goal, cost, guidance, first = bestEnd(world, place, from, vehicle, road, options)
+        if goal then
+            local distance = road.hit.off + cost
+            local winsTie = distance == total
+                and ((first and not fromEnd) or (first == fromEnd and road.id < component))
+            if finite(distance) and (not best or distance < total or winsTie) then
+                best, total, plan, fromEnd, component = goal, distance, guidance, first, road.id
+            end
+        end
+    end
+    if best then return best, nil, plan end
     return nil, NO_ROUTE
 end
 
@@ -206,107 +237,40 @@ local function nextPhase(drive, seen, source, destination)
     return near and "loading" or "to_source", drive.source
 end
 
---- Plan from `seen` to `drive.target` on `drive.world` with initial snap options.
-local function planCurrent(drive, seen)
-    local options = { within = Guidance.DEFAULT_WITHIN, heading = seen.heading }
-    local goal, reason, guidance = chooseGoal(drive.world, drive.target, seen.position, drive.vehicle, options)
-    drive.offWait = 0.0
+--- A leg change checks the wider planning radius but must still start within the live snap limit.
+-- Keep refused same-graph retargets only for another attempt. Replans always use the latest world.
+local function planLeg(drive, target, seen, replan)
+    local retarget = not replan and (drive.guidance ~= nil or drive.hadLeg == true)
+    local options = { within = Guidance.DEFAULT_WITHIN }
+    if not retarget then options.heading = seen.heading end
+    local goal, reason, guidance = chooseGoal(drive.world, target, seen.position, drive.vehicle, options, retarget)
+    if goal and retarget and drive.guidance and drive.guidance.graph == drive.world.graph then
+        guidance = Guidance.retarget(drive.guidance, seen.position, goal.node)
+    end
     if guidance then
         drive.guidance, drive.off, drive.retry, drive.routeIndex = guidance, goal.off, nil, 1
         drive.hadLeg = true
     else
-        drive.guidance, drive.routeIndex = nil, nil
-        drive.retry = RETRY
-        drive.fallback = reason == NO_ROAD and "direct" or "no_route"
-    end
-end
-
---- Keep a refused retarget's old guidance only for the next attempt. Never show its old route.
-local function planLeg(drive, target, seen)
-    local retarget = drive.guidance ~= nil or drive.hadLeg == true
-    -- Reuse the winning plan on first snap. Retarget keeps the original Guidance options.
-    local options = retarget and { within = REACH }
-        or { within = Guidance.DEFAULT_WITHIN, heading = seen.heading }
-    local goal, reason, guidance = chooseGoal(drive.world, target, seen.position, drive.vehicle, options)
-    if goal and retarget then
-        if drive.guidance and drive.guidance.graph == drive.world.graph then
-            guidance = Guidance.retarget(drive.guidance, seen.position, goal.node)
-        else
-            guidance = Guidance.start(drive.world.graph, drive.world.index, seen.position, goal.node, drive.vehicle)
-        end
-    end
-    drive.offWait = 0.0
-    if guidance then
-        drive.guidance, drive.off, drive.retry, drive.routeIndex = guidance, goal.off, nil, 1
-        drive.hadLeg = true
-    else
-        if drive.guidance and drive.guidance.graph ~= drive.world.graph then
+        if replan or (drive.guidance and drive.guidance.graph ~= drive.world.graph) then
             drive.guidance, drive.routeIndex = nil, nil
-            drive.hadLeg = true
         end
         drive.retry = RETRY
         drive.fallback = reason == NO_ROAD and "direct" or "no_route"
     end
 end
 
-local function syncRouteIndex(drive, seen)
-    local g = drive.guidance
-    local edges = g and g.route and g.route.edges
-    if not edges or #edges == 0 then
-        drive.routeIndex = 1
-        return
-    end
-    local hit = Guidance.locate(g.graph, g.index, seen.position,
-        { route = g.route, within = g.options.leave, heading = seen.heading })
-    if not hit then
-        return
-    end
-    for i = 1, #edges do -- bound: #edges <= Roads.MAX_EDGES
-        if edges[i] == hit.edge then
-            drive.routeIndex = i
-            return
-        end
-    end
-end
-
---- Advance active guidance, routing off-route replans onto `drive.world` when riding a retained graph.
+--- Track the retained route, then choose both roads on the latest graph when replanning is due.
 local function stepGuidance(drive, seen, seconds)
-    if drive.guidance.graph == drive.world.graph then
-        local road = Guidance.update(drive.guidance, seen.position, seen.heading, seconds)
-        if road and road.status == "driving" then
-            syncRouteIndex(drive, seen)
-        end
-        return road
+    local road = Guidance.track(drive.guidance, seen.position, seen.heading, seconds, drive.world)
+    if road and road.status == "replan" then
+        planLeg(drive, drive.target, seen, true)
+        if drive.retry then return { status = drive.fallback } end
+        road = Guidance.track(drive.guidance, seen.position, seen.heading, 0.0, drive.world)
     end
-    local road = Guidance.update(drive.guidance, seen.position, seen.heading, 0.0)
-    if not road then
-        return nil
+    if road and road.status == "driving" then
+        drive.routeIndex = road.routeIndex or 1
     end
-    if road.status == "driving" or road.status == "arrived" then
-        drive.offWait = 0.0
-        if road.status == "driving" then
-            syncRouteIndex(drive, seen)
-        end
-        return road
-    end
-    local hit = Guidance.locate(drive.world.graph, drive.world.index, seen.position,
-        { within = Guidance.DEFAULT_WITHIN, heading = seen.heading })
-    if not hit then
-        return { status = "no_road" }
-    end
-    drive.offWait = (drive.offWait or 0.0) + seconds
-    if drive.offWait < Guidance.DEFAULT_PATIENCE then
-        return { status = "off_route", remaining = road.remaining, ahead = {} }
-    end
-    planCurrent(drive, seen)
-    if drive.retry then
-        return { status = drive.fallback }
-    end
-    local fresh = Guidance.update(drive.guidance, seen.position, seen.heading, 0.0)
-    if fresh and fresh.status == "driving" then
-        syncRouteIndex(drive, seen)
-    end
-    return fresh
+    return road
 end
 
 --- Start or retry a plan only when due. Arrival at a station overrides the road endpoint.
@@ -322,7 +286,7 @@ local function roadStep(drive, target, phase, seen, seconds, previousSeen)
     if target ~= drive.target or drive.phase == "done" or needPlan then
         planLeg(drive, target, seen)
     elseif moved then
-        planCurrent(drive, seen)
+        planLeg(drive, drive.target, seen, true)
     elseif drive.retry and not rebased and seconds >= drive.retry - CLOCK_EPSILON then
         planLeg(drive, target, seen)
     elseif drive.retry and not rebased then
@@ -340,10 +304,6 @@ local function roadStep(drive, target, phase, seen, seconds, previousSeen)
     end
     if road.status == "arrived" or road.status == "no_road" then
         return { status = "direct" }
-    end
-    if road.status == "no_route" then
-        drive.retry, drive.fallback = RETRY, "no_route"
-        return { status = drive.fallback }
     end
     return road
 end
@@ -489,18 +449,14 @@ function JobDrive.rebase(drive, world)
     end
     if drive.phase == "done" or drive.phase == "loading" or drive.phase == "unloading" then
         drive.hadLeg = drive.hadLeg or drive.guidance ~= nil
-        drive.guidance, drive.retry, drive.routeIndex, drive.offWait, drive.rebased = nil, nil, nil, 0.0, nil
+        drive.guidance, drive.retry, drive.routeIndex, drive.rebased = nil, nil, nil, nil
         return true
     end
     if remainingRouteHolds(drive) then
-        if drive.guidance.graph ~= drive.world.graph then
-            drive.offWait = (drive.offWait or 0.0) + drive.guidance.offSeconds
-            drive.guidance.offSeconds = 0.0
-        end
         drive.rebased = nil
         return true
     end
-    planCurrent(drive, drive.seen)
+    planLeg(drive, drive.target, drive.seen, true)
     drive.rebased = true
     return true
 end

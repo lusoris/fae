@@ -109,6 +109,20 @@ local function serializeRoads(roads)
     return table.concat(parts, "|")
 end
 
+case("the graph keeps weak component numbers in node order", function()
+    local roads = {
+        { id = "a", width = 6, height = 5, points = { pt(0, 0, 0), pt(100, 0, 0) } },
+        { id = "b", width = 6, height = 5, points = { pt(200, 0, 0), pt(100, 0, 0) } },
+        { id = "stub", width = 6, height = 5, points = { pt(0, 0, 43), pt(19, 0, 43) } },
+    }
+    local graph, report = assert(RoadImport.build("roads", roads, { frame = fixtureFrame(), direction = "forward" }))
+    expectEqual(report.components, 2, "component count")
+    expectEqual(RoadImport.components(graph), graph.componentOf, "reuse the import walk")
+    expectEqual(graph.componentOf[nodeAt(graph, 0, 0)], 1, "first node")
+    expectEqual(graph.componentOf[nodeAt(graph, 200, 0)], 1, "incoming road")
+    expectEqual(graph.componentOf[nodeAt(graph, 19, 43)], 2, "stub")
+end)
+
 case("straight road samples by step and routes at its hand-computed length", function()
     local engine = mockEngine({
         [10] = { length = 30, from = pt(0, 0, 0), to = pt(30, 0, 0) },
@@ -588,6 +602,7 @@ case("RoadImport refuses metatables and bad arguments across read, build and com
     local otherGraph, otherReport = assert(RoadImport.build("map-1", roads, opts))
     local routes = { { from = at(0, 0), to = at(10, 0), metres = 10 } }
     Spec.expectTableRefusals(RoadImport, {
+        components = { tables = { 1 }, graph },
         fingerprint = { tables = { 1, 2 }, engine, splines },
         read = { tables = { 1, 2, 3 }, engine, splines, DEFAULTS },
         build = { tables = { 2, 3 }, "map-1", roads, opts },
@@ -687,6 +702,7 @@ case("RoadImport integer limits match float inputs", function()
         return { baseline = res[1].baseline, difference = res[1].difference or -1.0 }
     end
     Spec.expectIntegerLimits(RoadImport, {
+        components = { args = { baseGraph }, numbers = {} },
         fingerprint = { args = { 1, 10, 10, 0, 0 }, numbers = { 1, 2, 3, 4, 5 }, result = "string",
             invoke = invokeFingerprint },
         read = { args = { 1, 6, 10, 5 }, numbers = { 1, 2, 3, 4 }, result = "table", invoke = invokeRead },

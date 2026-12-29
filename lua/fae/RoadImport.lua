@@ -42,7 +42,7 @@
 -- `"both"` adds reverse edges with suffix `"/back"`. `build` returns the graph and `{ nodes, edges, joins,
 -- components, isolated, shapes, gaps, skipped }`. `joins` counts endpoint merges into existing nodes, `components`
 -- counts weakly connected parts by an iterative walk, and `isolated` counts roads that share no node with any other
--- road.
+-- road. `graph.componentOf[nodeId]` retains the component numbers before any closures.
 -- `shapes[edgeId]` holds copied `{ east, north }` points in travel order from node through piece to node, omitting
 -- consecutive duplicates. Each reverse edge has its own reversed copy. `gaps` lists `{ from, to, metres }` once
 -- per distinct node pair with ends within both limits, sorted by node number. The shortest such horizontal
@@ -843,6 +843,11 @@ local function pieceShape(fromPos, toPos, piece, back)
     return shape
 end
 
+local function link(adj, from, to)
+    local a, b = adj[from], adj[to]
+    a[#a + 1], b[#b + 1] = to, from
+end
+
 --- Resolve nodes and add forward (and optional `/back`) edges and shapes for one road's split pieces.
 local function addRoadPieces(graph, road, pieces, nodeGrid, state, roadNodes, cfg)
     local kept = {}
@@ -875,8 +880,7 @@ local function addRoadPieces(graph, road, pieces, nodeGrid, state, roadNodes, cf
             return nil, reason
         end
         state.shapes[edgeId] = pieceShape(fromPos, toPos, item.piece, false)
-        state.adj[item.from][#state.adj[item.from] + 1] = item.to
-        state.adj[item.to][#state.adj[item.to] + 1] = item.from
+        link(state.adj, item.from, item.to)
         if cfg.both then
             local backRev, backReason = RoadGraph.addEdge(graph, { id = edgeId .. "/back", from = item.to,
                 to = item.from, length = length, width = road.width, height = road.height })
@@ -889,12 +893,12 @@ local function addRoadPieces(graph, road, pieces, nodeGrid, state, roadNodes, cf
     return true
 end
 
---- Count weakly connected components iteratively and count input roads that share no node with any other road.
-local function countTopology(state, roadNodeSets)
-    local nodeCount = #state.nodeOrder
+--- Label weak components once in node order. Closures and clearance still need a directed route check.
+local function labelNodes(adj, nodeOrder)
+    local nodeCount = #nodeOrder
     local componentOf, components = {}, 0
     for startIndex = 1, nodeCount do -- bound: nodeCount <= RoadGraph.MAX_NODES
-        local startId = state.nodeOrder[startIndex]
+        local startId = nodeOrder[startIndex]
         if componentOf[startId] == nil then
             components = components + 1
             componentOf[startId] = components
@@ -905,7 +909,7 @@ local function countTopology(state, roadNodeSets)
                 end
                 local current = queue[head]
                 head = head + 1
-                local neighbours = state.adj[current]
+                local neighbours = adj[current]
                 for k = 1, #neighbours do -- bound: 2 * RoadGraph.MAX_EDGES undirected incidences
                     local nextId = neighbours[k]
                     if componentOf[nextId] == nil then
@@ -916,6 +920,32 @@ local function countTopology(state, roadNodeSets)
             end
         end
     end
+    return componentOf, components
+end
+
+--- Reuse imported labels. Directly constructed graphs have no import order, so number by sorted node id.
+function RoadImport.components(graph)
+    local _, reason = RoadGraph.edge(graph, "")
+    if reason ~= "no edge  in the graph" then
+        return nil, reason
+    end
+    if graph.componentOf then
+        return graph.componentOf
+    end
+    local ids, adj = {}, {}
+    for id in pairs(graph.nodes) do -- bound: graph.nodeCount <= RoadGraph.MAX_NODES
+        ids[#ids + 1], adj[id] = id, {}
+    end
+    for _, edge in pairs(graph.edges) do -- bound: graph.edgeCount <= RoadGraph.MAX_EDGES
+        link(adj, edge.from, edge.to)
+    end
+    table.sort(ids)
+    local labels = labelNodes(adj, ids)
+    return labels
+end
+
+--- Count input roads that share no component with any other road.
+local function countIsolated(componentOf, roadNodeSets)
     local roadsPerComp, roadComp = {}, {}
     for rIndex = 1, #roadNodeSets do -- bound: #roadNodeSets <= RoadImport.MAX_ROADS
         local firstNode = next(roadNodeSets[rIndex])
@@ -929,7 +959,7 @@ local function countTopology(state, roadNodeSets)
             isolated = isolated + 1
         end
     end
-    return components, isolated
+    return isolated
 end
 
 --- Order two node ids deterministically, numbering `"node-<n>"` ids before lexicographical fallback.
@@ -976,7 +1006,9 @@ function RoadImport.build(mapId, roads, options)
             end
         end
     end
-    local components, isolated = countTopology(state, roadNodeSets)
+    local components
+    graph.componentOf, components = labelNodes(state.adj, state.nodeOrder)
+    local isolated = countIsolated(graph.componentOf, roadNodeSets)
     table.sort(state.gaps, function(a, b)
         if a.from ~= b.from then
             return nodeBefore(a.from, b.from)

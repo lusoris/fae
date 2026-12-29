@@ -14,6 +14,108 @@ DRIVE = LUA / "JobDrive.lua"
 # Each row names the defect, its anchor, its replacement and the case that must fail.
 DEFECTS = (
     (
+        "require the station to touch the road",
+        "place, REACH)",
+        "place, 1)",
+        "silo stub leaves a route on the main road 43 m away",
+    ),
+    (
+        "ignore a connected start past a nearer stub",
+        "near and hit.off <= within",
+        "near and hit.off == 0",
+        "the driver starts on the connected road past a nearer stub",
+    ),
+    (
+        "force every trip onto the first component",
+        "if near and hit.off <= within then",
+        "if id == 1 and near and hit.off <= within then",
+        "both ends on a 19 m stub stay there",
+    ),
+    (
+        "rank by projections alone",
+        "road.hit.off + cost",
+        "road.offset",
+        "a shorter route beats smaller road offsets",
+    ),
+    (
+        "omit the straight start",
+        "road.hit.off + cost",
+        "cost",
+        "the driver offset counts in the total",
+    ),
+    (
+        "prefer to on a tie",
+        "first and not fromEnd",
+        "not first and fromEnd",
+        "equal totals prefer the from end before component number",
+    ),
+    (
+        "prefer higher component",
+        "road.id < component",
+        "road.id > component",
+        "equal totals and ends prefer the lower component number",
+    ),
+    (
+        "extend station reach",
+        "place, REACH)",
+        "place, REACH + 1)",
+        "only a common road within 250 m inclusive can win",
+    ),
+    (
+        "stop at the first split component",
+        "if goal then",
+        "if not goal then break end if goal then",
+        "a closed bridge forces the next component or no route",
+    ),
+    (
+        "use a fixed goal for replanning",
+        "Guidance.track(drive.guidance, seen.position, seen.heading, seconds, drive.world)",
+        "Guidance.update(drive.guidance, seen.position, seen.heading, seconds)",
+        "leaving the road reselects both ends after patience",
+    ),
+    (
+        "keep the old final distance when the bridge closes",
+        "= guidance, goal.off, nil, 1",
+        "= guidance, drive.off or goal.off, nil, 1",
+        "breaking a live route reselects both roads immediately",
+    ),
+    (
+        "drop the initial heading",
+        "if not retarget then options.heading = seen.heading end",
+        "",
+        "a single component preserves the original guidance fields",
+    ),
+    (
+        "try a ninth component",
+        "MAX_COMPONENTS = 8",
+        "MAX_COMPONENTS = 9",
+        "only eight components in combined offset order reach the planner",
+    ),
+    (
+        "rank the shortlist by driver offset alone",
+        "offset = hit.off + near.off",
+        "offset = hit.off",
+        "only eight components in combined offset order reach the planner",
+    ),
+    (
+        "rank the shortlist by station offset alone",
+        "offset = hit.off + near.off",
+        "offset = near.off",
+        "only eight components in combined offset order reach the planner",
+    ),
+    (
+        "retain stale component labels after rebase",
+        "drive.world = { graph = world.graph, index = world.index }",
+        "drive.world = { graph = world.graph, index = drive.world.index }",
+        "rebase uses the new graph labels beside a yard stub",
+    ),
+    (
+        "try farthest components first",
+        "a.offset < b.offset",
+        "a.offset > b.offset",
+        "only eight components in combined offset order reach the planner",
+    ),
+    (
         "leave at the arrival radius",
         "40.0, 60.0, 250.0",
         "40.0, 40.0, 250.0",
@@ -129,8 +231,8 @@ DEFECTS = (
     ),
     (
         "next leg keeps the old network",
-        "if drive.guidance and drive.guidance.graph == drive.world.graph then",
-        "if drive.guidance then",
+        "and drive.guidance and drive.guidance.graph == drive.world.graph then",
+        "and drive.guidance then",
         "unaffected routes stay steady through rebase and switch networks on the next leg or replan",
     ),
     (
@@ -153,8 +255,8 @@ DEFECTS = (
     ),
     (
         "off-route replan ignores new network",
-        "if drive.guidance.graph == drive.world.graph then",
-        "if true then",
+        "seen.heading, seconds, drive.world)",
+        "seen.heading, seconds, drive.guidance)",
         "unaffected routes stay steady through rebase and switch networks on the next leg or replan",
     ),
 )
@@ -164,7 +266,10 @@ class JobDriveSpecTest(lua_spec.Lua54SpecCase):
     """Check the real module on each runtime and the planted defects on the first Lua 5.1 runtime."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "job_drive_spec.lua"
-    MODULES = (LUA / "Units.lua", LUA / "RoadGraph.lua", LUA / "Guidance.lua", LUA / "GameCargo.lua", DRIVE)
+    MODULES = (
+        LUA / "Units.lua", LUA / "RoadGraph.lua", LUA / "RoadImport.lua", LUA / "Guidance.lua",
+        LUA / "GameCargo.lua", DRIVE,
+    )
     MUTATED = DRIVE
     MUTANTS = tuple((name, old, new) for name, old, new, _ in DEFECTS)  # bound: DEFECTS
     MUTANT_CASES = {name: case for name, _, _, case in DEFECTS}  # bound: DEFECTS

@@ -15,6 +15,23 @@ GUIDANCE = lua_spec.ROOT / "lua" / "fae" / "Guidance.lua"
 # Each mutant plants one defect in Guidance.lua the spec must catch: (name, original text, replacement).
 GUIDANCE_MUTANTS = (
     (
+        "allow an unrelated heading to displace the active route",
+        "local routeHit = locate(state.graph, state.index, pos,\n"
+        "        { route = state.route, within = state.options.leave, heading = heading }, state.goalNode)",
+        "local routeHit = locate(state.graph, state.index, pos,\n"
+        "        { route = state.route, within = state.options.leave, heading = heading })",
+    ),
+    (
+        "snap back to the nearest component on start",
+        "{ within = opts.within, heading = opts.heading }, goalNode)",
+        "{ within = opts.within, heading = opts.heading })",
+    ),
+    (
+        "snap back to the nearest component on retarget",
+        "{ within = state.options.within }, goalNode)",
+        "{ within = state.options.within })",
+    ),
+    (
         "left/right swapped",
         '    if cross >= 0 then\n        return "left"\n    end\n    return "right"',
         '    if cross >= 0 then\n        return "right"\n    end\n    return "left"',
@@ -151,6 +168,12 @@ GUIDANCE_LUA54_MUTANTS = (
 
 # The spec case each planted defect must fail.
 GUIDANCE_CASES = {
+    "allow an unrelated heading to displace the active route":
+        "a disconnected lane facing the driver cannot pull tracking off the chosen road",
+    "snap back to the nearest component on start":
+        "start and retarget use the goal component even beside a closer stub",
+    "snap back to the nearest component on retarget":
+        "start and retarget use the goal component even beside a closer stub",
     "left/right swapped":
         "left, right and u-turn junctions announce hand-computed distances",
     "patience ignored":
@@ -208,7 +231,7 @@ class GuidanceSpecTest(lua_spec.Lua54SpecCase):
     """The guidance spec passes on the module and fails on every planted defect."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "guidance_spec.lua"
-    MODULES = (UNITS, ROADS, GUIDANCE)
+    MODULES = (UNITS, ROADS, ROADS.with_name("RoadImport.lua"), GUIDANCE)
     MUTATED = GUIDANCE
     MUTANTS = GUIDANCE_MUTANTS
     LUA54_MUTANTS = GUIDANCE_LUA54_MUTANTS
