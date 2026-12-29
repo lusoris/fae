@@ -7,7 +7,8 @@
 -- AI targets, storage levels, child vehicles, fill units and fill type lookups. A game probe still has
 -- to confirm the unique placeable id and unit quantisation. Keep litres and coordinates as floats.
 --
--- The caller supplies storageSystem, fillTypeManager and unknownFillType in game. No game globals are
+-- The caller supplies storageSystem, fillTypeManager, unknownFillType and optionally groundDischarge
+-- (Dischargeable.DISCHARGE_STATE_GROUND for getDischargeState) in game. No game globals are
 -- read. Only find returns a game object. A failed read gives nil and a reason, except that stations
 -- reports failures alongside the stations it could read. Limit each station, storage or fill type
 -- table to 5000 entries. Larger tables fail the read that needs them.
@@ -275,18 +276,34 @@ local function readCarried(vehicle, game)
     local carrier = call(vehicle, "getUniqueId")
     assert(isText(carrier), "missing carrier id")
     local result = { carrier = carrier, byCargo = {}, free = {} }
+    local ids, included = {}, {}
+    if game.groundDischarge ~= nil then
+        result.ground = false
+    end
     local children, seen = call(vehicle, "getChildVehicles"), {}
     for i = 1, listSize(children, MAX_VEHICLES, "vehicles") do -- bound: MAX_VEHICLES
         local child = children[i]
         if not seen[child] then
             seen[child] = true
             addUnits(result, child, game)
+            local id = child == vehicle and carrier or call(child, "getUniqueId")
+            assert(isText(id), "missing vehicle id")
+            if not included[id] then
+                ids[#ids + 1], included[id] = id, true
+            end
+            if result.ground == false and child.getDischargeState ~= nil then
+                result.ground = call(child, "getDischargeState") == game.groundDischarge
+            end
         end
     end
+    table.sort(ids)
+    result.chain = table.concat(ids, "|")
     return result
 end
 
 --- Count each vehicle once. Unknown types add nothing. Empty units of known type still add free capacity.
+-- Chain joins distinct vehicle ids in sorted order. Ground reports any ground discharge or nil without the constant.
+-- Every counted vehicle needs a non-empty text id, including vehicles without fill units.
 -- Refuse the whole reading on an error, above 200 vehicle entries or above 100 units on any vehicle.
 function GameCargo.carried(vehicle, game)
     return guarded(readCarried, vehicle, game)

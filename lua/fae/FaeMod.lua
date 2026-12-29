@@ -842,8 +842,12 @@ end
 local ENGINE = {
     log = log, vehicle = currentVehicle, place = playerPlace,
     cargo = function()
+        local groundDischarge = Dischargeable and Dischargeable.DISCHARGE_STATE_GROUND
+        if groundDischarge == nil then
+            missing("Dischargeable.DISCHARGE_STATE_GROUND", "ground discharge detection")
+        end
         return { storageSystem = g_currentMission.storageSystem, fillTypeManager = g_fillTypeManager,
-            unknownFillType = FillType.UNKNOWN }
+            unknownFillType = FillType.UNKNOWN, groundDischarge = groundDischarge }
     end,
     splines = function()
         local adapter = { getSplineLength = getSplineLength, getSplinePosition = getSplinePosition,
@@ -998,7 +1002,7 @@ local function draw()
         end
         if state.drive and not state.view.open then
             local lines = DriveShell.lines(state.drive, translate)
-            for i, line in ipairs(lines) do -- bound: three guidance lines
+            for i, line in ipairs(lines) do -- bound: three guidance lines and one haul notice
                 rows[#rows + 1] = { y = TEXT_Y - (i - 1) * TEXT_STEP, selected = false, text = line }
             end
         elseif state.dialog == nil then

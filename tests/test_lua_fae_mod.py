@@ -18,6 +18,8 @@ MOD = SOURCE / "FaeMod.lua"
 
 # Each mutant plants one defect in FaeMod.lua the spec must catch: (name, original text, replacement).
 MOD_MUTANTS = (
+    ("ground state dropped", "groundDischarge = groundDischarge }", "groundDischarge = nil }"),
+    ("missing ground silent", 'missing("Dischargeable.DISCHARGE_STATE_GROUND", "ground discharge detection")', ""),
     ("marker left on deleteMap", "        guarded(MARKER, removeMarker, state)\n", ""),
     ("milliseconds taken as seconds", "dt / 1000", "dt"),
     ("marker never moved", "target ~= state.target", "state.target == nil"),
@@ -153,6 +155,8 @@ MOD_MUTANTS = (
 
 # The spec case each mutant must fail, by mutant name.
 MOD_CASES = {
+    "ground state dropped": "ground discharge from the engine appears in guidance",
+    "missing ground silent": "missing ground constant warns once and keeps guidance",
     "marker left on deleteMap": "deleteMap retires a live marker before dropping state",
     "milliseconds taken as seconds": "guidance adds moves and releases one marker",
     "marker never moved": "guidance adds moves and releases one marker",

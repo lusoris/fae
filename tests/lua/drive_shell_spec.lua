@@ -2,10 +2,10 @@
 -- SPDX-License-Identifier: EUPL-1.2
 
 --- DriveShell with a real board, cargo reader, road import and guidance. Only engine calls are fixtures.
-for i = 1, 8 do -- bound: eight prerequisite modules in test_lua_drive_shell.py
+for i = 1, 10 do -- bound: ten prerequisite modules in test_lua_drive_shell.py
     dofile(arg[i])
 end
-local Shell = dofile(arg[9])
+local Shell = dofile(arg[11])
 local Board = FaeJobBoard
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
 local case, equal = Spec.case, Spec.expectEqual
@@ -86,6 +86,14 @@ end
 local function tick(w, seconds)
     Shell.tick(w.shell, w.board, "player", seconds or 0)
     return Shell.target(w.shell)
+end
+
+--- Give the guidance fixtures a recorded load so they can isolate timing and read failures.
+local function priorLoad(w, amount)
+    assert(FaeReceipts.record(Shell.ledger(w.shell), {
+        id = "a/1", job = "a", epoch = w.epoch, claimant = "player", cargo = "WHEAT", unit = "l",
+        carrier = "tractor", kind = "load", place = "Farm", tolerance = 1, carrierBefore = 0, carrierAfter = amount,
+    }))
 end
 
 local function lines(w)
@@ -180,6 +188,7 @@ end)
 
 case("half second samples move the target and walking preserves cargo", function()
     local w = fixture()
+    priorLoad(w, 80)
     local first = tick(w)
     w.litres = 80
     equal(tick(w, 0.499), first, "too early")
@@ -197,6 +206,7 @@ end)
 
 case("failed cargo reads keep the last load and warn once", function()
     local w = fixture()
+    priorLoad(w, 60)
     w.litres = 60
     equal(tick(w).name, "Mill", "loaded")
     w.failed = true
@@ -298,6 +308,145 @@ case("vehicle dimensions select a passable route", function()
     local w = fixture({ vehicle = { width = 7, height = 4 } })
     tick(w)
     equal(lines(w)[3], "fae_drive_no_route", "too wide")
+end)
+
+local function stocked(item, amount)
+    item.stock = amount
+    item.owningPlaceable = { getUniqueId = function() return item:getName() .. "-id" end }
+    item.sourceStorages = { { getFillLevel = function(_, index)
+        assert(index == 1)
+        return item.stock
+    end } }
+    return item
+end
+
+local function frames(w, count)
+    for _ = 1, count do -- bound: at most 120 fixture frames
+        tick(w, 1 / 60)
+    end
+end
+
+local function logCount(w, line)
+    local count = 0
+    for _, text in ipairs(w.logs) do -- bound: fixture frames and their log events
+        if text == line then count = count + 1 end
+    end
+    return count
+end
+
+case("sixty frame ticks finish one job against live station stock", function()
+    local ledger = assert(FaeReceipts.new("test"))
+    local w = fixture({ ledger = ledger })
+    equal(Shell.ledger(w.shell), ledger, "supplied ledger")
+    local mill = stocked(station("Mill", -400), 13)
+    stocked(w.farm, 325)
+    w.game.storageSystem.getUnloadingStations = function() return { mill } end
+    w.game.fillTypeManager.getFillTypeIndexByName = function(_, name) assert(name == "WHEAT") return 1 end
+    w.position.z = -140
+    equal(tick(w).name, "Farm", "60 m boundary")
+    w.litres, w.farm.stock = 100, 225
+    frames(w, 30)
+    frames(w, 119)
+    equal(Board.get(w.board, "a").state, "claimed", "before settle")
+    frames(w, 1)
+    equal(Board.get(w.board, "a").state, "active", "load started job")
+    equal(Shell.target(w.shell).name, "Mill", "next leg")
+    w.position.z = -300
+    frames(w, 30)
+    w.position.z = -400
+    frames(w, 30)
+    w.litres, mill.stock = 0, 113
+    frames(w, 30)
+    frames(w, 120)
+    equal(Board.get(w.board, "a").state, "finished", "finished this tick")
+    equal(Shell.target(w.shell), nil, "marker gone")
+    equal(#lines(w), 0, "guidance gone")
+    local rows = assert(FaeReceipts.list(ledger))
+    equal(#rows, 2, "receipts")
+    equal(rows[1].placeBefore, 325, "source before")
+    equal(rows[1].placeAfter, w.farm.stock, "source after")
+    equal(rows[2].placeBefore, 13, "destination before")
+    equal(rows[2].placeAfter, mill.stock, "destination after")
+    equal(Board.custody(w.board, "a").delivered, mill.stock - 13, "delivery")
+    frames(w, 30)
+    equal(logCount(w, "FAE: receipt a/1 load 100 l at Farm, verified"), 1, "load log")
+    equal(logCount(w, "FAE: receipt a/2 unload 100 l at Mill, verified"), 1, "unload log")
+    equal(logCount(w, "FAE: job a delivered, 100 l"), 1, "finish log")
+end)
+
+case("preclaim cargo stays at source and a failed sample never closes a load", function()
+    local w = fixture()
+    w.litres = 40
+    equal(tick(w).name, "Farm", "unrelated cargo")
+    w.position.z = -200
+    tick(w, 0.5)
+    w.litres = 90
+    tick(w, 0.5)
+    w.failed = true
+    tick(w, 3)
+    equal(#FaeReceipts.list(Shell.ledger(w.shell)), 0, "no synthetic observation")
+    Shell.flush(w.shell, w.board)
+    equal(Board.custody(w.board, "a").loaded, 50, "flush only the change")
+    w.failed, w.litres = false, 100
+    tick(w, 0.5)
+    Shell.flush(w.shell, w.board)
+    equal(Board.custody(w.board, "a").loaded, 60, "continues after save")
+    tick(w, 0.5)
+    equal(Shell.target(w.shell).name, "Mill", "free capacity exhausted")
+end)
+
+case("save flush updates guidance before another cargo sample", function()
+    local w = fixture()
+    w.position.z = -200
+    tick(w)
+    w.litres = 100
+    tick(w, 0.5)
+    Shell.flush(w.shell, w.board)
+    w.vehicle = nil
+    equal(tick(w, 1 / 60).name, "Mill", "saved load")
+    equal(w.reads, 2, "no additional sample")
+end)
+
+case("a ground notice follows all three guidance lines", function()
+    local w = fixture({ vehicle = { width = 7, height = 4 } })
+    w.litres, w.position.z, w.game.groundDischarge = 50, -140, 7
+    w.vehicle.getDischargeState = function() return 7 end
+    tick(w)
+    w.litres = 10
+    tick(w, 0.5)
+    Shell.flush(w.shell, w.board)
+    local result = Shell.lines(w.shell, translate)
+    equal(#result, 4, "four lines")
+    equal(result[3], "fae_drive_no_route", "route reason")
+    equal(result[4], "fae_haul_ground", "last line")
+    Shell.clear(w.shell)
+    tick(w)
+    equal(#lines(w), 3, "new trip")
+    equal(#FaeReceipts.list(Shell.ledger(w.shell)), 0, "no receipt")
+end)
+
+case("outside reach never counts and flush retires a delivered job", function()
+    local w = fixture()
+    w.position.z = -139.9
+    tick(w)
+    w.litres = 100
+    tick(w, 0.5)
+    Shell.flush(w.shell, w.board)
+    equal(#FaeReceipts.list(Shell.ledger(w.shell)), 0, "beyond reach")
+    w.litres, w.position.z = 0, -100
+    tick(w, 0.5)
+    w.position.z = -200
+    tick(w, 0.5)
+    w.litres = 100
+    tick(w, 0.5)
+    w.position.z = -400
+    tick(w, 0.5)
+    w.litres = 0
+    tick(w, 0.5)
+    Shell.flush(w.shell, w.board)
+    Shell.flush(w.shell, w.board)
+    equal(Shell.target(w.shell), nil, "retired")
+    equal(logCount(w, "FAE: job a delivered, 100 l"), 1, "once")
 end)
 
 Spec.run()

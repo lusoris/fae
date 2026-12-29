@@ -257,8 +257,10 @@ local function tractor(children)
     return root
 end
 
-local function trailer(units)
+local function trailer(units, id, discharge)
     return object({
+        getUniqueId = constant(id or "trailer"),
+        getDischargeState = discharge,
         getFillUnits = constant(units),
         getFillUnitFillLevel = function(i)
             if units[i].raises then
@@ -277,13 +279,35 @@ end
 case("tractor and two trailers count each vehicle once and skip pallets without units", function()
     local a = trailer({ { 3000, WHEAT, 100 }, { 42, OATS, 7 } })
     local b = trailer({ { 2500.5, WHEAT, 25.25 } })
-    local root = tractor({ a, b, a, object({}) })
+    local root = tractor({ a, b, a, object({ getUniqueId = constant("pallet") }) })
     local result = assert(Cargo.carried(root, game()))
     expectEqual(result.carrier, "tractor", "root id")
     expectEqual(result.byCargo.WHEAT, 5500.5, "wheat")
     expectEqual(result.byCargo.OATS, 42, "oats")
     expectEqual(result.free.WHEAT, 125.25, "wheat space")
     expectEqual(result.free.OATS, 7, "oats space")
+end)
+
+case("chain sorts distinct ids and ground follows any counted vehicle", function()
+    local a = trailer({}, "z", constant(7))
+    local b = trailer({}, "b", constant(3))
+    local root = tractor({ a, b, a, trailer({}, "b") })
+    local source = { groundDischarge = 7 }
+    local seen = assert(Cargo.carried(root, source))
+    expectEqual(seen.chain, "b|tractor|z", "sorted unique ids")
+    expectEqual(seen.ground, true, "one tips")
+    source.groundDischarge = 9
+    expectEqual(Cargo.carried(root, source).ground, false, "other states")
+    expectEqual(Cargo.carried(root, game()).ground, nil, "no constant")
+    local bad = tractor({ trailer({}, "a", broken) })
+    expectRefused("raised", Cargo.carried(bad, source))
+    expectEqual(Cargo.carried(bad, game()).ground, nil, "unavailable detection")
+end)
+
+case("a counted vehicle needs a text id", function()
+    expectRefused("getUniqueId", Cargo.carried(tractor({ object({}) }), game()))
+    expectRefused("vehicle id", Cargo.carried(tractor({ trailer({}, "") }), game()))
+    expectRefused("vehicle id", Cargo.carried(tractor({ trailer({}, 7) }), game()))
 end)
 
 case("empty units keep known free capacity and unknown units add nothing", function()
@@ -315,7 +339,7 @@ end)
 
 case("vehicle and unit caps accept the limit and refuse one more", function()
     local full = trailer(copies(100, { 2, WHEAT, 1 }))
-    local children = copies(198, object({}))
+    local children = copies(198, object({ getUniqueId = constant("pallet") }))
     children[199] = full
     local result = assert(Cargo.carried(tractor(children), game()))
     expectEqual(result.byCargo.WHEAT, 200, "at both limits")

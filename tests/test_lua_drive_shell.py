@@ -16,10 +16,19 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
     SPEC = lua_spec.ROOT / "tests" / "lua" / "drive_shell_spec.lua"
     MODULES = (
         SOURCE / "Units.lua", SOURCE / "RoadGraph.lua", SOURCE / "RoadImport.lua", SOURCE / "Guidance.lua",
-        SOURCE / "GameCargo.lua", SOURCE / "JobLifecycle.lua", SOURCE / "JobBoard.lua", SOURCE / "JobDrive.lua", SHELL,
+        SOURCE / "GameCargo.lua", SOURCE / "JobLifecycle.lua", SOURCE / "JobBoard.lua", SOURCE / "JobDrive.lua",
+        SOURCE / "Receipts.lua", SOURCE / "Haul.lua", SHELL,
     )
     MUTATED = SHELL
     MUTANTS = (
+        ("raw cargo", "Haul.carried(shell.haul, trip.job, litres)", "litres"),
+        ("stock dropped", "index and Cargo.stock(station, index)", "nil"),
+        ("frame instead of sample", "trip.now - (trip.lastSample or trip.now)", "1 / 60"),
+        ("reach too far", "metres > 60", "metres > 61"),
+        ("notice omitted", "if notice then", "if false then"),
+        ("flush ignored", "Haul.flush(shell.haul, board, trip.job)", ""),
+        ("stale after flush", "trip.carried = Haul.carried(shell.haul, trip.job, trip.litres)", ""),
+        ("finish log missing", 'log(shell, string.format("job %s delivered, %g l", job.id, job.delivered))', ""),
         ("roads built each tick", "            return trip\n        end\n        DriveShell.clear",
          "            world(shell)\n            return trip\n        end\n        DriveShell.clear"),
         ("claimant ignored", "job.claimant == claimant and ", ""),
@@ -41,6 +50,14 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
         ("job written", "trip.phase = report.phase", "trip.job.quantity = 1\n        trip.phase = report.phase"),
     )
     MUTANT_CASES = {
+        "raw cargo": "preclaim cargo stays at source and a failed sample never closes a load",
+        "stock dropped": "sixty frame ticks finish one job against live station stock",
+        "frame instead of sample": "sixty frame ticks finish one job against live station stock",
+        "reach too far": "outside reach never counts and flush retires a delivered job",
+        "notice omitted": "a ground notice follows all three guidance lines",
+        "flush ignored": "outside reach never counts and flush retires a delivered job",
+        "stale after flush": "save flush updates guidance before another cargo sample",
+        "finish log missing": "sixty frame ticks finish one job against live station stock",
         "roads built each tick": "a thousand ticks reuse roads and leave both board records untouched",
         "claimant ignored": "idle and foreign claims make no engine calls",
         "released job kept": "release and clear drop guidance but keep the map",

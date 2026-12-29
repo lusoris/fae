@@ -12,6 +12,14 @@ GAME_CARGO = lua_spec.ROOT / "lua" / "fae" / "GameCargo.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("unsorted chain", "table.sort(ids)", "",
+     "chain sorts distinct ids and ground follows any counted vehicle"),
+    ("ground overwritten", "result.ground == false", "result.ground ~= nil",
+     "chain sorts distinct ids and ground follows any counted vehicle"),
+    ("unavailable detection false", "if game.groundDischarge ~= nil then", "if true then",
+     "chain sorts distinct ids and ground follows any counted vehicle"),
+    ("numeric vehicle id accepted", 'assert(isText(id), "missing vehicle id")', "",
+     "a counted vehicle needs a text id"),
     (
         "snapshot writes to the station",
         'local name = call(station, "getName")',

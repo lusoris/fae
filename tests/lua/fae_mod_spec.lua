@@ -1998,8 +1998,9 @@ end)
 --- Use the shipped guidance modules with the same board the dialog cases loaded.
 local function loadDrive()
     if not FaeDriveShell then
-        local names = { "Units", "RoadGraph", "RoadImport", "Guidance", "GameCargo", "JobDrive", "DriveShell" }
-        for _, name in ipairs(names) do -- bound: seven guidance modules
+        local names = { "Units", "RoadGraph", "RoadImport", "Guidance", "GameCargo", "JobDrive",
+            "Receipts", "Haul", "DriveShell" }
+        for _, name in ipairs(names) do -- bound: nine guidance modules
             dofile(specDir .. "/../../lua/fae/" .. name .. ".lua")
         end
     end
@@ -2031,6 +2032,7 @@ local function stubDrive(w)
     w.litres, w.samples, w.imports = 0, 0, 0
     local vehicle = {
         rootNode = 17, getUniqueId = function() return "tractor" end,
+        getDischargeState = function() return w.discharge end,
         getChildVehicles = function(self) return { self } end,
         getFillUnits = function() return { {} } end,
         getFillUnitFillType = function() return 1 end,
@@ -2059,6 +2061,7 @@ local function stubDrive(w)
     getIsSplineClosed = function() return false end
     getUserAttribute = function() return nil end
     FillType = { UNKNOWN = 0 }
+    Dischargeable = { DISCHARGE_STATE_GROUND = 42 }
     g_fillTypeManager = { getFillTypeByIndex = function() return { name = "Wheat" } end }
     local function station(name, z)
         return { supportedFillTypes = { true }, getName = function() return name end,
@@ -2093,6 +2096,12 @@ case("guidance adds moves and releases one marker", function()
     expectEqual(w.onMap.name, "North", "name")
     expectEqual(printed(w, "FAE: roads 1, nodes 2, edges 2"), 1, "bidirectional road")
     expectEqual(printed(w, "FAE: guidance to_source North, 200 m"), 1, "phase log")
+    local view = w.mod.state.view
+    assert(FaeReceipts.record(FaeDriveShell.ledger(w.mod.state.drive), {
+        id = "j/1", job = "j", epoch = Board.get(view.board, "j").claimEpoch, claimant = view.claimant,
+        cargo = "Wheat", unit = "l", carrier = "tractor", kind = "load", place = "North", tolerance = 1,
+        carrierBefore = 0, carrierAfter = 50,
+    }))
     w.litres = 50
     w.mod:update(499)
     expectEqual(w.samples, 1, "milliseconds")
@@ -2111,6 +2120,30 @@ case("guidance adds moves and releases one marker", function()
     expectEqual(frame(w), "", "guidance ended")
     w.mod:deleteMap()
     expectEqual(w.deletes, 1, "no double deletion")
+end)
+
+case("missing ground constant warns once and keeps guidance", function()
+    for _, value in ipairs({ false, {} }) do -- bound: absent table and absent field
+        local w = driveWorld()
+        Dischargeable = value or nil
+        w.mod:update(16)
+        w.mod:update(500)
+        expectEqual(printed(w, "Dischargeable.DISCHARGE_STATE_GROUND is missing"), 1, "warning")
+        expectEqual(w.samples, 2, "cargo still read")
+        expectEqual(w.onMap.name, "North", "guidance")
+    end
+end)
+
+case("ground discharge from the engine appears in guidance", function()
+    local w = driveWorld()
+    getWorldTranslation = function() return 30, 400, 250 end
+    w.litres = 40
+    w.mod:update(16)
+    w.litres, w.discharge = 20, 42
+    w.mod:update(500)
+    w.mod:update(2000)
+    assert(frame(w):find("<fae_haul_ground>", 1, true))
+    expectEqual(printed(w, "Dischargeable.DISCHARGE_STATE_GROUND is missing"), 0, "available")
 end)
 
 case("deleteMap retires a live marker before dropping state", function()

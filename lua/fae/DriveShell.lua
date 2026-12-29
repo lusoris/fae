@@ -3,14 +3,16 @@
 
 --- Observe one claimant's job and give JobDrive road geometry, station snapshots and live readings.
 -- One shell per map. Keep the road index across claims, but never carry readings across claim epochs.
--- The caller supplies plain engine functions. Only the log writes anything outside the shell.
--- Load Units, RoadGraph, RoadImport, Guidance, GameCargo, JobBoard and JobDrive first.
+-- Sample vehicle and reachable station stock every half second. Haul records transfers in the
+-- ledger and updates the board. The caller supplies plain engine functions, including the log.
+-- Load Units, RoadGraph, RoadImport, Guidance, GameCargo, JobBoard, Receipts, Haul and JobDrive first.
 
 local Units, Graph, Import, Guidance = FaeUnits, FaeRoadGraph, FaeRoadImport, FaeGuidance
 local Board, Cargo, Drive = FaeJobBoard, FaeGameCargo, FaeJobDrive
+local Receipts, Haul = FaeReceipts, FaeHaul
 local DriveShell = {}
 local FRAME = assert(Units.frame({
-    east = "x", north = "-z", metresPerUnit = 1, source = "GIANTS world axes, metres; confirmed by game run",
+    east = "x", north = "-z", metresPerUnit = 1, source = "GIANTS world axes, metres; not yet confirmed in the game",
 }))
 local CELL, EPSILON = 50, 1e-9
 
@@ -56,7 +58,14 @@ end
 --- Make a shell without reading the map or the player.
 function DriveShell.new(engine, options)
     local vehicle = options and options.vehicle or { width = 3, height = 4 }
-    return { engine = engine, vehicle = vehicle, warned = {} }
+    local ledger = options and options.ledger or assert(Receipts.new("fae"))
+    return { engine = engine, vehicle = vehicle, warned = {}, ledger = ledger,
+        haul = Haul.new(ledger, { log = engine.log }) }
+end
+
+--- Return the live ledger shared by all trips on this map.
+function DriveShell.ledger(shell)
+    return shell.ledger
 end
 
 --- Drop only the current claim and its display.
@@ -64,6 +73,7 @@ function DriveShell.clear(shell)
     if shell.trip and shell.trip.drive then
         Drive.stop(shell.trip.drive)
     end
+    Haul.reset(shell.haul)
     shell.trip = nil
 end
 
@@ -71,11 +81,15 @@ local function held(job, claimant)
     return job and job.claimant == claimant and (job.state == "claimed" or job.state == "active")
 end
 
+local function sameClaim(trip, board, claimant)
+    local job = Board.get(board, trip.job.id)
+    return job == trip.job and held(job, claimant) and job.claimEpoch == trip.epoch
+end
+
 local function selectTrip(shell, board, claimant)
     local trip = shell.trip
     if trip then
-        local job = Board.get(board, trip.job.id)
-        if job == trip.job and held(job, claimant) and job.claimEpoch == trip.epoch then
+        if sameClaim(trip, board, claimant) then
             return trip
         end
         DriveShell.clear(shell)
@@ -83,7 +97,8 @@ local function selectTrip(shell, board, claimant)
     for _, job in ipairs(Board.list(board) or {}) do -- bound: JobBoard.MAX_JOBS
         if held(job, claimant) then
             shell.world = shell.world or world(shell)
-            trip = { job = job, epoch = job.claimEpoch, carried = 0, capacity = 0, now = 0, sample = 0, refresh = 0 }
+            trip = { job = job, epoch = job.claimEpoch, claimant = claimant, carried = 0, capacity = 0,
+                now = 0, sample = 0, refresh = 0 }
             shell.trip = trip
             return trip
         end
@@ -131,7 +146,17 @@ local function resolve(shell, trip)
     return true
 end
 
-local function sample(shell, trip)
+local function reachable(game, position, place, kind, cargo)
+    local metres = Units.distance(position, place)
+    if not metres or metres > 60 then
+        return nil
+    end
+    local station = Cargo.find(game, kind, place.id)
+    local index = station and Cargo.fillType(game, cargo)
+    return { name = place.name, stock = index and Cargo.stock(station, index) }
+end
+
+local function sample(shell, trip, board, position)
     trip.sample = trip.now + 0.5
     local ok, vehicle = pcall(shell.engine.vehicle)
     if ok and vehicle == nil then
@@ -141,7 +166,14 @@ local function sample(shell, trip)
     local cargo = ok and read and game and Cargo.carried(vehicle, game)
     if cargo then
         local name = trip.job.cargo
-        trip.carried, trip.capacity = cargo.byCargo[name] or 0, cargo.free[name] or 0
+        local litres = cargo.byCargo[name] or 0
+        Haul.observe(shell.haul, board, trip.job, {
+            carrier = cargo.carrier, chain = cargo.chain, litres = litres, ground = cargo.ground,
+            source = reachable(game, position, trip.places.source, "loading", name),
+            destination = reachable(game, position, trip.places.destination, "unloading", name),
+        }, trip.now - (trip.lastSample or trip.now))
+        trip.lastSample, trip.litres = trip.now, litres
+        trip.carried, trip.capacity = Haul.carried(shell.haul, trip.job, litres), cargo.free[name] or 0
     else
         warn(shell, "cargo", "cargo read failed, keeping the last reading")
     end
@@ -155,7 +187,10 @@ local function observe(shell, trip, board)
         return nil, "fae_drive_no_position"
     end
     if due(trip, trip.sample) then
-        sample(shell, trip)
+        sample(shell, trip, board, position)
+        if trip.job.state == "finished" then
+            return nil
+        end
     end
     local heading = Units.toMap(FRAME, { x = place.dirX, z = place.dirZ })
     local custody = Board.custody(board, trip.job.id)
@@ -202,6 +237,24 @@ local function show(shell, trip, report)
     end
 end
 
+local function delivered(shell, job)
+    log(shell, string.format("job %s delivered, %g l", job.id, job.delivered))
+    DriveShell.clear(shell)
+end
+
+--- Close an in-progress transfer before saving, without taking a new engine reading.
+function DriveShell.flush(shell, board)
+    local trip = shell.trip
+    if trip and trip.litres and sameClaim(trip, board, trip.claimant) then
+        Haul.flush(shell.haul, board, trip.job)
+        if trip.job.state == "finished" then
+            delivered(shell, trip.job)
+        else
+            trip.carried = Haul.carried(shell.haul, trip.job, trip.litres)
+        end
+    end
+end
+
 --- Advance by elapsed seconds. Check ownership even during the retry delay.
 function DriveShell.tick(shell, board, claimant, seconds)
     local previous = shell.trip
@@ -216,7 +269,9 @@ function DriveShell.tick(shell, board, claimant, seconds)
         return
     end
     trip.report, trip.reason = advance(shell, trip, board, seconds)
-    if trip.report then
+    if trip.job.state == "finished" then
+        delivered(shell, trip.job)
+    elseif trip.report then
         trip.retry = nil
         show(shell, trip, trip.report)
     else
@@ -225,17 +280,28 @@ function DriveShell.tick(shell, board, claimant, seconds)
     end
 end
 
---- Return up to three translated lines, or a single reason while waiting for a retry.
+local function translated(translate, key)
+    local ok, line = pcall(translate, key)
+    return ok and type(line) == "string" and line or key
+end
+
+--- Return up to three guidance lines or a retry reason, followed by any haul notice.
 function DriveShell.lines(shell, translate)
     local trip = shell.trip
     if not trip then
         return {}
     end
+    local lines
     if trip.report then
-        return Drive.lines(trip.report, translate) or {}
+        lines = Drive.lines(trip.report, translate) or {}
+    else
+        lines = { translated(translate, trip.reason) }
     end
-    local ok, line = pcall(translate, trip.reason)
-    return { ok and type(line) == "string" and line or trip.reason }
+    local notice = Haul.notice(shell.haul)
+    if notice then
+        lines[#lines + 1] = translated(translate, notice)
+    end
+    return lines
 end
 
 --- Return the current marker in game coordinates, or nil while idle or waiting for a retry.

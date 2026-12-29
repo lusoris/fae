@@ -41,6 +41,7 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <sourceFile filename="lua/fae/BoardView.lua"/>
         <sourceFile filename="lua/fae/BoardDialog.lua"/>
         <sourceFile filename="lua/fae/GameCargo.lua"/>
+        <sourceFile filename="lua/fae/Haul.lua"/>
         <sourceFile filename="lua/fae/JobDrive.lua"/>
         <sourceFile filename="lua/fae/DriveShell.lua"/>
         <sourceFile filename="lua/fae/FaeMod.lua"/>
@@ -81,6 +82,18 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
     </inputBinding>
 
     <l10n>
+        <text name="fae_haul_ground">
+            <en>Tipped on the ground: not counted</en>
+            <de>Auf den Boden gekippt: nicht gezählt</de>
+        </text>
+        <text name="fae_haul_disputed">
+            <en>Amounts disagree: not counted</en>
+            <de>Mengen stimmen nicht überein: nicht gezählt</de>
+        </text>
+        <text name="fae_haul_refused">
+            <en>Transfer not counted</en>
+            <de>Umladung nicht gezählt</de>
+        </text>
         <text name="fae_drive_no_place">
             <en>Station not found</en>
             <de>Station nicht gefunden</de>
