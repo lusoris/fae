@@ -1,0 +1,184 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+---
+name: Site
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  push:
+    branches: ['main']
+  merge_group:
+
+permissions: {}
+
+concurrency:
+  # Draft and ready runs for the same pull request head use separate groups.
+  # A delayed push can replace a newer pending run before checkout.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
+    github.event.pull_request.draft }}-${{
+    github.event.pull_request.head.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Site build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Stop on a draft pull request
+        if: github.event.pull_request.draft == true
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Check out the source
+        id: source
+        if: github.event.pull_request.draft != true
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Python
+        if: github.event.pull_request.draft != true
+        # yamllint disable-line rule:line-length
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.15'
+
+      - name: Select current main for publication
+        id: publish_source
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          timeout 60 git fetch --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main
+          if ! git diff --quiet HEAD FETCH_HEAD -- .github/workflows/pages.yml; then
+            echo "::error::Pages workflow changed. Run the workflow from current main."
+            exit 1
+          fi
+          git switch --detach FETCH_HEAD
+          revision=$(git rev-parse --verify HEAD)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Build and check the site
+        if: github.event.pull_request.draft != true
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/fae-docs"
+          python3 -I -m venv "$venv"
+          "$venv/bin/python" -I -m pip install \
+            --require-hashes --only-binary=:all: -r .config/docs/requirements.txt
+          "$venv/bin/mkdocs" build --strict
+          python3 -I -B tools/site_check/check.py build/site
+          python3 -I -B -m unittest discover -s tests -p test_site_check.py
+
+      - name: Upload Pages artifact
+        if: github.event_name == 'push'
+        # yamllint disable-line rule:line-length
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
+        with:
+          path: build/site
+    outputs:
+      revision: ${{ steps.publish_source.outputs.revision }}
+
+  newest:
+    name: Check for a newer merge
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      current: ${{ steps.newest.outputs.current }}
+    steps:
+      - name: Check for a newer merge
+        id: newest
+        env:
+          SITE_REVISION: ${{ needs.build.outputs.revision }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          if ! head_sha="$(
+            timeout 60 git ls-remote --branches "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main |
+              awk -F '\t' 'NF == 2 && $2 == "refs/heads/main" { print $1 }'
+          )"; then
+            echo "::error::Could not query the remote branch."
+            exit 1
+          fi
+          if [[ ! "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected one exact refs/heads/main commit."
+            exit 1
+          fi
+          if [[ "$head_sha" == "$SITE_REVISION" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "A newer merge on main publishes the site." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name == 'push' && needs.newest.outputs.current == 'true'
+    needs: [build, newest]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      # Only one pending workflow survives. Its push build fetches main
+      # before rendering. Check main again here because another push
+      # may have arrived while the site was building.
+      group: pages-deploy
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check for a newer merge
+        id: newest
+        env:
+          SITE_REVISION: ${{ needs.build.outputs.revision }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          if ! head_sha="$(
+            timeout 60 git ls-remote --branches "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main |
+              awk -F '\t' 'NF == 2 && $2 == "refs/heads/main" { print $1 }'
+          )"; then
+            echo "::error::Could not query the remote branch."
+            exit 1
+          fi
+          if [[ ! "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected one exact refs/heads/main commit."
+            exit 1
+          fi
+          if [[ "$head_sha" == "$SITE_REVISION" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "A newer merge on main publishes the site." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        if: steps.newest.outputs.current == 'true'
+        # yamllint disable-line rule:line-length
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1

@@ -365,7 +365,8 @@ def tracked_sizes(root: Path, tracked: set[str], git_env: dict[str, str] | None 
 def secret_config(*, coverage: bool) -> str:
     """Disable Trivy's path allow rules and optionally add the coverage canary."""
     # DISABLED_ALLOW_RULES contains the 13 rules shipped by Trivy 0.76.2.
-    yaml = "disable-allow-rules:\n" + "".join(f"  - {rule}\n" for rule in DISABLED_ALLOW_RULES)
+    # Trivy 0.76.2 skips SVG and other extensions independently of its allow rules.
+    yaml = "skip-patterns: []\ndisable-allow-rules:\n" + "".join(f"  - {rule}\n" for rule in DISABLED_ALLOW_RULES)
     if coverage:
         yaml += (
             f"rules:\n  - id: {COVERAGE_RULE}\n    category: general\n"

@@ -31,6 +31,7 @@
         "pip_requirements"
       ],
       "matchFileNames": [
+        ".config/docs/requirements.txt",
         ".config/semgrep/requirements.txt",
         "requirements-test.txt",
         "tools/ge_mcp/requirements.txt"
@@ -70,6 +71,7 @@
   ],
   "pip-compile": {
     "managerFilePatterns": [
+      "/^\\.config/docs/requirements\\.txt$/",
       "/^\\.config/semgrep/requirements\\.txt$/",
       "/^requirements-test\\.txt$/",
       "/^tools/ge_mcp/requirements\\.txt$/"
