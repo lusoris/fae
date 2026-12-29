@@ -39,6 +39,7 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <sourceFile filename="lua/fae/BoardView.lua"/>
         <sourceFile filename="lua/fae/BoardDialog.lua"/>
         <sourceFile filename="lua/fae/GameCargo.lua"/>
+        <sourceFile filename="lua/fae/JobDrive.lua"/>
         <sourceFile filename="lua/fae/FaeMod.lua"/>
     </extraSourceFiles>
 
@@ -77,6 +78,66 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
     </inputBinding>
 
     <l10n>
+        <text name="fae_drive_no_place">
+            <en>Station not found</en>
+            <de>Station nicht gefunden</de>
+        </text>
+        <text name="fae_drive_place_twice">
+            <en>Several stations match</en>
+            <de>Mehrere Stationen passen</de>
+        </text>
+        <text name="fae_drive_wrong_cargo">
+            <en>Wrong cargo for this station</en>
+            <de>Falsche Ladung für diese Station</de>
+        </text>
+        <text name="fae_drive_no_position">
+            <en>Position unknown</en>
+            <de>Position unbekannt</de>
+        </text>
+        <text name="fae_drive_no_road">
+            <en>No road nearby</en>
+            <de>Keine Straße in der Nähe</de>
+        </text>
+        <text name="fae_drive_no_route">
+            <en>No route</en>
+            <de>Keine Route</de>
+        </text>
+        <text name="fae_drive_to_source">
+            <en>Pick up at %s · %s · %s l left to load</en>
+            <de>Abholen bei %s · %s · noch %s l laden</de>
+        </text>
+        <text name="fae_drive_loading">
+            <en>Load at %s · %s · %s l left to load</en>
+            <de>Beladen bei %s · %s · noch %s l laden</de>
+        </text>
+        <text name="fae_drive_to_destination">
+            <en>Deliver to %s · %s · %s l left to load</en>
+            <de>Liefern an %s · %s · noch %s l laden</de>
+        </text>
+        <text name="fae_drive_unloading">
+            <en>Unload at %s · %s · %s l left to load</en>
+            <de>Entladen bei %s · %s · noch %s l laden</de>
+        </text>
+        <text name="fae_drive_done">
+            <en>Delivery complete</en>
+            <de>Lieferung abgeschlossen</de>
+        </text>
+        <text name="fae_drive_turn_left">
+            <en>Turn left in %s</en>
+            <de>In %s links abbiegen</de>
+        </text>
+        <text name="fae_drive_turn_right">
+            <en>Turn right in %s</en>
+            <de>In %s rechts abbiegen</de>
+        </text>
+        <text name="fae_drive_straight">
+            <en>Straight ahead</en>
+            <de>Geradeaus</de>
+        </text>
+        <text name="fae_drive_direct">
+            <en>Direct · %d°</en>
+            <de>Luftlinie · %d°</de>
+        </text>
         <text name="input_FAE_BOARD_TOGGLE">
             <en>Job board: open or close</en>
             <de>Auftragstafel: öffnen oder schließen</de>
