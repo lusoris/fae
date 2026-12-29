@@ -49,6 +49,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # The shared preset lets a lock refresh skip the release age wait. That
+      # holds only while every lock command leaves out releases younger than
+      # three days, so this step fails when a lock header has no such cutoff.
+      - name: Check the release cutoff of the lock files
+        if: github.event.pull_request.draft != true
+        # yamllint disable-line rule:line-length
+        uses: plurano/horistes/actions/lock-cutoff@b32d8de2a71ed488d9da33795a71d48dfde69747  # v0.2.0
+
       - name: Install Semgrep from the hash-locked requirements
         if: github.event.pull_request.draft != true
         shell: bash
