@@ -3,6 +3,10 @@
 
 --- Observe one claimant's job and give JobDrive road geometry, station snapshots and live readings.
 -- One shell per map. Keep the road index across claims, but never carry readings across claim epochs.
+-- Check the road spline fingerprint every ten seconds while a trip is held and before planning after an idle
+-- period (no spline reads while idle); rebuild on change, close altered old edges, rebase JobDrive, keep the
+-- previous network only while a drive still rides it, keep the current network on a failed refresh (logging
+-- once per distinct reason), and retry failed initial imports. Not tried in the game yet.
 -- Sample vehicle and reachable station stock every half second. Haul records transfers in the
 -- ledger and updates the board. The caller supplies plain engine functions, including the log.
 -- Load Units, RoadGraph, RoadImport, Guidance, GameCargo, JobBoard, Receipts, Haul and JobDrive first.
@@ -32,27 +36,70 @@ local function warn(shell, key, line)
     end
 end
 
---- Run inside the map's single protected import attempt, including the adapter call.
-local function importRoads(engine)
+local function emptyWorld()
+    local graph = assert(Graph.new("map"))
+    return { graph = graph, index = assert(Guidance.index(graph, {}, CELL)), shapes = {} }
+end
+
+--- Run inside one protected road check or import attempt, including the adapter call.
+local function probeRoads(engine, current)
     local adapter, splines, defaults = engine.splines()
+    local fingerprint = assert(Import.fingerprint(adapter, splines))
+    if current ~= nil and fingerprint == current then
+        return false
+    end
     local roads, read = assert(Import.read(adapter, splines, defaults))
     local graph, stats = assert(Import.build("map", roads, { frame = FRAME, direction = "both" }))
     local index = assert(Guidance.index(graph, stats.shapes, CELL))
     local line = string.format("roads %d, nodes %d, edges %d, components %d, skipped %d, gaps %d",
         #roads, stats.nodes, stats.edges, stats.components, #read.skipped, #stats.gaps)
-    return { graph = graph, index = index }, line
+    return { graph = graph, index = index, shapes = stats.shapes, fingerprint = fingerprint }, line
 end
 
 local function world(shell)
-    local ok, result, line = pcall(importRoads, shell.engine)
+    shell.roads, shell.idle = shell.now + 10, false
+    local ok, result, line = pcall(probeRoads, shell.engine, nil)
     if ok then
         log(shell, line)
         return result
     end
     local why = type(result) == "string" and result or "road import failed"
-    log(shell, "using direct guidance: " .. why)
-    local graph = assert(Graph.new("map"))
-    return { graph = graph, index = assert(Guidance.index(graph, {}, CELL)) }
+    warn(shell, "direct:" .. why, "using direct guidance: " .. why)
+    return emptyWorld()
+end
+
+local function releaseOldWorld(trip)
+    if trip.oldWorld and (not trip.drive or not trip.drive.guidance
+        or trip.drive.guidance.graph ~= trip.oldWorld.graph) then
+        trip.oldWorld = nil
+    end
+end
+
+local function refreshRoads(shell, trip)
+    shell.roads, shell.idle = shell.now + 10, false
+    local current = shell.world.fingerprint
+    local ok, result, line = pcall(probeRoads, shell.engine, current)
+    if not ok then
+        local why = type(result) == "string" and result or "road import failed"
+        if current ~= nil then
+            warn(shell, "keep:" .. why, "road import failed, keeping current roads: " .. why)
+        else
+            warn(shell, "direct:" .. why, "using direct guidance: " .. why)
+        end
+        return
+    end
+    if not result then
+        return
+    end
+    log(shell, line)
+    local old = trip.oldWorld or shell.world
+    assert(Import.closeChanged(old.graph, old.shapes, result.graph, result.shapes))
+    shell.world = result
+    if trip.drive then
+        trip.oldWorld = old
+        assert(Drive.rebase(trip.drive, shell.world))
+        releaseOldWorld(trip)
+    end
 end
 
 --- Make a shell without reading the map or the player.
@@ -60,7 +107,7 @@ function DriveShell.new(engine, options)
     local vehicle = options and options.vehicle or { width = 3, height = 4 }
     local ledger = options and options.ledger or assert(Receipts.new("fae"))
     return { engine = engine, vehicle = vehicle, warned = {}, ledger = ledger,
-        haul = Haul.new(ledger, { log = engine.log }) }
+        now = 0, roads = 0, haul = Haul.new(ledger, { log = engine.log }) }
 end
 
 --- Return the live ledger shared by all trips on this map.
@@ -75,6 +122,9 @@ function DriveShell.clear(shell)
     end
     Haul.reset(shell.haul)
     shell.trip = nil
+    if shell.world then
+        shell.idle = true
+    end
 end
 
 local function held(job, claimant)
@@ -104,11 +154,13 @@ end
 
 local function selectTrip(shell, board, claimant)
     local trip = shell.trip
+    local wasIdle = shell.idle
     if trip then
         if sameClaim(trip, board, claimant) then
             return trip
         end
         DriveShell.clear(shell)
+        shell.idle = wasIdle
     end
     for _, job in ipairs(Board.list(board) or {}) do -- bound: JobBoard.MAX_JOBS
         if held(job, claimant) then
@@ -218,6 +270,9 @@ local function observe(shell, trip, board)
 end
 
 local function advance(shell, trip, board, seconds)
+    if shell.idle or due(shell, shell.roads) then
+        refreshRoads(shell, trip)
+    end
     if not trip.places or due(trip, trip.refresh) then
         local resolved, reason = resolve(shell, trip)
         if not resolved then
@@ -235,7 +290,9 @@ local function advance(shell, trip, board, seconds)
         end
         seconds = 0
     end
-    return Drive.update(trip.drive, seen, seconds)
+    local report, updateReason = Drive.update(trip.drive, seen, seconds)
+    releaseOldWorld(trip)
+    return report, updateReason
 end
 
 --- Update the marker only when the station identity, name or position changes.
@@ -276,10 +333,16 @@ function DriveShell.tick(shell, board, claimant, seconds)
     local previous = shell.trip
     local trip = selectTrip(shell, board, claimant)
     if not trip then
+        if shell.world then
+            shell.idle = true
+        end
         return
     end
     if previous == trip then
         trip.now = trip.now + seconds
+        shell.now = shell.now + seconds
+    elseif previous then
+        shell.now = shell.now + seconds
     end
     if trip.retry and not due(trip, trip.retry) then
         return

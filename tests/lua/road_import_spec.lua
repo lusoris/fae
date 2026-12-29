@@ -563,11 +563,14 @@ case("RoadImport refuses metatables and bad arguments across read, build and com
     local splines = { 1 }
     local roads = { { id = "r1", points = { pt(0, 0, 0), pt(10, 0, 0) }, width = 6, height = 10, closed = false } }
     local opts = { frame = fixtureFrame(), direction = "forward" }
-    local graph = assert(RoadImport.build("map-1", roads, opts))
+    local graph, report = assert(RoadImport.build("map-1", roads, opts))
+    local otherGraph, otherReport = assert(RoadImport.build("map-1", roads, opts))
     local routes = { { from = at(0, 0), to = at(10, 0), metres = 10 } }
     Spec.expectTableRefusals(RoadImport, {
+        fingerprint = { tables = { 1, 2 }, engine, splines },
         read = { tables = { 1, 2, 3 }, engine, splines, DEFAULTS },
         build = { tables = { 2, 3 }, "map-1", roads, opts },
+        closeChanged = { tables = { 1, 2, 3, 4 }, graph, report.shapes, otherGraph, otherReport.shapes },
         compare = { tables = { 1, 2, 3 }, graph, routes, CAR, 2 },
     })
 
@@ -585,9 +588,41 @@ case("RoadImport refuses metatables and bad arguments across read, build and com
     expectRefused("plain table", RoadImport.compare(graph,
         { { from = at(0, 0), to = setmetatable({}, mt), metres = 10 } }, CAR, 2))
     expectRefused("splines keys", RoadImport.read(engine, { bad = 1 }, DEFAULTS))
+    expectRefused("splines keys", RoadImport.fingerprint(engine, { bad = 1 }))
+    expectRefused("distinct", RoadImport.closeChanged(graph, report.shapes, graph, report.shapes))
+    expectRefused("plain table", RoadImport.closeChanged(graph, { r1 = setmetatable({}, mt) },
+        otherGraph, otherReport.shapes))
+    expectRefused("plain table", RoadImport.closeChanged(graph, { r1 = { setmetatable({}, mt), at(10, 0) } },
+        otherGraph, otherReport.shapes))
+    expectRefused("missing shape", RoadImport.closeChanged(graph, {}, otherGraph, otherReport.shapes))
+    expectRefused("unknown edge", RoadImport.closeChanged(graph, { r1 = report.shapes.r1, extra = report.shapes.r1 },
+        otherGraph, otherReport.shapes))
     expectRefused("repeated", RoadImport.build("map-1", { roads[1], roads[1] }, opts))
     expectRefused("RoadGraph.new", RoadImport.compare({}, routes, CAR, 2))
 end)
+
+local function invokeFingerprint(_, id, length, x2, y2, z2)
+    local cat = { [id * 1.0] = { length = length, from = pt(0, 0, 0), to = pt(x2, y2, z2) } }
+    return RoadImport.fingerprint(mockEngine(cat), { id })
+end
+
+local function invokeCloseChanged(_, east, north, width, height)
+    local oldG, newG = assert(RoadGraph.new("m")), assert(RoadGraph.new("m"))
+    if not RoadGraph.addNode(oldG, "a", at(0, 0)) or not RoadGraph.addNode(oldG, "b", at(east, north)) then
+        return nil, "node refused"
+    end
+    local dist = Units.distance(at(0, 0), at(east, north))
+    if not dist or dist == 0 or not RoadGraph.addEdge(oldG, { id = "e", from = "a", to = "b", length = dist,
+        width = width, height = height }) then
+        return nil, "edge refused"
+    end
+    assert(RoadGraph.addNode(newG, "a", at(0, 0)))
+    assert(RoadGraph.addNode(newG, "b", at(east, north)))
+    assert(RoadGraph.addEdge(newG, { id = "e2", from = "a", to = "b", length = dist, width = width, height = height }))
+    local closed, why = RoadImport.closeChanged(oldG, { e = { at(0, 0), at(east, north) } },
+        newG, { e2 = { at(0, 0), at(east, north) } })
+    return closed and { count = #closed } or nil, why
+end
 
 case("RoadImport integer limits match float inputs", function()
     local engine = mockEngine({ [1] = { length = 10, from = pt(0, 0, 0), to = pt(10, 0, 0) } })
@@ -631,9 +666,13 @@ case("RoadImport integer limits match float inputs", function()
         return { baseline = res[1].baseline, difference = res[1].difference or -1.0 }
     end
     Spec.expectIntegerLimits(RoadImport, {
+        fingerprint = { args = { 1, 10, 10, 0, 0 }, numbers = { 1, 2, 3, 4, 5 }, result = "string",
+            invoke = invokeFingerprint },
         read = { args = { 1, 6, 10, 5 }, numbers = { 1, 2, 3, 4 }, result = "table", invoke = invokeRead },
         build = { args = { 10, 0, 0, 6, 10, 2, 2 }, numbers = { 1, 2, 3, 4, 5, 6, 7 },
             result = "table", invoke = invokeBuild },
+        closeChanged = { args = { 10, 0, 6, 10 }, numbers = { 1, 2, 3, 4 }, result = "table",
+            invoke = invokeCloseChanged },
         compare = { args = { 10, 0, 10, 2, 2, 2 }, numbers = { 1, 2, 3, 4, 5, 6 },
             result = "table", invoke = invokeCompare },
     })
@@ -652,6 +691,99 @@ case("large integer coordinates and spans do not wrap on Lua 5.4", function()
     local _, report = assert(RoadImport.build("map-1", roads,
         { frame = fixtureFrame(), direction = "both", join = 1 }))
     expectEqual(report.joins .. "," .. report.components, "2,1", "wide span still splits at T junction")
+end)
+
+case("fingerprint ignores spline order and uses at most five calls per spline", function()
+    local arch = 0
+    local catalog = {
+        [10] = { length = 40, closed = false, at = function(t) return 40 * t, 0, t == 0.5 and arch or 0 end },
+        [20] = { length = 25, closed = true, from = pt(0, 0, 10), to = pt(25, 0, 10) },
+        [30] = { length = 0, from = pt(0, 0, 0), to = pt(1, 0, 0) },
+    }
+    local engine = mockEngine(catalog)
+    local digest = assert(RoadImport.fingerprint(engine, { 10, 20, 30, 0 / 0 }))
+    expectEqual(RoadImport.fingerprint(engine, { 30, 20, 10 }), digest, "reordered list")
+    expectEqual(RoadImport.fingerprint(engine, { [20] = true, [10] = true, [30] = true }), digest, "set shape")
+    expectEqual(RoadImport.fingerprint(engine, {}), "", "empty spline table")
+    arch = 1
+    expectEqual(RoadImport.fingerprint(engine, { 10, 20, 30 }) ~= digest, true, "middle point moved by 1 m")
+    arch = 0
+    catalog[10].closed = true
+    expectEqual(RoadImport.fingerprint(engine, { 10, 20, 30 }) ~= digest, true, "closed flag toggled")
+    catalog[10].closed = false
+    catalog[40] = catalog[10]
+    expectEqual(RoadImport.fingerprint(engine, { 40, 20, 30 }) ~= digest, true, "spline id changed")
+
+    local calls, maxList, overList = 0, {}, {}
+    local counted = {
+        getSplineLength = function() calls = calls + 1 return 500 end,
+        getIsSplineClosed = function() calls = calls + 1 return false end,
+        getSplinePosition = function(id, t) calls = calls + 1 return id, 0, 500 * t end,
+        getUserAttribute = function() calls = calls + 1 return nil end,
+    }
+    for i = 1, RoadImport.MAX_ROADS do -- bound: RoadImport.MAX_ROADS
+        maxList[i], overList[i] = i, i
+    end
+    overList[RoadImport.MAX_ROADS + 1] = RoadImport.MAX_ROADS + 1
+    assert(RoadImport.fingerprint(counted, maxList))
+    expectEqual(calls, 5 * RoadImport.MAX_ROADS, "five engine calls per spline at MAX_ROADS")
+    expectRefused("MAX_ROADS", RoadImport.fingerprint(counted, overList))
+    counted.getSplinePosition = function() error("spline fault") end
+    expectRefused("spline fault", RoadImport.fingerprint(counted, { 1 }))
+end)
+
+local function buildBoth(roads)
+    return assert(RoadImport.build("map-1", roads, { frame = fixtureFrame(), direction = "both" }))
+end
+
+case("closeChanged closes only altered edges on the old graph and leaves the new graph untouched", function()
+    local oldGraph, oldRep = buildBoth({
+        { id = "keep", points = { pt(0, 0, 0), pt(60, 0, 0) }, width = 6, height = 10 },
+        { id = "gone", points = { pt(60, 0, 0), pt(120, 0, 0) }, width = 6, height = 10 },
+        { id = "move", points = { pt(0, 0, 20), pt(30, 0, 20), pt(60, 0, 20) }, width = 6, height = 10 },
+        { id = "thin", points = { pt(0, 0, 40), pt(60, 0, 40) }, width = 6, height = 10 },
+        { id = "low", points = { pt(0, 0, 60), pt(60, 0, 60) }, width = 6, height = 10 },
+        { id = "split", points = { pt(0, 0, 80), pt(100, 0, 80) }, width = 6, height = 10 },
+        { id = "shut", points = { pt(0, 0, 100), pt(60, 0, 100) }, width = 6, height = 10 },
+    })
+    local keepRoute = assert(RoadGraph.route(oldGraph, nodeAt(oldGraph, 0, 0), nodeAt(oldGraph, 60, 0), CAR))
+    local goneRoute = assert(RoadGraph.route(oldGraph, nodeAt(oldGraph, 0, 0), nodeAt(oldGraph, 120, 0), CAR))
+    local newGraph, newRep = buildBoth({
+        { id = "added", points = { pt(-40, 0, 0), pt(-10, 0, 0) }, width = 6, height = 10 },
+        { id = "keep2", points = { pt(0, 0, 0), pt(60, 0, 0) }, width = 6, height = 10 },
+        { id = "move", points = { pt(0, 0, 20), pt(30, 0, 21), pt(60, 0, 20) }, width = 6, height = 10 },
+        { id = "thin", points = { pt(0, 0, 40), pt(60, 0, 40) }, width = 2.5, height = 10 },
+        { id = "low", points = { pt(0, 0, 60), pt(60, 0, 60) }, width = 6, height = 3.5 },
+        { id = "split", points = { pt(0, 0, 80), pt(100, 0, 80) }, width = 6, height = 10 },
+        { id = "stem", points = { pt(50, 0, 110), pt(50, 0, 80.5) }, width = 6, height = 10 },
+        { id = "shut", points = { pt(0, 0, 100), pt(60, 0, 100) }, width = 6, height = 10 },
+    })
+    assert(RoadGraph.closeEdge(newGraph, "shut"))
+    local closed = assert(RoadImport.closeChanged(oldGraph, oldRep.shapes, newGraph, newRep.shapes))
+    expectEqual(table.concat(closed, ","),
+        "gone,gone/back,move,move/back,thin,thin/back,low,low/back,split,split/back,shut", "closed old edges")
+    expectEqual(RoadGraph.checkRoute(oldGraph, keepRoute), true, "unchanged route holds despite renumbering")
+    expectRefused("gone", RoadGraph.checkRoute(oldGraph, goneRoute))
+    expectEqual(RoadGraph.edge(oldGraph, "shut/back").closed, false, "open direction preserved")
+    expectEqual(RoadGraph.edge(newGraph, "keep2").closed, false, "new graph untouched")
+    expectEqual(#assert(RoadImport.closeChanged(oldGraph, oldRep.shapes, newGraph, newRep.shapes)), 0, "idempotent")
+end)
+
+case("closeChanged stays within bounds on large graphs", function()
+    local oldRoads, newRoads = {}, {}
+    for i = 1, 2048 do -- bound: 2048 roads (4096 directed edges per graph)
+        local z = i * 10
+        oldRoads[i] = { id = "r" .. i, points = { pt(0, 0, z), pt(50, 0, z) }, width = 6, height = 10 }
+        local shift = (i % 2 == 0) and 1 or 0
+        newRoads[i] = { id = "n" .. i, points = { pt(0, 0, z + shift), pt(50, 0, z + shift) }, width = 6, height = 10 }
+    end
+    local oldG, oldR = buildBoth(oldRoads)
+    local newG, newR = buildBoth(newRoads)
+    local closed = assert(RoadImport.closeChanged(oldG, oldR.shapes, newG, newR.shapes))
+    expectEqual(#closed, 2048, "half of the 4096 directed edges closed")
+    expectEqual(RoadGraph.edge(oldG, "r1").closed, false, "odd road stays open")
+    expectEqual(RoadGraph.edge(oldG, "r2").closed, true, "even road shifted by 1 m closes")
+    expectEqual(RoadGraph.edge(newG, "n2").closed, false, "new graph stays open")
 end)
 
 Spec.run()
