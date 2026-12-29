@@ -6,7 +6,8 @@
 -- Check the road spline fingerprint every ten seconds while a trip is held and before planning after an idle
 -- period (no spline reads while idle); rebuild on change, close altered old edges, rebase JobDrive, keep the
 -- previous network only while a drive still rides it, keep the current network on a failed refresh (logging
--- once per distinct reason), and retry failed initial imports. Not tried in the game yet.
+-- once per distinct reason), and retry a failed import only once its fingerprint changes; a failure before any
+-- fingerprint is read retries at every check. Not tried in the game yet.
 -- Sample vehicle and reachable station stock every half second. Haul records transfers in the
 -- ledger and updates the board. The caller supplies plain engine functions, including the log.
 -- Load Units, RoadGraph, RoadImport, Guidance, GameCargo, JobBoard, Receipts, Haul and JobDrive first.
@@ -42,23 +43,26 @@ local function emptyWorld()
 end
 
 --- Run inside one protected road check or import attempt, including the adapter call.
-local function probeRoads(engine, current)
-    local adapter, splines, defaults = engine.splines()
+-- Remember the fingerprint of a failed import so the same splines are not read and built again.
+local function probeRoads(shell, current)
+    local adapter, splines, defaults = shell.engine.splines()
     local fingerprint = assert(Import.fingerprint(adapter, splines))
-    if current ~= nil and fingerprint == current then
+    if fingerprint == current or fingerprint == shell.failed then
         return false
     end
+    shell.failed = fingerprint
     local roads, read = assert(Import.read(adapter, splines, defaults))
     local graph, stats = assert(Import.build("map", roads, { frame = FRAME, direction = "both" }))
     local index = assert(Guidance.index(graph, stats.shapes, CELL))
     local line = string.format("roads %d, nodes %d, edges %d, components %d, skipped %d, gaps %d",
-        #roads, stats.nodes, stats.edges, stats.components, #read.skipped, #stats.gaps)
+        #roads, stats.nodes, stats.edges, stats.components, #read.skipped + #stats.skipped, #stats.gaps)
+    shell.failed = nil
     return { graph = graph, index = index, shapes = stats.shapes, fingerprint = fingerprint }, line
 end
 
 local function world(shell)
     shell.roads, shell.idle = shell.now + 10, false
-    local ok, result, line = pcall(probeRoads, shell.engine, nil)
+    local ok, result, line = pcall(probeRoads, shell, nil)
     if ok then
         log(shell, line)
         return result
@@ -78,7 +82,7 @@ end
 local function refreshRoads(shell, trip)
     shell.roads, shell.idle = shell.now + 10, false
     local current = shell.world.fingerprint
-    local ok, result, line = pcall(probeRoads, shell.engine, current)
+    local ok, result, line = pcall(probeRoads, shell, current)
     if not ok then
         local why = type(result) == "string" and result or "road import failed"
         if current ~= nil then
@@ -231,7 +235,7 @@ local function sample(shell, trip, board, position)
         return
     end
     local read, game = pcall(shell.engine.cargo)
-    local cargo = ok and read and game and Cargo.carried(vehicle, game)
+    local cargo = ok and read and game and Cargo.carried(vehicle, game, trip.job.cargo)
     if cargo then
         local name = trip.job.cargo
         local litres = cargo.byCargo[name] or 0
@@ -315,10 +319,16 @@ local function delivered(shell, job)
     DriveShell.clear(shell)
 end
 
---- Close an in-progress transfer before saving, without taking a new engine reading.
+--- Close an in-progress transfer before a save, a board action or a stop of guidance. Take one fresh guarded
+-- position and cargo sample first; a failed or missing read closes at the last reading.
 function DriveShell.flush(shell, board)
     local trip = shell.trip
     if trip and trip.litres and sameClaim(trip, board, trip.claimant) then
+        local ok, place = pcall(shell.engine.place)
+        local position = ok and Units.toMap(FRAME, place)
+        if position and trip.places then
+            sample(shell, trip, board, position)
+        end
         Haul.flush(shell.haul, board, trip.job)
         if trip.job.state == "finished" then
             delivered(shell, trip.job)

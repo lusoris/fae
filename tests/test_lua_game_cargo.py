@@ -99,6 +99,12 @@ DEFECTS = (
         "empty units keep known free capacity and unknown units add nothing",
     ),
     (
+        "empty trailer adds no space",
+        'elseif supports and call(vehicle, "getFillUnitSupportsFillType", i, wanted.index) then',
+        "elseif false then",
+        "an empty unknown unit adds free capacity for a wanted cargo it supports",
+    ),
+    (
         "NaN treated as zero",
         "value = finite(value, what)",
         "value = value ~= value and 0 or finite(value, what)",
@@ -106,8 +112,8 @@ DEFECTS = (
     ),
     (
         "broken trailer silently discarded",
-        "addUnits(result, child, game)",
-        "pcall(addUnits, result, child, game)",
+        "addUnits(result, child, game, wanted)",
+        "pcall(addUnits, result, child, game, wanted)",
         "one broken trailer refuses the whole chain",
     ),
     (

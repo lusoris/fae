@@ -257,11 +257,12 @@ local function tractor(children)
     return root
 end
 
-local function trailer(units, id, discharge)
+local function trailer(units, id, discharge, supports)
     return object({
         getUniqueId = constant(id or "trailer"),
         getDischargeState = discharge,
         getFillUnits = constant(units),
+        getFillUnitSupportsFillType = supports,
         getFillUnitFillLevel = function(i)
             if units[i].raises then
                 broken()
@@ -270,10 +271,15 @@ local function trailer(units, id, discharge)
         end,
         getFillUnitFillType = function(i) return units[i][2] end,
         getFillUnitFreeCapacity = function(i, index)
-            expectEqual(index, units[i][2], "free capacity fill type")
+            expectEqual(index, units[i].takes or units[i][2], "free capacity fill type")
             return units[i][3]
         end,
     })
+end
+
+--- Answer getFillUnitSupportsFillType like the game: true for the unit's `takes` cargo, else false.
+local function takes(units)
+    return function(i, index) return units[i].takes == index end
 end
 
 case("tractor and two trailers count each vehicle once and skip pallets without units", function()
@@ -315,6 +321,38 @@ case("empty units keep known free capacity and unknown units add nothing", funct
     local result = assert(Cargo.carried(root, game()))
     expectEqual(next(result.byCargo), nil, "no cargo")
     expectEqual(result.free.WHEAT, 10, "empty wheat unit")
+end)
+
+case("an empty unknown unit adds free capacity for a wanted cargo it supports", function()
+    local units = { { 0, UNKNOWN, 80, takes = WHEAT } }
+    local root = tractor({ trailer(units, nil, nil, takes(units)) })
+    local result = assert(Cargo.carried(root, game(), "WHEAT"))
+    expectEqual(result.free.WHEAT, 80, "empty trailer space")
+    expectEqual(next(result.byCargo), nil, "no cargo")
+    expectEqual(next(assert(Cargo.carried(root, game())).free), nil, "no wanted cargo")
+    expectEqual(next(assert(Cargo.carried(root, game(), "RYE")).free), nil, "unknown wanted cargo")
+end)
+
+case("an empty unknown unit that does not support the cargo adds nothing", function()
+    for _, supports in ipairs({ constant(false), constant(nil) }) do -- bound: two refusing answers
+        local root = tractor({ trailer({ { 0, UNKNOWN, 80, takes = WHEAT } }, nil, nil, supports) })
+        expectEqual(next(assert(Cargo.carried(root, game(), "WHEAT")).free), nil, "unsupported")
+    end
+end)
+
+case("an empty unknown unit without the support method adds nothing", function()
+    local root = tractor({ trailer({ { 0, UNKNOWN, 80, takes = WHEAT } }) })
+    local result = assert(Cargo.carried(root, game(), "WHEAT"))
+    expectEqual(next(result.free), nil, "no capacity")
+end)
+
+case("a mixed trailer and fuel tank add only the supported unit", function()
+    local units = { { 0, UNKNOWN, 80, takes = WHEAT }, { 0, UNKNOWN, 40, takes = OATS }, { 300, OATS, 50 } }
+    local result = assert(Cargo.carried(tractor({ trailer(units, nil, nil, takes(units)) }), game(), "WHEAT"))
+    expectEqual(result.free.WHEAT, 80, "trailer only")
+    expectEqual(result.free.OATS, 50, "known tank")
+    expectEqual(result.byCargo.OATS, 300, "tank level")
+    expectEqual(result.byCargo.WHEAT, nil, "empty trailer")
 end)
 
 case("invalid levels and capacities refuse the entire reading", function()

@@ -102,7 +102,7 @@ case("idle never starts and registration requires a unique complete driver", fun
     equal(FaeHandover, H, "global")
     refused("fae_auto_board", H.new({}))
     local h = assert(H.new(Board.new()))
-    equal(H.tick(h, { manual = true }), "idle", "empty")
+    equal(H.tick(h), "idle", "empty")
     refused("fae_auto_idle", H.takeOver(h, "player"))
     refused("fae_auto_idle", H.giveBack(h))
     local w = fixture()
@@ -212,19 +212,6 @@ case("failed start stops before returning a fresh player epoch", function()
     end
 end)
 
-case("manual wins over ended even on a claimed job", function()
-    local w = fixture()
-    assert(Board.handBack(w.board, "j", "player", 1))
-    local epoch = assert(Board.claim(w.board, "j", "player"))
-    assert(begin(w, epoch))
-    w.status = "ended"
-    local state, why = H.tick(w.h, { manual = true, claimant = "second" })
-    equal(state, "idle", "manual")
-    equal(why, "fae_auto_manual", "reason")
-    equal(w.calls[3].name, "stop", "no poll")
-    loaded(w, "claimed", "second", 4)
-end)
-
 case("giveBack revokes rights before stop and never reclaims", function()
     local w = fixture()
     assert(begin(w))
@@ -269,7 +256,7 @@ case("stop retries exclude new trips and log once despite logger failure", funct
     loaded(w, "active", "player", 3)
     refused("fae_auto_busy", begin(w, 3))
     w.refuse, w.raise = nil, "stop"
-    local state, why = H.tick(w.h, { manual = true, claimant = "other" })
+    local state, why = H.tick(w.h)
     equal(state, "stopping", "retry failed")
     equal(why, "fae_auto_manual", "cause kept")
     refused("fae_auto_busy", begin(w, 3))
@@ -303,7 +290,7 @@ case("cancel handoff removal and newer helper epoch stop without board writes", 
         local back, pass, writes = Board.handBack, Board.handOff, 0
         local function write() writes = writes + 1 end
         Board.handBack, Board.handOff = write, write
-        local state, why = H.tick(w.h, { manual = true, claimant = "player" })
+        local state, why = H.tick(w.h)
         Board.handBack, Board.handOff = back, pass
         equal(writes, 0, "no board call")
         equal(state, "idle", "idle")

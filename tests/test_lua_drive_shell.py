@@ -59,8 +59,12 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
          "local function world(shell)\n    shell.roads, shell.idle = shell.now + 0, false"),
         ("idle resume check skipped", "if shell.idle or due(shell, shell.roads) then",
          "if due(shell, shell.roads) then"),
-        ("initial failed import never retried", "if current ~= nil and fingerprint == current then",
-         "if current == nil or fingerprint == current then"),
+        ("initial failed import never retried", "if fingerprint == current or fingerprint == shell.failed then",
+         "if current == nil or fingerprint == current or fingerprint == shell.failed then"),
+        ("failed fingerprint read again", "fingerprint == current or fingerprint == shell.failed",
+         "fingerprint == current"),
+        ("flush without fresh sample", "        if position and trip.places then\n", "        if false then\n"),
+        ("wanted cargo dropped", "Cargo.carried(vehicle, game, trip.job.cargo)", "Cargo.carried(vehicle, game)"),
     )
     MUTANT_CASES = {
         "free only": "plan needs a current claim two station ids and a cargo reading",
@@ -97,6 +101,10 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
             "no spline reads run while idle or before ten seconds and resuming checks before planning",
         "initial failed import never retried":
             "failed road refreshes keep the network log once per reason and recover next interval",
+        "failed fingerprint read again":
+            "import failure with an unchanged fingerprint reads once, with a changed fingerprint again",
+        "flush without fresh sample": "save during a flowing load closes at the fresh litres",
+        "wanted cargo dropped": "an empty trailer of unknown type plans its free capacity",
     }
 
 

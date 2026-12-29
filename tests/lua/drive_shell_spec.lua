@@ -29,7 +29,8 @@ local function rig(w)
         getUniqueId = function() return "tractor" end,
         getChildVehicles = function(self) return { self } end,
         getFillUnits = function() return { {} } end,
-        getFillUnitFillType = function() return 1 end,
+        getFillUnitFillType = function() return w.litres > 0 and 1 or 0 end,
+        getFillUnitSupportsFillType = function(_, _, index) return index == 1 end,
         getFillUnitFillLevel = function()
             w.reads = w.reads + 1
             if w.failed then error("lost trailer") end
@@ -61,7 +62,8 @@ local function fixture(options)
         position = { x = 10, z = -20, dirX = 0, dirZ = -1 }, farm = station("Farm", -200) }
     w.vehicle = rig(w)
     w.game = {
-        unknownFillType = 0, fillTypeManager = { getFillTypeByIndex = function() return { name = "WHEAT" } end },
+        unknownFillType = 0, fillTypeManager = { getFillTypeByIndex = function() return { name = "WHEAT" } end,
+            getFillTypeIndexByName = function(_, name) return name == "WHEAT" and 1 or 0 end },
         storageSystem = {
             getLoadingStations = function()
                 w.scans = w.scans + 1
@@ -356,6 +358,15 @@ case("plan needs a current claim two station ids and a cargo reading", function(
     equal(Shell.plan(w.shell), nil, "new epoch needs its own reading")
 end)
 
+case("an empty trailer of unknown type plans its free capacity", function()
+    local w = fixture()
+    local mill = stocked(station("Mill", -400), 13)
+    stocked(w.farm, 325)
+    w.game.storageSystem.getUnloadingStations = function() return { mill } end
+    tick(w)
+    equal(assert(Shell.plan(w.shell)).capacity, 100, "empty trailer space")
+end)
+
 local function frames(w, count)
     for _ = 1, count do -- bound: at most 120 fixture frames
         tick(w, 1 / 60)
@@ -440,7 +451,52 @@ case("save flush updates guidance before another cargo sample", function()
     Shell.flush(w.shell, w.board)
     w.vehicle = nil
     equal(tick(w, 1 / 60).name, "Mill", "saved load")
-    equal(w.reads, 2, "no additional sample")
+    equal(w.reads, 3, "one fresh sample at the flush, none after")
+end)
+
+--- Open a load at the Farm with 40 l and leave the trailer filling to 70 l before the next sample.
+local function flowing(w)
+    w.position.z = -200
+    tick(w)
+    w.litres = 40
+    tick(w, 0.5)
+    w.litres = 70
+end
+
+case("save during a flowing load closes at the fresh litres", function()
+    local w = fixture()
+    flowing(w)
+    Shell.flush(w.shell, w.board)
+    local rows = FaeReceipts.list(Shell.ledger(w.shell))
+    equal(#rows, 1, "closed")
+    equal(rows[1].carrierAfter, 70, "fresh reading")
+    equal(Board.custody(w.board, "a").loaded, 70, "custody")
+end)
+
+case("read fails at save: old reading, no raise", function()
+    local w = fixture()
+    flowing(w)
+    w.failed = true
+    Shell.flush(w.shell, w.board)
+    equal(FaeReceipts.list(Shell.ledger(w.shell))[1].carrierAfter, 40, "last reading")
+    equal(Board.custody(w.board, "a").loaded, 40, "custody")
+end)
+
+case("reload then unload is counted", function()
+    local w = fixture()
+    flowing(w)
+    Shell.flush(w.shell, w.board)
+    local records = assert(FaeReceipts.toRecords(Shell.ledger(w.shell)))
+    w.shell = Shell.new(w.engine, { ledger = assert(FaeReceipts.fromRecords(records, "fae")) })
+    w.position.z = -400
+    tick(w)
+    w.litres = 0
+    tick(w, 0.5)
+    tick(w, 2)
+    local rows = FaeReceipts.list(Shell.ledger(w.shell))
+    equal(#rows, 2, "unload counted")
+    equal(rows[2].kind, "unload", "kind")
+    equal(Board.custody(w.board, "a").delivered, 70, "delivered")
 end)
 
 case("a ground notice follows all three guidance lines", function()
@@ -721,15 +777,46 @@ case("failed road refreshes keep the network log once per reason and recover nex
     equal(#w.logs, beforeLogs + 2, "distinct getter reason logged once")
 
     w.badGetter = nil
-    w.catalog[2] = { closed = true, length = 1, at = function(t) return 10 + 0.2 * t, 0, 50 end }
+    w.catalog[2] = { length = 30000, at = function(t) return 10 + 0.2 * t, 0, 50 end }
     w.order = { 1, 2 }
     tick(w, 10)
-    equal(lines(w)[2], "fae_drive_straight", "build error keeps network")
-    equal(#w.logs, beforeLogs + 3, "distinct build error logged once")
+    equal(lines(w)[2], "fae_drive_straight", "import error keeps network")
+    equal(#w.logs, beforeLogs + 3, "distinct import error logged once")
 
     w.catalog, w.order = {}, {}
     tick(w, 10)
     equal(lines(w)[2], "direct 0", "next interval works cleanly")
+end)
+
+case("import failure with an unchanged fingerprint reads once, with a changed fingerprint again", function()
+    local w = editableFixture({ [1] = { from = { x = 10, z = 0 }, to = { x = 10, z = -200 } } })
+    local reads, realRead, realBuild = 0, FaeRoadImport.read, FaeRoadImport.build
+    FaeRoadImport.read = function(...)
+        reads = reads + 1
+        return realRead(...)
+    end
+    FaeRoadImport.build = function() return nil, "broken build" end
+    local ok, err = pcall(function()
+        tick(w)
+        equal(reads, 1, "initial import read")
+        equal(lines(w)[2], "direct 0", "direct after failed import")
+        tick(w, 10)
+        tick(w, 10)
+        equal(w.builds, 3, "fingerprint checked every ten seconds")
+        equal(reads, 1, "unchanged fingerprint not read again")
+        w.catalog[1] = { from = { x = 11, z = 0 }, to = { x = 11, z = -200 } }
+        tick(w, 10)
+        equal(reads, 2, "changed fingerprint read again")
+        FaeRoadImport.build = realBuild
+        tick(w, 10)
+        equal(reads, 2, "still the failed fingerprint")
+        w.catalog[1] = { from = { x = 10, z = 0 }, to = { x = 10, z = -200 } }
+        tick(w, 10)
+        equal(reads, 3, "next change imports")
+        equal(lines(w)[2], "fae_drive_straight", "roads after the change")
+    end)
+    FaeRoadImport.read, FaeRoadImport.build = realRead, realBuild
+    assert(ok, err)
 end)
 
 Spec.run()

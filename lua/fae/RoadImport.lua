@@ -33,14 +33,16 @@
 -- Two roads that only cross without an end nearby, or pass over each other with a height difference above
 -- `rise`, get no node. Closed splines (and open loops whose ends merge while an interior point lies outside the node)
 -- are split at an interior sample into at least two edges because `RoadGraph.addEdge` refuses an edge from a node to
--- itself; a closed spline wholly inside one join neighbourhood is refused, while an open stub whose points all lie
+-- itself; a closed spline wholly inside one join neighbourhood is left out of the graph and listed in `skipped`,
+-- while an open stub whose points all lie
 -- inside one merged node adds no self-edge. Near searches index ends and nodes in spatial grids of cell size `join`
 -- instead of scanning all pairs. Each edge takes its road's width and height, and its length is the horizontal sum of
 -- its sampled pieces plus the straight distances from the merged `from` and `to` nodes to the piece's own ends (never
 -- below the straight line between the merged nodes). Split roads number their edges `"<id>/1"`, `"<id>/2"`, ..., and
 -- `"both"` adds reverse edges with suffix `"/back"`. `build` returns the graph and `{ nodes, edges, joins,
--- components, isolated, shapes, gaps }`. `joins` counts endpoint merges into existing nodes, `components` counts
--- weakly connected parts by an iterative walk, and `isolated` counts roads that share no node with any other road.
+-- components, isolated, shapes, gaps, skipped }`. `joins` counts endpoint merges into existing nodes, `components`
+-- counts weakly connected parts by an iterative walk, and `isolated` counts roads that share no node with any other
+-- road.
 -- `shapes[edgeId]` holds copied `{ east, north }` points in travel order from node through piece to node, omitting
 -- consecutive duplicates. Each reverse edge has its own reversed copy. `gaps` lists `{ from, to, metres }` once
 -- per distinct node pair with ends within both limits, sorted by node number. The shortest such horizontal
@@ -678,6 +680,7 @@ local function sliceRoad(pts, splits)
 end
 
 --- Split at nearby open ends and subdivide loops, including those cut off by a road meeting its own interior.
+-- A closed road wholly inside one join radius gets `false` instead of pieces and a `{ id, reason }` entry in `skipped`.
 local function splitAllRoads(roads, cfg)
     local ends, endGrid = {}, {}
     for index = 1, #roads do -- bound: #roads <= RoadImport.MAX_ROADS
@@ -687,7 +690,7 @@ local function splitAllRoads(roads, cfg)
             indexEnd(ends, endGrid, index, road.points, #road.points, -1, cfg.join)
         end
     end
-    local allPieces, seen, stamp = {}, {}, 0
+    local allPieces, skipped, seen, stamp = {}, {}, {}, 0
     for rIndex = 1, #roads do -- bound: #roads <= RoadImport.MAX_ROADS
         local road = roads[rIndex]
         local splits, selfMeeting = {}, false
@@ -705,11 +708,10 @@ local function splitAllRoads(roads, cfg)
             end
         end
         local ok, reason = ensureLoopSplit(road, splits, cfg)
+        local pieces = ok and sliceRoad(road.points, splits)
         if not ok then
-            return nil, reason
-        end
-        local pieces = sliceRoad(road.points, splits)
-        if selfMeeting then
+            skipped[#skipped + 1] = { id = road.id, reason = reason }
+        elseif selfMeeting then
             -- Only the outer pieces touch the original ends. Split the last first to keep the first index stable.
             for _, index in ipairs({ #pieces, 1 }) do -- bound: two outer pieces
                 local extra = {}
@@ -726,7 +728,7 @@ local function splitAllRoads(roads, cfg)
         end
         allPieces[rIndex] = pieces
     end
-    return allPieces
+    return allPieces, skipped
 end
 
 --- Find the nearest eligible first member and the closest end of each nearby node in the same grid pass.
@@ -942,8 +944,10 @@ end
 
 --- Build a `FaeRoadGraph` for `mapId` from `roads` using `options = { frame, join = 2, rise = 2, direction }`.
 -- An open end can split its own interior within join and rise only beyond join metres of driving from that end.
--- Nearby opposite ends use the loop rule. Returns `nil` and the reason on failure, otherwise
--- `graph, { nodes, edges, joins, components, isolated, shapes, gaps }`. Each `shapes[edgeId]` is a separate list of
+-- Nearby opposite ends use the loop rule. A closed road wholly inside one join radius is left out and listed in
+-- `skipped` as `{ id, reason }`. Returns `nil` and the reason on failure, otherwise
+-- `graph, { nodes, edges, joins, components, isolated, shapes, gaps, skipped }`. Each `shapes[edgeId]` is a separate
+-- list of
 -- copied `{ east, north }` points from node to node in travel order without consecutive duplicates. `gaps` lists
 -- `{ from, to, metres }` in node number order once per unmerged pair, using the closest ends within join and rise.
 function RoadImport.build(mapId, roads, options)
@@ -959,18 +963,17 @@ function RoadImport.build(mapId, roads, options)
     if converted == nil then
         return nil, convReason
     end
-    local allPieces, splitReason = splitAllRoads(converted, cfg)
-    if allPieces == nil then
-        return nil, splitReason
-    end
+    local allPieces, skipped = splitAllRoads(converted, cfg)
     local nodeGrid, roadNodeSets = {}, {}
     local state = { joins = 0, adj = {}, nodeOrder = {}, shapes = {}, gaps = {}, gapByPair = {} }
     for rIndex = 1, #converted do -- bound: #converted <= RoadImport.MAX_ROADS
-        roadNodeSets[rIndex] = {}
-        local ok, reason = addRoadPieces(graph, converted[rIndex], allPieces[rIndex],
-            nodeGrid, state, roadNodeSets[rIndex], cfg)
-        if not ok then
-            return nil, reason
+        if allPieces[rIndex] then
+            local nodes = {}
+            roadNodeSets[#roadNodeSets + 1] = nodes
+            local ok, reason = addRoadPieces(graph, converted[rIndex], allPieces[rIndex], nodeGrid, state, nodes, cfg)
+            if not ok then
+                return nil, reason
+            end
         end
     end
     local components, isolated = countTopology(state, roadNodeSets)
@@ -988,6 +991,7 @@ function RoadImport.build(mapId, roads, options)
         isolated = isolated,
         shapes = state.shapes,
         gaps = state.gaps,
+        skipped = skipped,
     }
 end
 

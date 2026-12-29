@@ -332,9 +332,10 @@ function BoardView.text(reason, translate)
 end
 
 --- Return one job's fields as strings, translating the player and any helper: claimant.
+-- A joined client (view.send set) does not know its own claimant, so it shows every player claimant as stored.
 local function jobRow(view, job, translate)
     local claimant = job.claimant or "-"
-    if job.claimant == view.claimant then
+    if job.claimant == view.claimant and not view.send then
         claimant = BoardView.text("fae_claimant_player", translate)
     elseif string.sub(claimant, 1, #HELPER) == HELPER then
         claimant = BoardView.text("fae_claimant_helper", translate)

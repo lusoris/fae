@@ -61,10 +61,13 @@ VIEW_MUTANTS = (
     ("helper claimant untranslated", 'elseif string.sub(claimant, 1, #HELPER) == HELPER then', "elseif false then"),
     ("helper matched past prefix", "string.sub(claimant, 1, #HELPER) == HELPER",
      "string.find(claimant, HELPER, 1, true) ~= nil"),
+    ("client labels the host as you", "job.claimant == view.claimant and not view.send",
+     "job.claimant == view.claimant"),
 )
 
 # The spec case each mutant must fail, by mutant name.
 VIEW_CASES = {
+    "client labels the host as you": "host claim and own claim in a client view",
     "selection not clamped at the end": "the selection stays inside the job count",
     "finished job stepped": "act takes a job one step per call and refuses a finished one",
     "epoch ignored": "act uses the current claim epoch of a job claimed before",

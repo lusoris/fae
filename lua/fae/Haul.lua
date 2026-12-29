@@ -5,7 +5,8 @@
 -- Keep the settled reading through small steps. Close a transfer on settling, departure, reversal,
 -- chain change or flush. A new trip or claim discards pending observations, never the ledger.
 -- Ground tipping leaves no receipt. Disputes stay in the ledger without changing custody. Counted
--- receipts retain full readings even if custody is capped or the board refuses an update.
+-- receipts retain full readings even if custody is capped or the board refuses an update. A counted
+-- load or unload starts a claimed job; a giveBack does not.
 -- Game quantisation is unknown until a game run. Defaults are one litre and two seconds.
 -- Load JobBoard and Receipts first. source() defines FaeHaul and dofile also returns it.
 
@@ -47,7 +48,7 @@ local function custody(haul, board, job, entry)
     local ok, problem = Board.recordCustody(board, job.id, entry.claimant, entry.epoch, {
         loaded = loaded, delivered = delivered, carrier = loaded > 0 and entry.carrier or nil,
     })
-    if ok and job.state == "claimed" and entry.kind == "load" then
+    if ok and job.state == "claimed" and entry.kind ~= "giveBack" then
         ok, problem = Board.start(board, job.id, entry.claimant, entry.epoch)
     end
     if ok and delivered >= job.quantity - 0.5 then

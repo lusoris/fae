@@ -11,7 +11,8 @@
 -- Version 2 saves the board and delivery receipts under one checksum. Version 1 (0.1.0) loads with an
 -- empty ledger and upgrades on the next save. Both files keep their own board and receipts together
 -- through read-back, recovery and restoration. Saving flushes any open transfer first. If flushing
--- raises, the error is logged and saving continues.
+-- raises, the error is logged and saving continues. A hand back or a step on the board (dialog button or key) and
+-- guidance becoming unavailable flush the trip first too; a client never flushes.
 --
 -- Hosts load and save the job board with the savegame. All players open it as a menu dialog through
 -- lua/fae/BoardDialog.lua (mod/gui/FaeProfiles.xml and mod/gui/FaeBoardDialog.xml) when the game's GUI classes are
@@ -561,6 +562,13 @@ local function writeChecked(state, path)
     return written, reason, stored
 end
 
+--- Close the trip's open transfer on the host or offline, logging a raise; a client never flushes.
+local function flushTrip(state)
+    if state ~= nil and not state.client and state.drive and state.view then
+        guarded("flushing the current transfer", DriveShell.flush, state.drive, state.view.board)
+    end
+end
+
 --- A client save leaves files and notices alone. Hosts and offline players flush and save the board.
 -- At each career save the game passes a new empty folder (tempsavegame), puts it
 -- in place of the savegame folder afterwards, and moves the old folder to savegameBackup. When `state.view` is nil
@@ -587,9 +595,7 @@ local function save(missionInfo)
         state.notice = NOT_LOADED
         return
     end
-    if state.drive then
-        guarded("flushing the current transfer", DriveShell.flush, state.drive, state.view.board)
-    end
+    flushTrip(state)
     if not state.canSave then
         state.notice = SAVE_OFF
         return
@@ -769,6 +775,23 @@ local function addFromBoard(view)
     return add(view)
 end
 
+--- Close a settling transfer, then run the next step. The transfer itself can start or finish the selected job;
+-- that was the step the player asked for, so no further step follows.
+local function stepJob(view)
+    local before = BoardView.nextStep(view)
+    flushTrip(Mod.state)
+    if BoardView.nextStep(view) ~= before then
+        return true
+    end
+    return BoardView.act(view)
+end
+
+--- Close a settling transfer, then hand the job back. A job this finished is no longer held and is refused.
+local function releaseJob(view)
+    flushTrip(Mod.state)
+    return BoardView.release(view)
+end
+
 --- Select `index` on the live view and run `fn(view)`, storing any refusal on the view's message line.
 local function actAt(index, fn)
     local view = currentView()
@@ -864,8 +887,8 @@ local function dialogHooks()
         end,
         message = dialogMessage,
         labels = dialogLabels,
-        act = function(index) actAt(index, BoardView.act) end,
-        release = function(index) actAt(index, BoardView.release) end,
+        act = function(index) actAt(index, stepJob) end,
+        release = function(index) actAt(index, releaseJob) end,
         add = dialogAdd,
         clear = clearAt,
         opened = function()
@@ -1085,8 +1108,8 @@ local ACTIONS = {
     { "FAE_BOARD_TOGGLE", BoardView.toggle },
     { "FAE_BOARD_UP", function(view) return BoardView.move(view, -1) end },
     { "FAE_BOARD_DOWN", function(view) return BoardView.move(view, 1) end },
-    { "FAE_BOARD_ACT", BoardView.act },
-    { "FAE_BOARD_RELEASE", BoardView.release },
+    { "FAE_BOARD_ACT", stepJob },
+    { "FAE_BOARD_RELEASE", releaseJob },
     { "FAE_BOARD_ADD", addFromBoard },
     { "FAE_BOARD_CLEAR", BoardView.clear },
     { "FAE_HELPER" },
@@ -1350,6 +1373,7 @@ local function update(dt)
     state.now = state.now + seconds
     if not guidanceAvailable() then
         if state.drive then
+            flushTrip(state)
             DriveShell.clear(state.drive)
             removeMarker(state)
         end

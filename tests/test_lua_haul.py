@@ -27,6 +27,8 @@ DEFECTS = (
      "flush splits a continuous load without duplication"),
     ("start missing", "ok, problem = Board.start(board, job.id, entry.claimant, entry.epoch)", "ok = true",
      "a full drive records both changes and finishes"),
+    ("unload never starts", 'entry.kind ~= "giveBack"', 'entry.kind == "load"',
+     "unload completing a claimed job starts and finishes it"),
     ("custody not capped", "entry.carrierAfter, job.quantity - delivered", "entry.carrierAfter",
      "overfill caps custody only"),
     ("preclaim cargo counted", "math.min(totals.onCarrier, litres)", "litres",

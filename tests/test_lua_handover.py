@@ -19,8 +19,6 @@ DEFECTS = (
      "wrong driver and every refusal before start leave records equal"),
     ("lost rollback epoch", "return nil, why, returned", "return nil, why",
      "failed start stops before returning a fresh player epoch"),
-    ("poll beats manual", "seen and seen.manual == true", "false",
-     "manual wins over ended even on a claimed job"),
     ("no handback", "Board.handBack(h.board, t.job, t.claimant, t.epoch)", "true",
      "giveBack revokes rights before stop and never reclaims"),
     ("reason discarded", "h.reason = why", "h.reason = nil",

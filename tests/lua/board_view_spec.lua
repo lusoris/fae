@@ -373,6 +373,19 @@ case("board row and text line translate a helper claimant prefix only", function
         "embedded helper line")
 end)
 
+case("host claim and own claim in a client view", function()
+    local view = viewWith(3)
+    assert(Board.claim(view.board, "job-1", "player"))
+    assert(Board.claim(view.board, "job-2", "player:1"))
+    assert(Board.claim(view.board, "job-3", "helper:native"))
+    expectEqual(assert(View.rows(view, tr))[1].claimant, "<fae_claimant_player>", "local view labels its own claim")
+    view.send = function() return true end
+    local rows = assert(View.rows(view, tr))
+    expectEqual(rows[1].claimant, "player", "host claim shown raw on a client")
+    expectEqual(rows[2].claimant, "player:1", "own claim shown raw on a client")
+    expectEqual(rows[3].claimant, "<fae_claimant_helper>", "helper still translated on a client")
+end)
+
 case("rows return all jobs in board order with six string fields", function()
     expectEqual(#assert(View.rows(viewWith(0), tr)), 0, "empty rows")
     local one = viewWith(1)

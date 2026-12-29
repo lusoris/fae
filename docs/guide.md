@@ -147,7 +147,8 @@ Within 40 metres of the matched source station, the guidance line changes to
 of the source station, FAE reads the cargo in your vehicle and coupled trailers
 twice a second. When you load more than 1 litre and the reading stays steady
 for 2 seconds (or you drive past 60 metres), FAE records a load receipt. If the
-job was still `claimed`, that counted load moves it to `active` by itself.
+job was still `claimed`, that counted load (or a counted unload, after you
+claimed the job again with cargo still aboard) moves it to `active` by itself.
 
 Once your load fills the trailer, covers what the job needs, or leaves 60
 metres from the source, the map marker moves to the destination and the
@@ -160,7 +161,11 @@ source station reduces your counted load again.
 If you need to put a `claimed` or `active` job aside, activate **Hand back**
 (or `Left Ctrl + Backspace` on the fallback text board). That returns the job
 to `open` with `-` as its claimant, clears guidance and the map marker, and
-keeps any receipts already recorded so you can claim the job again later.
+keeps any receipts already recorded so you can claim the job again later. If a
+load or unload is still settling when you hand back (or press the next step),
+FAE first records it as a receipt at the litres aboard at that moment, so
+cargo that went on or off in those last seconds still counts. When that receipt
+already starts or finishes the job, the button takes no further step.
 
 ### 5. Unload and finish the job
 

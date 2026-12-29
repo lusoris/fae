@@ -97,7 +97,11 @@ where `start` refuses a job whose custody was recorded under an earlier claim
 until fresh custody is recorded). `BoardView` (`lua/fae/BoardView.lua`) uses
 local claimant `"player"` (`you` / `du`), translates any `"helper:*"` claimant
 to `helper` / `Helfer`, displays any other claimant by name, and binds no key
-to `cancel`. `Handover` (`lua/fae/Handover.lua`) uses `handOff` between
+to `cancel`. A joined client's view does not know which `"player:<serial>"`
+claimant is its own, so it labels no claim `you` / `du`: the host's claim shows
+as `player` and the client's own claim as its raw `player:<serial>` value,
+because no text key for another player's claim exists. `Handover`
+(`lua/fae/Handover.lua`) uses `handOff` between
 `"player"` and `"helper:autodrive"` or `"helper:native"` and calls
 `releaseClaimant` on load,
 `SharedBoard` (`lua/fae/SharedBoard.lua`) calls `releaseClaimant` for departed
@@ -145,12 +149,18 @@ with direct compass bearings. While a guided trip is held, `DriveShell`
 compares `RoadImport.fingerprint` every `10` s of tick time and before planning
 when a trip is picked up again after an idle period (making no spline calls
 while idle). Equal fingerprints leave the graph untouched. Changed fingerprints
-(and retries after a failed initial import) run `RoadImport.read`,
+(and retries after a failed import) run `RoadImport.read`,
 `RoadImport.build` and `Guidance.index` in one protected call and log
-`FAE: roads <R>, nodes <N>, edges <E>, components <C>, skipped <S>, gaps <G>`.
+`FAE: roads <R>, nodes <N>, edges <E>, components <C>, skipped <S>, gaps <G>`,
+where `<S>` counts splines `RoadImport.read` skipped plus closed roads
+`RoadImport.build` left out because they lie wholly within one join radius
+(each listed in the build stats `skipped` with its id and reason).
 If a refresh fails while a road network is already loaded, `DriveShell` keeps
 that network, logs `FAE: road import failed, keeping current roads: <reason>`
-once per distinct reason, and retries at the next `10` s interval.
+once per distinct reason. A failed import remembers its fingerprint and is
+tried again only when the fingerprint changes; a failure before any
+fingerprint is read (for example an unreadable spline list) retries at the next
+`10` s interval.
 
 When a rebuild succeeds, `RoadImport.closeChanged` (`lua/fae/RoadImport.lua`)
 indexes the new directed edges by first and last map point and closes on the
@@ -309,7 +319,8 @@ numbered `<jobId>/1`, `<jobId>/2`, and so on:
   `active`.
 - **`unload`:** carrier litres decrease by more than `1.0` l (`tolerance`)
   within `60` m of `destination` (checked before `source` if both lie within
-  `60` m). Adds to ledger `delivered` and reduces `onCarrier`.
+  `60` m). Adds to ledger `delivered` and reduces `onCarrier`. A job that is
+  still `claimed` is started first, as for a `load`.
 - **`giveBack`:** carrier litres decrease by more than `1.0` l (`tolerance`)
   within `60` m of `source` (while outside `60` m of `destination`). Reduces
   ledger `loaded` and `onCarrier` without adding to `delivered`.
@@ -318,8 +329,13 @@ An open transfer closes and writes a receipt when carrier litres stay unchanged
 for `2.0` s (`settle`), when the vehicle leaves `60` m of that station (or the
 station name changes), when the cargo change reverses direction, when the root
 `carrier` or coupled `chain` ID list changes (closing against the old chain
-before rebasing), or when `DriveShell.flush` runs before a career save or
-helper handover/exit (`lua/fae/Haul.lua`, `lua/fae/DriveShell.lua`).
+before rebasing), or when `DriveShell.flush` runs before a career save, a
+helper handover/exit, a **Hand back** or next step on the board (menu dialog
+button or key, on the host or offline only), or the clearing of guidance when
+its game names become unavailable (`lua/fae/Haul.lua`, `lua/fae/DriveShell.lua`,
+`lua/fae/FaeMod.lua`). `DriveShell.flush` first takes one fresh position and
+cargo sample, so a flowing load closes at the litres aboard at that moment; a
+failed or missing read closes the transfer at the last half-second reading.
 
 When before-and-after station stock readings exist at the same station and
 agree with the carrier change within `1.0` l (`tolerance`), the receipt is
@@ -330,9 +346,12 @@ or readable storages), the receipt is `observed` with `quantity = carrierChange`
 `JobBoard.recordCustody` (`lua/fae/Haul.lua`), clamping job `delivered` and
 `loaded` to `job.quantity` while keeping full readings in the ledger. When
 `delivered >= job.quantity - 0.5` on an `active` job, `lua/fae/Haul.lua` calls
-`JobBoard.finish` and `lua/fae/DriveShell.lua` clears guidance and the marker
-(if the job was still `claimed` during an `unload`, `recordCustody` updates
-`custodyEpoch` so **Start** and **Finish** can be used on the board).
+`JobBoard.finish` and `lua/fae/DriveShell.lua` clears guidance and the marker.
+A counted `load` or `unload` on a job that is still `claimed` (for example
+after a hand back and a new claim with cargo still aboard) records custody
+under the present claim and starts the job first, so an `unload` that
+completes it also finishes it; a counted `giveBack` records custody and leaves
+the job `claimed` (`lua/fae/Haul.lua`).
 
 ### Partial unload and repeat trips
 
@@ -475,7 +494,11 @@ dialog refuses with `fae_shared_taken` (`lua/fae/SharedBoard.lua`);
 - `DriveShell.plan` (`lua/fae/DriveShell.lua`) has resolved both `source` and
   `destination` with non-empty placeable unique IDs
   (`owningPlaceable:getUniqueId()`), taken at least one cargo reading, and
-  measured total capacity `carried + free > 0` for `job.cargo`. `AutoShell`
+  measured total capacity `carried + free > 0` for `job.cargo`. An empty fill
+  unit reports the game's unknown fill type; it adds its free capacity for
+  `job.cargo` only when `getFillUnitSupportsFillType(unit, fillType)` is true
+  (a missing function adds nothing), so a fuel tank never counts
+  (`lua/fae/GameCargo.lua`). `AutoShell`
   sets `trips = max(1, ceil((quantity - delivered) / totalCapacity))`. The
   native helper enables `loopingParameter` when `trips > 1` (`lua/fae/AutoShell.lua`,
   `lua/fae/HelperDriver.lua`).
@@ -539,7 +562,9 @@ on a client shows `Only the host can use the helper so far`
 (`fae_notice_host_only`). Board snapshots sent by the host carry
 `receiptCount = 0`; receipts stay on the host (`lua/fae/SharedBoard.lua`). When
 `g_currentMission.userManager:getUserByUserId` reports a joined player gone
-(`lua/fae/BoardEvents.lua`) or when the host loads a saved board from disk
+(leave detection looks up the user id the client itself sent in its first
+`"hello"`, `lua/fae/BoardEvents.lua`) or when the host loads a saved board
+from disk
 (`SharedBoard.reopen` in `lua/fae/FaeMod.lua`), all `claimed` and `active` jobs
 held by `"player:*"` return to `open` (`releaseReason = "handBack"`).
 
@@ -595,7 +620,10 @@ client’s board message line (`lua/fae/BoardEvents.lua`, `lua/fae/FaeMod.lua`):
   setting `fae_notice_no_answer` (`lua/fae/FaeMod.lua`).
 - **Host sync and leave checks:** broadcasts host board changes at most once
   per `1` s and checks `userManager:getUserByUserId` every `2` s while peers
-  are connected (`lua/fae/BoardEvents.lua`).
+  are connected (`lua/fae/BoardEvents.lua`). A change counts when the job count
+  or a job's id, `state`, `claimant` or `claimEpoch` differs
+  (`lua/fae/SharedBoard.lua`); a custody change alone (`loaded`, `delivered`,
+  `carrier`) is not sent until one of those changes.
 
 ## Limits and number rules
 

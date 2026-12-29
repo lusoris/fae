@@ -24,7 +24,8 @@ local function engine(w)
         getUniqueId = function() return "tractor" end,
         getChildVehicles = function(self) return { self } end,
         getFillUnits = function() return { {} } end,
-        getFillUnitFillType = function() return 1 end,
+        getFillUnitFillType = function() return w.litres > 0 and 1 or 0 end,
+        getFillUnitSupportsFillType = function(_, _, index) return index == 1 end,
         getFillUnitFillLevel = function() return w.litres end,
         getFillUnitFreeCapacity = function() return w.capacity - w.litres end,
         position = { x = 10, z = -200 },
@@ -145,6 +146,16 @@ case("helper delivers while the player walks away", function()
     finished(w)
     tick(w)
     equal(w.stops, 1, "still stopped")
+end)
+
+case("helper toggle accepts an empty trailer end to end", function()
+    local w = fixture()
+    tick(w, 0)
+    equal(w.litres, 0, "empty trailer")
+    equal(assert(Shell.plan(w.shell)).capacity, 100, "free space of the empty trailer")
+    equal(toggle(w), true, "helper accepted")
+    equal(w.checked.trips, 1, "one trip for 100 l")
+    equal(w.job.claimant, "helper:native", "handoff")
 end)
 
 case("ended before the last sample still delivers", function()

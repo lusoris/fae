@@ -2101,7 +2101,8 @@ local function stubDrive(w)
         getDischargeState = function() return w.discharge end,
         getChildVehicles = function(self) return { self } end,
         getFillUnits = function() return { {} } end,
-        getFillUnitFillType = function() return 1 end,
+        getFillUnitFillType = function() return w.litres > 0 and 1 or 0 end,
+        getFillUnitSupportsFillType = function(_, _, index) return index == 1 end,
         getFillUnitFreeCapacity = function() return 100 - w.litres end,
         getFillUnitFillLevel = function()
             w.samples = w.samples + 1
@@ -2128,7 +2129,8 @@ local function stubDrive(w)
     getUserAttribute = function() return nil end
     FillType = { UNKNOWN = 0 }
     Dischargeable = { DISCHARGE_STATE_GROUND = 42 }
-    g_fillTypeManager = { getFillTypeByIndex = function() return { name = "Wheat" } end }
+    g_fillTypeManager = { getFillTypeByIndex = function() return { name = "Wheat" } end,
+        getFillTypeIndexByName = function(_, name) return name == "Wheat" and 1 or 0 end }
     local function station(name, z)
         return { supportedFillTypes = { true }, getName = function() return name end,
             getAITargetPositionAndDirection = function() return 30, z end }
@@ -2229,6 +2231,82 @@ case("a raising flush is logged and saving continues", function()
     expectEqual(w.mod.state.notice, nil, "saved")
     expectEqual(w.files[PATH]["faeJobBoard#receiptCount"], 0, "ledger saved")
     expectEqual(w.files[PATH]["faeJobBoard#jobCount"], 1, "job saved")
+end)
+
+--- Start a load at North that has not settled yet: 25 l aboard, no receipt, board open.
+local function settlingLoad(textBoard)
+    local w = driveWorld(textBoard and noGui or nil)
+    sampleAt(w, -200, 0)
+    sampleAt(w, -200, 25)
+    expectEqual(#Receipts.list(w.mod.state.ledger), 0, "still settling")
+    press(w, "FAE_BOARD_TOGGLE")
+    return w
+end
+
+--- Deliver all 50 l to South without letting the unload settle; a second open job k waits below job j.
+local function finalSettle(textBoard)
+    local w = driveWorld(textBoard and noGui or nil)
+    local board = w.mod.state.view.board
+    assert(Board.add(board, { id = "k", source = "North", destination = "South", cargo = "Wheat", quantity = 5 }))
+    sampleAt(w, -200, 0)
+    sampleAt(w, -200, 50, true)
+    sampleAt(w, 250, 50)
+    sampleAt(w, 250, 0)
+    expectEqual(Board.get(board, "j").state, "active", "unload still settling")
+    press(w, "FAE_BOARD_TOGGLE")
+    return w, board
+end
+
+case("hand back during a settling load records the receipt, dialog and key", function()
+    for _, textBoard in ipairs({ false, true }) do -- bound: dialog and text board
+        local w = settlingLoad(textBoard)
+        if textBoard then press(w, "FAE_BOARD_RELEASE") else w.gui.current:onClickRelease() end
+        expectEqual(Board.get(w.mod.state.view.board, "j").state, "open", "handed back")
+        expectHaul(w, 25, 0, 1)
+    end
+end)
+
+case("start during a settling load starts the job and goes no further, dialog and key", function()
+    for _, textBoard in ipairs({ false, true }) do -- bound: dialog and text board
+        local w = settlingLoad(textBoard)
+        expectEqual(Board.get(w.mod.state.view.board, "j").state, "claimed", "not started yet")
+        if textBoard then press(w, "FAE_BOARD_ACT") else w.gui.current:onClickAct() end
+        expectEqual(Board.get(w.mod.state.view.board, "j").state, "active", "started, not finished")
+        expectHaul(w, 25, 0, 1)
+    end
+end)
+
+case("finish during the final settle", function()
+    local w, board = finalSettle(true)
+    press(w, "FAE_BOARD_ACT")
+    expectEqual(Board.get(board, "j").state, "finished", "finished by the delivery")
+    expectHaul(w, 50, 50, 2)
+end)
+
+case("flush finishes the job, then the action", function()
+    for _, button in ipairs({ "onClickAct", "onClickRelease" }) do -- bound: two board buttons
+        local w, board = finalSettle(false)
+        local dialog = assert(w.gui.current, "dialog")
+        dialog[button](dialog)
+        expectEqual(Board.get(board, "j").state, "finished", button .. " finished job kept")
+        expectEqual(Board.get(board, "k").state, "open", button .. " other job untouched")
+        expectEqual(Board.get(board, "k").claimant, nil, button .. " other job unclaimed")
+        local reason = button == "onClickRelease" and "fae_reason_not_held" or nil
+        expectEqual(w.mod.state.view.message, reason, button .. " refusal")
+        expectHaul(w, 50, 50, 2)
+    end
+end)
+
+case("guidance lost during a settling unload", function()
+    local w = driveWorld()
+    sampleAt(w, -200, 0)
+    sampleAt(w, -200, 50, true)
+    sampleAt(w, 250, 50)
+    sampleAt(w, 250, 20)
+    getSplineLength = nil
+    w.mod:update(16)
+    expectEqual(FaeDriveShell.target(w.mod.state.drive), nil, "guidance cleared")
+    expectHaul(w, 50, 30, 2)
 end)
 
 --- The 0.1.0 checksum for two zero counts, with no ledger fields.
@@ -2715,7 +2793,8 @@ local function attachHelperStationsAndVehicles(w)
         rootNode = 99, getUniqueId = function() return "pickup" end,
         getChildVehicles = function(self) return { self } end,
         getFillUnits = function() return { {} } end,
-        getFillUnitFillType = function() return 1 end,
+        getFillUnitFillType = function() return 0 end,
+        getFillUnitSupportsFillType = function(_, _, index) return index == 1 end,
         getFillUnitFreeCapacity = function() return 100 end,
         getFillUnitFillLevel = function() return 0 end,
     }
@@ -4015,6 +4094,31 @@ case("client add act release and clear each wait for a server board", function()
     expectEqual(#Board.list(view.board), 1, "pending clear")
     publish(w)
     expectEqual(#dialog.jobList.cells, 0, "cleared")
+end)
+
+case("a client board action never flushes", function()
+    local w = clientWorld()
+    w.mod:update(16)
+    request(w, "hello")
+    addJob(w)
+    request(w, "add")
+    publish(w)
+    local flushes, flush = 0, FaeDriveShell.flush
+    FaeDriveShell.flush = function(...)
+        flushes = flushes + 1
+        return flush(...)
+    end
+    local ok, problem = pcall(function()
+        w.gui.current:onClickAct()
+        request(w, "claim")
+        publish(w)
+        w.gui.current:onClickRelease()
+        request(w, "handBack")
+    end)
+    FaeDriveShell.flush = flush
+    assert(ok, problem)
+    expectEqual(flushes, 0, "no flush on a client")
+    expectEqual(w.mod.state.drive, nil, "no trip on a client")
 end)
 
 case("a host refusal appears on the open client message line", function()

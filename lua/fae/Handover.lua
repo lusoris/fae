@@ -124,15 +124,13 @@ function Handover.giveBack(h)
     return exit(h, nil, AUTO .. "returned")
 end
 
---- Return idle, driving or stopping and the last exit reason. Manual input takes priority over polling.
-function Handover.tick(h, seen)
+--- Return idle, driving or stopping and the last exit reason.
+function Handover.tick(h)
     if h.state == "stopping" then
         stop(h, h.reason)
     elseif h.state == "driving" then
         if not held(h) then
             stop(h, AUTO .. "stale")
-        elseif seen and seen.manual == true then
-            Handover.takeOver(h, seen.claimant)
         else
             local ok, state, detail = pcall(h.driver.poll, copy(h.token))
             if not ok or state ~= "driving" or not held(h) then

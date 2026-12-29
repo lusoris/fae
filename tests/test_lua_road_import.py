@@ -65,6 +65,11 @@ IMPORT_MUTANTS = (
         "    if true then\n",
     ),
     (
+        "tiny closed road fails the map",
+        "            skipped[#skipped + 1] = { id = road.id, reason = reason }\n",
+        "            return nil, reason\n",
+    ),
+    (
         "length without start end piece",
         "    local total = startDist + 0.0\n",
         "    local total = 0.0\n",
@@ -248,6 +253,8 @@ IMPORT_CASES = {
         "T junction splits the through road and routes across the split, while bare crossings do not join",
     "closed loop split dropped":
         "closed ring splits into at least two edges and routes around the loop",
+    "tiny closed road fails the map":
+        "map with one tiny closed road plus good roads",
     "length without start end piece":
         "crossroad of four ends merges into one centre node and routes with end pieces included",
     "length without finish end piece":

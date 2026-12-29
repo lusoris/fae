@@ -379,8 +379,29 @@ case("closed ring splits into at least two edges and routes around the loop", fu
 
     local tiny = { { id = "dot", points = { pt(0, 0, 0), pt(0.5, 0, 0), pt(0, 0, 0) },
         width = 6, height = 10, closed = true } }
-    expectRefused("within one join radius", RoadImport.build("map-1", tiny,
+    local _, tinyReport = assert(RoadImport.build("map-1", tiny,
         { frame = fixtureFrame(), direction = "forward", join = 2 }))
+    expectEqual(tinyReport.edges, 0, "tiny closed spline adds no edge")
+    expectEqual(tinyReport.skipped[1].id, "dot", "tiny closed spline skipped")
+    assert(tinyReport.skipped[1].reason:find("within one join radius", 1, true), "skip reason")
+end)
+
+case("map with one tiny closed road plus good roads", function()
+    local roads = {
+        { id = "a", points = { pt(0, 0, 0), pt(50, 0, 0) }, width = 6, height = 10 },
+        { id = "dot", points = { pt(200, 0, 0), pt(200.5, 0, 0), pt(200, 0, 0) }, width = 6, height = 10,
+            closed = true },
+        { id = "b", points = { pt(50, 0, 0), pt(50, 0, 40) }, width = 6, height = 10 },
+    }
+    local graph, report = assert(RoadImport.build("map-1", roads, { frame = fixtureFrame(), direction = "forward" }))
+    expectEqual(report.nodes .. "," .. report.edges .. "," .. report.components .. "," .. report.isolated,
+        "3,2,1,0", "good roads kept")
+    expectEqual(#report.skipped, 1, "one skipped road")
+    expectEqual(report.skipped[1].id, "dot", "skipped id")
+    assert(report.skipped[1].reason:find("within one join radius", 1, true), "skipped reason")
+    local _, clean = assert(RoadImport.build("map-1", { roads[1], roads[3] },
+        { frame = fixtureFrame(), direction = "forward" }))
+    expectEqual(#clean.skipped, 0, "nothing skipped without the tiny road")
 end)
 
 case("both directions adds reverse /back edges while forward only refuses the way back", function()

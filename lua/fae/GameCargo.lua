@@ -252,30 +252,40 @@ local function listSize(list, limit, what)
     return size
 end
 
-local function addUnits(result, vehicle, game)
+local function addFree(result, vehicle, i, index, name)
+    local free = litres(call(vehicle, "getFillUnitFreeCapacity", i, index), "free capacity")
+    result.free[name] = finite((result.free[name] or 0) + free, "total free capacity")
+end
+
+--- An empty unit reports the unknown type. It adds free capacity only for the wanted cargo it supports.
+local function addUnits(result, vehicle, game, wanted)
     assert(type(vehicle) == "table" or type(vehicle) == "userdata", "invalid vehicle")
     if vehicle.getFillUnits == nil then
         return
     end
     local units = call(vehicle, "getFillUnits")
+    local supports = wanted and type(vehicle.getFillUnitSupportsFillType) == "function"
     for i = 1, listSize(units, MAX_UNITS, "fill units") do -- bound: MAX_UNITS
         local level = litres(call(vehicle, "getFillUnitFillLevel", i), "fill level")
         local index = call(vehicle, "getFillUnitFillType", i)
         if index ~= game.unknownFillType then
             local name = cargoName(game, index)
-            local free = litres(call(vehicle, "getFillUnitFreeCapacity", i, index), "free capacity")
-            result.free[name] = finite((result.free[name] or 0) + free, "total free capacity")
+            addFree(result, vehicle, i, index, name)
             if level > 0 then
                 result.byCargo[name] = finite((result.byCargo[name] or 0) + level, "total fill level")
             end
+        elseif supports and call(vehicle, "getFillUnitSupportsFillType", i, wanted.index) then
+            addFree(result, vehicle, i, wanted.index, wanted.name)
         end
     end
 end
 
-local function readCarried(vehicle, game)
+local function readCarried(vehicle, game, cargo)
     local carrier = call(vehicle, "getUniqueId")
     assert(isText(carrier), "missing carrier id")
     local result = { carrier = carrier, byCargo = {}, free = {} }
+    local index = cargo ~= nil and GameCargo.fillType(game, cargo)
+    local wanted = index and { name = cargo, index = index }
     local ids, included = {}, {}
     if game.groundDischarge ~= nil then
         result.ground = false
@@ -285,7 +295,7 @@ local function readCarried(vehicle, game)
         local child = children[i]
         if not seen[child] then
             seen[child] = true
-            addUnits(result, child, game)
+            addUnits(result, child, game, wanted)
             local id = child == vehicle and carrier or call(child, "getUniqueId")
             assert(isText(id), "missing vehicle id")
             if not included[id] then
@@ -301,12 +311,15 @@ local function readCarried(vehicle, game)
     return result
 end
 
---- Count each vehicle once. Unknown types add nothing. Empty units of known type still add free capacity.
+--- Count each vehicle once. Empty units of known type still add free capacity. A unit of unknown type (the game's
+-- empty unit) adds free capacity for the optional wanted engine cargo name only when
+-- getFillUnitSupportsFillType(i, index) is truthy; without that method, without a resolvable wanted cargo or for
+-- a unit that does not support it, the unit adds nothing.
 -- Chain joins distinct vehicle ids in sorted order. Ground reports any ground discharge or nil without the constant.
 -- Every counted vehicle needs a non-empty text id, including vehicles without fill units.
 -- Refuse the whole reading on an error, above 200 vehicle entries or above 100 units on any vehicle.
-function GameCargo.carried(vehicle, game)
-    return guarded(readCarried, vehicle, game)
+function GameCargo.carried(vehicle, game, cargo)
+    return guarded(readCarried, vehicle, game, cargo)
 end
 
 local function readIndex(game, name)
