@@ -21,6 +21,8 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
     )
     MUTATED = SHELL
     MUTANTS = (
+        ("free only", "capacity = trip.litres + trip.capacity", "capacity = trip.capacity"),
+        ("no destination id", " or not places.destination.id", ""),
         ("raw cargo", "Haul.carried(shell.haul, trip.job, litres)", "litres"),
         ("stock dropped", "index and Cargo.stock(station, index)", "nil"),
         ("frame instead of sample", "trip.now - (trip.lastSample or trip.now)", "1 / 60"),
@@ -50,6 +52,8 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
         ("job written", "trip.phase = report.phase", "trip.job.quantity = 1\n        trip.phase = report.phase"),
     )
     MUTANT_CASES = {
+        "free only": "plan needs a current claim two station ids and a cargo reading",
+        "no destination id": "plan needs a current claim two station ids and a cargo reading",
         "raw cargo": "preclaim cargo stays at source and a failed sample never closes a load",
         "stock dropped": "sixty frame ticks finish one job against live station stock",
         "frame instead of sample": "sixty frame ticks finish one job against live station stock",

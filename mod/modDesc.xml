@@ -46,6 +46,7 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <sourceFile filename="lua/fae/Haul.lua"/>
         <sourceFile filename="lua/fae/JobDrive.lua"/>
         <sourceFile filename="lua/fae/DriveShell.lua"/>
+        <sourceFile filename="lua/fae/AutoShell.lua"/>
         <sourceFile filename="lua/fae/FaeMod.lua"/>
     </extraSourceFiles>
 

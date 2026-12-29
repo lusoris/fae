@@ -320,6 +320,41 @@ local function stocked(item, amount)
     return item
 end
 
+case("plan needs a current claim two station ids and a cargo reading", function()
+    local w = fixture()
+    local mill = station("Mill", -400)
+    w.game.storageSystem.getUnloadingStations = function() return { mill } end
+    equal(Shell.plan(w.shell), nil, "idle")
+    tick(w)
+    equal(Shell.plan(w.shell), nil, "names alone")
+    stocked(w.farm, 325)
+    tick(w, 10)
+    equal(Shell.plan(w.shell), nil, "missing destination id")
+    stocked(mill, 13)
+    Shell.clear(w.shell)
+    w.failed = true
+    tick(w)
+    equal(Shell.plan(w.shell), nil, "no reading")
+    w.failed, w.litres = false, 40
+    tick(w, 0.5)
+    local plan = assert(Shell.plan(w.shell))
+    equal(plan.job, "a", "job")
+    equal(plan.claimant, "player", "holder")
+    equal(plan.epoch, w.epoch, "epoch")
+    equal(plan.source, "Farm-id", "source")
+    equal(plan.destination, "Mill-id", "destination")
+    equal(plan.cargo, "WHEAT", "cargo")
+    equal(plan.capacity, 100, "raw litres plus free")
+    plan.source, plan.capacity = "other", 0
+    local fresh = assert(Shell.plan(w.shell))
+    equal(fresh.source, "Farm-id", "private station")
+    equal(fresh.capacity, 100, "fresh capacity")
+    equal(w.reads, 4, "no extra sampling")
+    assert(Board.handBack(w.board, "a", "player", w.epoch))
+    assert(Board.claim(w.board, "a", "player"))
+    equal(Shell.plan(w.shell), nil, "new epoch needs its own reading")
+end)
+
 local function frames(w, count)
     for _ = 1, count do -- bound: at most 120 fixture frames
         tick(w, 1 / 60)

@@ -81,6 +81,22 @@ local function held(job, claimant)
     return job and job.claimant == claimant and (job.state == "claimed" or job.state == "active")
 end
 
+--- Copy the current claim, station ids and total capacity for this cargo from the last sample.
+-- Return nil without a plan. A still-held trip awaiting ids or a reading also returns its claimant.
+function DriveShell.plan(shell)
+    local trip = shell and shell.trip
+    if not trip or not held(trip.job, trip.claimant) or trip.job.claimEpoch ~= trip.epoch then
+        return nil
+    end
+    local places = trip.places
+    if not places or not places.source.id or not places.destination.id or not trip.litres then
+        return nil, trip.claimant
+    end
+    return { job = trip.job.id, claimant = trip.claimant, epoch = trip.epoch,
+        source = places.source.id, destination = places.destination.id,
+        cargo = trip.job.cargo, capacity = trip.litres + trip.capacity }
+end
+
 local function sameClaim(trip, board, claimant)
     local job = Board.get(board, trip.job.id)
     return job == trip.job and held(job, claimant) and job.claimEpoch == trip.epoch
