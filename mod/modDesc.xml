@@ -39,6 +39,7 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <sourceFile filename="lua/fae/HelperDriver.lua"/>
         <sourceFile filename="lua/fae/Receipts.lua"/>
         <sourceFile filename="lua/fae/BoardSave.lua"/>
+        <sourceFile filename="lua/fae/SharedBoard.lua"/>
         <sourceFile filename="lua/fae/Journal.lua"/>
         <sourceFile filename="lua/fae/BoardView.lua"/>
         <sourceFile filename="lua/fae/BoardDialog.lua"/>
@@ -352,6 +353,22 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <text name="fae_reason_full">
             <en>The board is full: 256 jobs. Finish jobs and remove them first.</en>
             <de>Die Auftragstafel ist voll: 256 Aufträge. Erst erledigte Aufträge entfernen.</de>
+        </text>
+        <text name="fae_shared_taken">
+            <en>Another player has this job now</en>
+            <de>Ein anderer Spieler hat diesen Auftrag jetzt</de>
+        </text>
+        <text name="fae_shared_changed">
+            <en>The job has changed. Look again and retry</en>
+            <de>Der Auftrag hat sich geändert. Sieh nach und versuche es erneut</de>
+        </text>
+        <text name="fae_shared_gone">
+            <en>This job is no longer on the board</en>
+            <de>Dieser Auftrag steht nicht mehr auf der Tafel</de>
+        </text>
+        <text name="fae_shared_bad">
+            <en>Invalid job board message</en>
+            <de>Ungültige Nachricht für die Auftragstafel</de>
         </text>
         <text name="fae_notice_not_saved">
             <en>FAE: job board NOT saved. Save again or into another slot; see log.txt.</en>
