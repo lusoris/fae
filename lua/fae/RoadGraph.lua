@@ -34,8 +34,9 @@
 -- the path receipts they touch). A route names its map, not the graph it was
 -- planned on: another graph of the same map whose edges have the same ids and
 -- revisions takes it too, so a caller that builds a graph again must plan its
--- routes again. `progress` measures a vehicle on a route from
--- the edge it is on and the metres along it, and reports when it left the route.
+-- routes again. `progress` measures a vehicle on a route from the first occurrence
+-- of the edge it is on and the metres along it. It reports when the vehicle left
+-- the route and refuses travel beyond the recorded length.
 -- `reopenEdge` opens a closed edge again, as when a dynamic obstacle clears.
 -- `replan` plans again from the edge a vehicle stands on after a change failed
 -- its route or after it left the route, and names manual guidance as the
@@ -480,8 +481,33 @@ local function lengthProblem(length)
     return nil
 end
 
+--- Return nil for a dense, joined list of unchanged, usable edges from start to goal, or the first failure.
+local function chainProblem(graph, route)
+    local at, index = route.from, 0
+    -- A list with n keys must hold every index from 1 to n. The # operator can hide keys after a hole.
+    for _ in pairs(route.edges) do -- bound: one step per stored key, regardless of the largest index
+        index = index + 1
+        local id = route.edges[index]
+        if id == nil then
+            return "route edges must be a dense list"
+        end
+        local problem = routeEdgeProblem(graph, route, id)
+        if problem ~= nil then
+            return problem
+        end
+        if graph.edges[id].from ~= at then
+            return "edge " .. id .. " does not start where the route stands (" .. at .. ")"
+        end
+        at = graph.edges[id].to
+    end
+    if at ~= route.to or graph.nodes[at] == nil then
+        return "route does not end at " .. route.to
+    end
+    return nil
+end
+
 --- Check that a route still holds on the graph: same map, every edge present, at the revision it was planned with,
--- open and fitting the vehicle, and the edges joined end to end from `from` to `to`. Its `from` and `to`
+-- open and fitting the vehicle, and a dense list of edges joined end to end from `from` to `to`. Its `from` and `to`
 -- must be node names and its length a finite number from zero up; that it is the sum of the edges is not checked.
 -- Returns true, or nil and the reason naming the first edge that fails; a change to an edge the route does not use
 -- never fails it.
@@ -508,24 +534,9 @@ function RoadGraph.checkRoute(graph, route)
     if problem ~= nil then
         return nil, "route " .. problem
     end
-    problem = lengthProblem(route.length)
+    problem = lengthProblem(route.length) or chainProblem(graph, route)
     if problem ~= nil then
         return nil, problem
-    end
-    local at = route.from
-    for index = 1, #route.edges do -- bound: edges of the route
-        local id = route.edges[index]
-        problem = routeEdgeProblem(graph, route, id)
-        if problem ~= nil then
-            return nil, problem
-        end
-        if graph.edges[id].from ~= at then
-            return nil, "edge " .. id .. " does not start where the route stands (" .. at .. ")"
-        end
-        at = graph.edges[id].to
-    end
-    if at ~= route.to or graph.nodes[at] == nil then
-        return nil, "route does not end at " .. route.to
     end
     return true
 end
@@ -539,9 +550,10 @@ local function metresProblem(edge, edgeId, metres)
 end
 
 --- Measure a vehicle on a route from the edge it is on and the metres it has driven along that edge.
+-- For a caller-supplied walk that repeats an edge, use its first occurrence.
 -- Returns { onRoute = true, travelled = m, remaining = m } when the edge is on the route, { onRoute = false } when
 -- the vehicle left it (a route deviation), or nil and the reason (a route `checkRoute` refuses, an edge id that is
--- not in the graph, metres that are not between zero and the edge length).
+-- not in the graph, metres outside the edge, or travel beyond the recorded route length).
 function RoadGraph.progress(graph, route, edgeId, metres)
     local valid, problem = RoadGraph.checkRoute(graph, route)
     if not valid then
@@ -560,6 +572,9 @@ function RoadGraph.progress(graph, route, edgeId, metres)
         local id = route.edges[index]
         if id == edgeId then
             travelled = travelled + metres
+            if travelled > route.length then
+                return nil, "travelled metres exceed route length"
+            end
             return { onRoute = true, travelled = travelled, remaining = route.length - travelled }
         end
         travelled = travelled + graph.edges[id].length
