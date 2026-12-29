@@ -1806,8 +1806,8 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertEqual(_walk_schema(doc, source, "pages.yml", frozenset({"build"})), [])
         self.assertEqual(required_workflow_faults({"pages.yml": text}, ["main", "lts-*"], ["Site build"]), [])
         with mock.patch(f"{__name__}._staged_workflow_findings", return_value={}):
-            float_py = text.replace("python-version: '3.14'", "python-version: 3.14", 1)
-            self.assertNotEqual(float_py, text)
+            float_py, count = re.subn("(?m)^( +python-version: )['\"]([0-9]+\\.[0-9]+)['\"]$", r"\1\2", text)
+            self.assertEqual(count, 1)
             self.assertEqual(
                 required_workflow_faults({"pages.yml": float_py}, ["main"], ["Site build"]),
                 [
