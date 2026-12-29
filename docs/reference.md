@@ -11,17 +11,28 @@ style (`mod/gui/FaeBoardDialog.xml` and `mod/gui/FaeProfiles.xml`, controlled by
 `lua/fae/BoardDialog.lua`). Pressing `Left Ctrl + J` again does not close the
 open dialog, and `Esc` (**Back**, menu back) closes it: while the dialog is
 open, `g_gui:getIsGuiVisible()` blocks `FAE_BOARD_TOGGLE` and the game’s menu
-input context is active, so keyboard, mouse, gamepad and steering wheel menu
-buttons select rows and trigger the dialog buttons while the mod’s `Left Ctrl`
-actions receive no events.
+input context is active, so keyboard and mouse select rows and trigger the
+dialog buttons (gamepad and steering wheel menu buttons are expected to do the
+same, though not yet tried in the game) while the mod’s `Left Ctrl` actions
+receive no events.
 
-For a gamepad or steering wheel, bind **Job board**
-(`FAE_BOARD_TOGGLE`) once in the game’s control settings to open the dialog;
-inside the open dialog, the game’s standard menu buttons (including menu back
-to close it) work without extra bindings. If any GUI engine symbol is missing
-or the dialog XML fails to load, FAE logs one fallback line naming the missing
-part and uses the on-screen text board, where `Left Ctrl + J` toggles the text
-board open and closed and all eight `Left Ctrl` actions below remain active.
+For a gamepad or steering wheel, bind **Job board** (`FAE_BOARD_TOGGLE`) once
+in the game’s control settings to open the dialog; inside the open dialog, the
+game’s standard menu buttons (including menu back to close it) are expected to
+work without extra bindings, though neither device has been tried in the game
+yet. At start, `dialogPart()` in `lua/fae/FaeMod.lua` checks
+`g_currentModDirectory`, `Class`, `DialogElement` (`new`, `close`,
+`onClickBack`) and `g_gui` (`loadProfiles`, `loadGui`, `showDialog`,
+`getIsGuiVisible`, `closeDialogByName`); if any of those is missing or loading
+`gui/FaeProfiles.xml` or `gui/FaeBoardDialog.xml` fails, FAE logs the fallback
+line naming the part and uses the on-screen text board, where `Left Ctrl + J`
+toggles the text board open and closed and all eight `Left Ctrl` actions below
+remain active. List, button, text and class methods called inside `BoardDialog`
+callbacks (`setDataSource`, `reloadData`, `getSelectedIndexInSection`,
+`setDisabled`, `setText`, `superClass`; `setDelegate`, `super.onOpen` and
+`super.onClose` are checked before calling) are not checked at start: a missing
+one logs `FAE: menu board <callback> failed: <problem>` without switching to
+the text board.
 
 Checked in FS25 1.26 on 2026-12-29 in a single-player career: opening the
 dialog on foot and in a vehicle (`Esc` closes), the empty-board line, adding
@@ -29,17 +40,20 @@ and cancelling an add, claiming, starting, finishing, handing back and removing
 finished jobs, a new career starting empty, reloading a saved board, two saves
 keeping the previous board, loading the previous board when the main file is
 missing, and refusing two damaged files while carrying them across a career
-save. Gamepad controls, multiplayer, and a save the game cannot write have not
-been checked.
+save. Gamepad and steering wheel controls, multiplayer, and a save the game
+cannot write have not been checked.
 
 `mod/modDesc.xml` declares all eight actions in the `ONFOOT VEHICLE` category.
 `lua/fae/FaeMod.lua` registers them through
 `PlayerInputComponent.registerGlobalPlayerActionEvents`. When the menu dialog
-is in use, `setActionEventTextVisibility` keeps only `FAE_BOARD_TOGGLE` and
-`FAE_HELPER` visible in the game’s key help; when no board view is loaded
-(`Mod.state == nil` or `Mod.state.view == nil`), only `FAE_BOARD_TOGGLE` stays
-visible. Text-board fallback mode with a loaded view leaves all eight actions
-visible.
+is in use (`Mod.state.dialog ~= nil`), `setActionEventTextVisibility` keeps
+only `FAE_BOARD_TOGGLE` and `FAE_HELPER` visible in the game’s key help; when
+no board view is loaded (`Mod.state == nil` or `Mod.state.view == nil`), only
+`FAE_BOARD_TOGGLE` stays visible. Text-board fallback mode already active at
+registration with a loaded view leaves all eight actions visible. If
+`g_gui:showDialog` returns `nil` in `openDialog()`, the text board opens and
+the other six keys work while staying hidden in the key help until the game
+registers the actions again.
 
 | Default key / menu action | Action ID / button | Control settings or button label | Behaviour |
 | --- | --- | --- | --- |
@@ -600,11 +614,11 @@ client’s board message line (`lua/fae/BoardEvents.lua`, `lua/fae/FaeMod.lua`):
   comma (`,`), strictly greater than zero (for example `18000`, `2,5`, `2.50`,
   `0,125`, `5000.125`, `1.2500`, `.5`). One to three digits with no leading
   zero followed by `,` or `.` and exactly three digits (`5,000`, `12.000`,
-  `1,250`) is refused with `fae_reason_quantity` (`Please enter a number above
-  zero`) because it is ambiguous with a thousands separator. Quantities are
-  stored as 64-bit floating-point numbers, so very large integers may round;
-  save files store numbers with 17 significant digits so a double reads back
-  unchanged.
+  `1,250`) is also refused with `fae_reason_quantity` (`Please enter a number
+  above zero, without a thousands separator`) because it is ambiguous with a
+  thousands separator. Quantities are stored as 64-bit floating-point numbers,
+  so very large integers may round; save files store numbers with 17
+  significant digits so a double reads back unchanged.
 - **Job numbers and claim epochs:** up to `9,007,199,254,740,991` (`2^53 - 1`,
   `JobBoard.MAX_NUMBER` and `JobLifecycle.MAX_EPOCH`). At the bound a new ID or
   claim is refused rather than wrapped.
@@ -741,8 +755,8 @@ any white `fae_auto_*` helper line):
 
 ### Fallback text board (while open)
 
-Used only when the menu dialog could not be loaded, toggled open and closed with
-`Left Ctrl + J`, and drawn on the left side of the screen:
+Used only when the menu dialog could not be loaded or opened, toggled open and
+closed with `Left Ctrl + J`, and drawn on the left side of the screen:
 
 1. **Title:** `Job board - <N> jobs` (`Auftragstafel - <N> Aufträge`).
 2. **Job rows (up to 12 around the selection):** selected row prefixed with
@@ -755,7 +769,7 @@ Used only when the menu dialog could not be loaded, toggled open and closed with
    - `This job is already finished`
    - `Only a claimed or active job can be handed back`
    - `Please enter a text`
-   - `Please enter a number above zero`
+   - `Please enter a number above zero, without a thousands separator`
    - `The board is full: 256 jobs. Finish jobs and remove them first.`
    - `No job number is left`
    - `Adding jobs is not available in this game version`
@@ -806,7 +820,7 @@ cannot start a forged log line.
 | --- | --- |
 | `FAE: job board ready, <N> jobs` | The mod loaded and the board holds `<N>` jobs. |
 | `FAE: menu board ready` | `gui/FaeProfiles.xml` and `gui/FaeBoardDialog.xml` loaded and the menu dialog is active. |
-| `FAE: menu board unavailable (<part>), the text board is used` | A GUI engine symbol was missing or loading the profiles/dialog failed at `<part>`; the fallback text board is used for the session. |
+| `FAE: menu board unavailable (<part>), the text board is used` | A startup GUI check in `dialogPart()` failed, loading the profiles or dialog XML failed, or `g_gui:showDialog` returned `nil` (`<part>` is `FaeBoardDialog`); the fallback text board is used for the rest of the session. |
 | `FAE: this savegame has no folder yet, starting an empty board` | A newly started career slot has not been saved to disk yet. |
 | `FAE: the key for <ACTION> was not registered; another action may use its key` | The game reported a key binding collision for `<ACTION>`; rebind it in the control settings (logged once per action). |
 | `FAE: <path> was not read: <reason>; the board of the save before was loaded from <previous>` | Primary board file was missing or damaged; backup file loaded instead. |

@@ -15,12 +15,12 @@ SPDX-License-Identifier: EUPL-1.2
 Add jobs, then claim, start, finish or hand back each one yourself.
 The board opens as a menu dialog and is saved with the savegame.
 
-Left Ctrl+J opens the menu board (keyboard, mouse and gamepad menu buttons);
+Left Ctrl+J opens the menu board (keyboard and mouse; gamepad menu buttons untried);
 text fallback uses Left Ctrl with Up/Down, Return, Backspace, N and Delete.]]></en>
         <de><![CDATA[Eine Auftragstafel von Hand für den Einzelspieler. Lege Aufträge an und übernimm,
 starte, beende oder gib jeden selbst zurück. Die Tafel öffnet als Menüdialog und wird mitgespeichert.
 
-Linke Strg+J öffnet den Menüdialog (Tastatur, Maus und Gamepad-Menütasten);
+Linke Strg+J öffnet den Menüdialog (Tastatur und Maus; Gamepad-Menütasten ungetestet);
 die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.]]></de>
     </description>
     <iconFilename>icon_fae.dds</iconFilename>
@@ -421,8 +421,8 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
             <de>Bitte einen Text eingeben</de>
         </text>
         <text name="fae_reason_quantity">
-            <en>Please enter a number above zero</en>
-            <de>Bitte eine Zahl größer als null eingeben</de>
+            <en>Please enter a number above zero, without a thousands separator</en>
+            <de>Bitte eine Zahl größer als null ohne Tausendertrennzeichen eingeben</de>
         </text>
         <text name="fae_reason_ids_used_up">
             <en>No job number is left</en>

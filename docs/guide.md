@@ -12,8 +12,9 @@ vehicle (`Esc` closes), the empty-board line, adding and cancelling an add,
 claiming, starting, finishing, handing back and removing finished jobs, a new
 career starting empty, reloading a saved board, two saves keeping the previous
 board, loading the previous board when the main file is missing, and refusing
-two damaged files while carrying them across a career save. Gamepad controls,
-multiplayer, and a save the game cannot write have not been checked.
+two damaged files while carrying them across a career save. Gamepad and
+steering wheel controls, multiplayer, and a save the game cannot write have not
+been checked.
 
 Guidance, measured delivery, the hired helper and the shared board have not run
 in the game yet. Tests run outside the game against stubbed game calls.
@@ -24,14 +25,14 @@ board in a session yet.
 
 Press `Left Ctrl + J` to open the job board in the game's menu style; pressing
 `Left Ctrl + J` again does not close the dialog, and `Esc` (**Back**, menu
-back) closes it. Inside the open dialog, keyboard, mouse, gamepad and steering
-wheel menu buttons select rows in the list and trigger the five buttons along
-the bottom:
+back) closes it. Inside the open dialog, keyboard and mouse select rows in the
+list and trigger the five buttons along the bottom (gamepad and steering wheel
+menu buttons are expected to do the same, though not yet tried in the game):
 
 | Control | What it does |
 | --- | --- |
 | `Left Ctrl + J` (`Job board`) | Open the board dialog when no menu is open (does not close it) |
-| List selection (mouse, arrows, gamepad D-pad / stick) | Choose a job across all rows |
+| List selection (mouse, arrows; gamepad or wheel D-pad / stick expected, not yet tried) | Choose a job across all rows |
 | **Claim** / **Start** / **Finish** / **Next step** (menu accept) | Advance the chosen job one step |
 | **Hand back** (menu cancel) | Return a `claimed` or `active` job to `open` |
 | **Add job** (menu activate) | Close the board, ask cargo, quantity, source and destination, then reopen |
@@ -39,12 +40,13 @@ the bottom:
 | **Back** (`Esc`, menu back) | Close the board dialog |
 | `Left Ctrl + K` (`Helper: hand over or take back the job`) | Hand your guided job in your vehicle to AutoDrive or the game's own helper, or take it back (when no menu is open) |
 
-For a gamepad or steering wheel, bind **Job board** once in the
-game's control settings to open the dialog; the game's own menu buttons
-(including menu back to close it) then work inside the dialog.
+For a gamepad or steering wheel, bind **Job board** once in the game's control
+settings to open the dialog; the game's own menu buttons (including menu back
+to close it) are then expected to work inside the dialog, though neither device
+has been tried in the game yet.
 
-If the menu dialog cannot load in a game version, FAE logs the fallback in
-`log.txt` and uses the on-screen text board instead: there `Left Ctrl + J`
+If the menu dialog cannot load or open in a game version, FAE logs the fallback
+in `log.txt` and uses the on-screen text board instead: there `Left Ctrl + J`
 toggles the text board open and closed (hiding any yellow on-screen notice and
 clearing any refusal message), with `Left Ctrl + Up / Down` to select,
 `Left Ctrl + N` to add, `Left Ctrl + Enter` for the next step,
@@ -65,11 +67,12 @@ You drive the load yourself and clear the finished entry at the end.
 
 ### 1. Open the board
 
-Press `Left Ctrl + J` (or your bound gamepad/wheel button). The board dialog
-opens in the game's menu style with the title `Job board - 0 jobs`, columns
-`Cargo`, `Quantity`, `Source`, `Destination`, `State` and `Claimant`, and the
-line `No jobs on the board.`. While the list is empty, **Next step**,
-**Hand back** and **Remove finished** are disabled.
+Press `Left Ctrl + J` (or a bound gamepad or wheel button, expected to work
+though not yet tried in the game). The board dialog opens in the game's menu
+style with the title `Job board - 0 jobs`, columns `Cargo`, `Quantity`,
+`Source`, `Destination`, `State` and `Claimant`, and the line
+`No jobs on the board.`. While the list is empty, **Next step**, **Hand back**
+and **Remove finished** are disabled.
 
 ### 2. Add the job
 
