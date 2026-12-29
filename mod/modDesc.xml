@@ -33,6 +33,7 @@ Eingabe nächster Schritt, Rücktaste zurückgeben, N Auftrag anlegen, Entf erle
         <sourceFile filename="lua/fae/JobLifecycle.lua"/>
         <sourceFile filename="lua/fae/JobBoard.lua"/>
         <sourceFile filename="lua/fae/BoardSave.lua"/>
+        <sourceFile filename="lua/fae/Journal.lua"/>
         <sourceFile filename="lua/fae/BoardView.lua"/>
         <sourceFile filename="lua/fae/FaeMod.lua"/>
     </extraSourceFiles>
