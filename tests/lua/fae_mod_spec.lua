@@ -2,16 +2,17 @@
 -- SPDX-License-Identifier: EUPL-1.2
 
 --- Specification of lua/fae/FaeMod.lua and lua/fae/BoardDialog.lua, run outside the game against stubbed globals.
--- usage: lua5.1 fae_mod_spec.lua <JobLifecycle.lua> <JobBoard.lua> <BoardSave.lua> <BoardView.lua>
---        <BoardDialog.lua> <FaeMod.lua>
+-- usage: lua5.1 fae_mod_spec.lua <JobLifecycle.lua> <JobBoard.lua> <Receipts.lua> <BoardSave.lua>
+--        <BoardView.lua> <BoardDialog.lua> <FaeMod.lua>
 -- Output and exit status come from tests/lua/spec_harness.lua.
 
 dofile(arg[1])
 local Board = dofile(arg[2])
-dofile(arg[3])
-local View = dofile(arg[4])
-dofile(arg[5])
-local modPath = arg[6]
+local Receipts = dofile(arg[3])
+dofile(arg[4])
+local View = dofile(arg[5])
+dofile(arg[6])
+local modPath = arg[7]
 assert(loadfile(modPath))
 local specDir = string.match(arg[0], "^(.*)[/\\]") or "."
 local Spec = dofile(specDir .. "/spec_harness.lua")
@@ -488,15 +489,15 @@ end)
 case("a refused load keeps the board closed and saving off", function()
     local files = savedFiles()
     local before = copy(files[PATH])
-    files[PATH]["faeJobBoard#formatVersion"] = 2
+    files[PATH]["faeJobBoard#formatVersion"] = 3
     local world = newWorld(files)
     start(world)
     press(world, "FAE_BOARD_TOGGLE")
     expectEqual(frame(world), "", "stays closed")
     save(world)
-    expectEqual(files[PATH]["faeJobBoard#formatVersion"], 2, "file kept")
+    expectEqual(files[PATH]["faeJobBoard#formatVersion"], 3, "file kept")
     expectEqual(files[PATH]["faeJobBoard#jobCount"], before["faeJobBoard#jobCount"], "jobs kept")
-    expectEqual(printed(world, "format version 2"), 1, "reason")
+    expectEqual(printed(world, "format version 3"), 1, "reason")
     expectEqual(printed(world, PATH .. " was not read"), 1, "path")
     expectEqual(printed(world, LEAVE_HINT), 1, "hint")
     expectEqual(printed(world, "job board ready"), 0, "no ready line")
@@ -905,7 +906,7 @@ end)
 
 case("a refused read says so without a board until the toggle", function()
     local files = savedFiles()
-    files[PATH]["faeJobBoard#formatVersion"] = 2
+    files[PATH]["faeJobBoard#formatVersion"] = 3
     local world = newWorld(files)
     start(world)
     expectEqual(frame(world), NOT_LOADED, "refused")
@@ -962,7 +963,7 @@ end)
 local function emptyBoardFile()
     local values = {}
     local function set(path, value) values[path] = value end
-    assert(FaeBoardSave.write(Board.new(), { setString = set, setInt = set }))
+    assert(FaeBoardSave.write(Board.new(), { setString = set, setInt = set }, assert(Receipts.new("fae"))))
     return values
 end
 
@@ -1058,7 +1059,7 @@ case("a bad write does not open another savegame's unread board to overwriting",
     expectEqual(next(world.files[other]), nil, "kept")
     expectEqual(printed(world, other .. " holds a board that was not read"), 1, "reason")
     save(world)
-    expectEqual(world.files[PATH]["faeJobBoard#formatVersion"], 1, "own file replaced")
+    expectEqual(world.files[PATH]["faeJobBoard#formatVersion"], 2, "own file replaced")
 end)
 
 case("a savegame without a directory never overwrites an unread second file", function()
@@ -1300,7 +1301,7 @@ case("a second file that does not read refuses the load as a board file would", 
     noLeak(world)
     local damaged = {
         { {}, "the save has no format version" },
-        { { ["faeJobBoard#formatVersion"] = 2 }, "the save has format version 2" },
+        { { ["faeJobBoard#formatVersion"] = 3 }, "the save has format version 3" },
         { { ["faeJobBoard#formatVersion"] = 1 }, "the save has no count" },
     }
     for index, entry in ipairs(damaged) do -- bound: three second files
@@ -1329,7 +1330,7 @@ case("a savegame with neither file starts an empty board without a line or a not
 end)
 
 case("a board file of another format never gives way to the second file", function()
-    for _, version in ipairs({ 0, 2 }) do -- bound: two versions
+    for _, version in ipairs({ 0, 3 }) do -- bound: two versions
         local files = twiceSaved()
         files[PATH]["faeJobBoard#formatVersion"] = version
         local main, previous = files[PATH], files[PREVIOUS]
@@ -1355,7 +1356,7 @@ end)
 
 case("a save after a refused or a raising load says again that the board was not read", function()
     local files = savedFiles()
-    files[PATH]["faeJobBoard#formatVersion"] = 2
+    files[PATH]["faeJobBoard#formatVersion"] = 3
     local changes = { false, function() fileExists = function() error("broken") end end }
     for index, change in ipairs(changes) do -- bound: two changes
         local world = newWorld(files, change or nil)
@@ -1999,8 +2000,8 @@ end)
 local function loadDrive()
     if not FaeDriveShell then
         local names = { "Units", "RoadGraph", "RoadImport", "Guidance", "GameCargo", "JobDrive",
-            "Receipts", "Haul", "DriveShell" }
-        for _, name in ipairs(names) do -- bound: nine guidance modules
+            "Haul", "DriveShell" }
+        for _, name in ipairs(names) do -- bound: eight guidance modules
             dofile(specDir .. "/../../lua/fae/" .. name .. ".lua")
         end
     end
@@ -2085,6 +2086,170 @@ local function driveWorld(change)
     assert(View.act(view))
     return w
 end
+
+--- Take a reading at the source or destination, then optionally wait for the transfer to settle.
+local function sampleAt(w, z, litres, settle)
+    getWorldTranslation = function() return 30, 400, z end
+    w.litres = litres
+    w.mod:update(500)
+    if settle then
+        w.mod:update(2000)
+    end
+end
+
+local function halfDelivered()
+    local w = driveWorld()
+    sampleAt(w, -200, 0)
+    sampleAt(w, -200, 50, true)
+    sampleAt(w, 250, 50)
+    sampleAt(w, 250, 25, true)
+    save(w)
+    return w
+end
+
+local function resume(files)
+    local w = newWorld(files, stubDrive)
+    start(w)
+    return w
+end
+
+local function expectHaul(w, loaded, delivered, count)
+    local state = w.mod.state
+    local totals = assert(Receipts.totals(state.ledger, "j"))
+    local job = assert(Board.get(state.view.board, "j"))
+    expectEqual(totals.loaded, loaded, "ledger loaded")
+    expectEqual(totals.delivered, delivered, "ledger delivered")
+    expectEqual(totals.onCarrier, loaded - delivered, "ledger remaining")
+    expectEqual(job.delivered, delivered, "job delivered")
+    expectEqual(#assert(Receipts.list(state.ledger)), count, "receipts")
+    expectEqual(Receipts.nextId(state.ledger, "j"), "j/" .. (count + 1), "next transfer")
+end
+
+case("a half delivery resumes and finishes once across saves", function()
+    local w = halfDelivered()
+    expectHaul(w, 50, 25, 2)
+    local again = resume(w.files)
+    expectHaul(again, 50, 25, 2)
+    sampleAt(again, 250, 25)
+    expectEqual(FaeDriveShell.ledger(again.mod.state.drive), again.mod.state.ledger, "shared ledger")
+    sampleAt(again, 250, 0, true)
+    expectHaul(again, 50, 50, 3)
+    expectEqual(Board.get(again.mod.state.view.board, "j").state, "finished", "job")
+    save(again)
+    local last = resume(again.files)
+    sampleAt(last, 250, 0, true)
+    expectHaul(last, 50, 50, 3)
+    expectEqual(Board.get(last.mod.state.view.board, "j").state, "finished", "saved job")
+end)
+
+case("saving in mid-transfer flushes the latest reading once", function()
+    local w = driveWorld()
+    sampleAt(w, -200, 0)
+    sampleAt(w, -200, 25)
+    expectEqual(#Receipts.list(FaeDriveShell.ledger(w.mod.state.drive)), 0, "still open")
+    save(w)
+    expectEqual(w.files[PATH]["faeJobBoard#receiptCount"], 1, "flushed")
+    save(w)
+    expectHaul(resume(w.files), 25, 0, 1)
+end)
+
+case("a raising flush is logged and saving continues", function()
+    local w = driveWorld()
+    sampleAt(w, -200, 0)
+    local flush = FaeDriveShell.flush
+    FaeDriveShell.flush = function() error("flush broke", 0) end
+    save(w)
+    FaeDriveShell.flush = flush
+    expectEqual(printed(w, "failed: flush broke"), 1, "logged")
+    expectEqual(w.mod.state.notice, nil, "saved")
+    expectEqual(w.files[PATH]["faeJobBoard#receiptCount"], 0, "ledger saved")
+    expectEqual(w.files[PATH]["faeJobBoard#jobCount"], 1, "job saved")
+end)
+
+--- The 0.1.0 checksum for two zero counts, with no ledger fields.
+local function legacyFile()
+    return { ["faeJobBoard#formatVersion"] = 1, ["faeJobBoard#jobCount"] = 0,
+        ["faeJobBoard#retiredCount"] = 0, ["faeJobBoard#checksum"] = 354320300 }
+end
+
+case("a 0.1.0 board upgrades with an empty ledger in both files", function()
+    local w = newWorld({ [PATH] = legacyFile() })
+    start(w)
+    expectEqual(#assert(Receipts.list(w.mod.state.ledger)), 0, "legacy ledger")
+    addJob(w)
+    save(w)
+    for _, path in ipairs({ PATH, PREVIOUS }) do -- bound: two files
+        expectEqual(w.files[path]["faeJobBoard#formatVersion"], 2, path)
+        expectEqual(w.files[path]["faeJobBoard#receiptCount"], 0, "empty")
+        expectEqual(w.files[path]["faeJobBoard#receiptScope"], "fae", "scope")
+    end
+    expectEqual(w.files[PATH]["faeJobBoard#jobCount"], 1, "live board")
+    expectEqual(w.files[PREVIOUS]["faeJobBoard#jobCount"], 0, "legacy board")
+end)
+
+local function twoDeliveries()
+    local w = halfDelivered()
+    sampleAt(w, 250, 0, true)
+    save(w)
+    expectHaul(w, 50, 50, 3)
+    return w
+end
+
+case("a damaged receipt restores the earlier board and its receipts", function()
+    local w = twoDeliveries()
+    w.files[PATH]["faeJobBoard.receipts.receipt(2)#quantity"] = "24"
+    local again = resume(w.files)
+    expectEqual(frame(again), FROM_PREVIOUS, "notice")
+    expectHaul(again, 50, 25, 2)
+    save(again)
+    expectHaul(resume(again.files), 50, 25, 2)
+end)
+
+case("a valid file with the wrong receipts fails read-back and stays out of backup", function()
+    local w = halfDelivered()
+    local records = assert(Receipts.toRecords(w.mod.state.ledger))
+    local original = records.entries[1].claimant
+    records.entries[1].claimant = original .. "-changed"
+    local other = assert(Receipts.fromRecords(records, records.scope))
+    local values = {}
+    local function set(path, value) values[path] = value end
+    assert(FaeBoardSave.write(w.mod.state.view.board, { setString = set, setInt = set }, other))
+    w.only = PATH
+    w.damage = function(files, path) files[path] = values end
+    save(w)
+    expectEqual(w.mod.state.notice, "fae_notice_not_saved", "refused")
+    expectEqual(printed(w, "receipt 1 field claimant differs"), 1, "reason")
+    w.damage = nil
+    save(w)
+    expectEqual(w.mod.state.notice, nil, "retry")
+    for _, path in ipairs({ PATH, PREVIOUS }) do -- bound: two files
+        expectEqual(w.files[path]["faeJobBoard.receipts.receipt(0)#claimant"], original, path)
+    end
+end)
+
+case("a failed main write puts back the older ledger with its board", function()
+    local w = twoDeliveries()
+    local earlier = copy(w.files[PREVIOUS])
+    w.only, w.failSave = PATH, true
+    save(w)
+    expectEqual(w.mod.state.notice, "fae_notice_not_saved", "refused")
+    for path, value in pairs(earlier) do -- bound: fields of the earlier board and two receipts
+        expectEqual(w.files[PREVIOUS][path], value, path)
+    end
+    expectHaul(resume(w.files), 50, 50, 3)
+    expectHaul(resume({ [PREVIOUS] = w.files[PREVIOUS] }), 50, 25, 2)
+end)
+
+case("a failed write restores a version 1 backup with an empty ledger", function()
+    local w = halfDelivered()
+    w.files[PREVIOUS] = legacyFile()
+    w.only, w.failSave = PATH, true
+    save(w)
+    local again = resume({ [PREVIOUS] = w.files[PREVIOUS] })
+    expectEqual(frame(again), FROM_PREVIOUS, "loaded")
+    expectEqual(#assert(Receipts.list(again.mod.state.ledger)), 0, "empty ledger")
+    expectEqual(#assert(Board.list(again.mod.state.view.board)), 0, "older board")
+end)
 
 case("guidance adds moves and releases one marker", function()
     local w = driveWorld()

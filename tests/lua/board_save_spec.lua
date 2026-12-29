@@ -2,12 +2,13 @@
 -- SPDX-License-Identifier: EUPL-1.2
 
 --- Specification of lua/fae/BoardSave.lua, run outside the game.
--- usage: lua5.1 board_save_spec.lua <JobLifecycle.lua> <JobBoard.lua> <BoardSave.lua>
+-- usage: lua5.1 board_save_spec.lua <JobLifecycle.lua> <JobBoard.lua> <Receipts.lua> <BoardSave.lua>
 -- Output and exit status come from tests/lua/spec_harness.lua.
 
 local Jobs = dofile(arg[1])
 local Board = dofile(arg[2])
-local Save = dofile(arg[3])
+local Receipts = dofile(arg[3])
+local Save = dofile(arg[4])
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
 local case, expectEqual, expectRefused = Spec.case, Spec.expectEqual, Spec.expectRefused
 
@@ -17,7 +18,12 @@ local RETIRED_COUNT = "faeJobBoard#retiredCount"
 local CHECKSUM = "faeJobBoard#checksum"
 local DIFFERS = "the checksum of the save differs"
 --- The checksum of one open job from spec("job-1"); a change of the algorithm or of its input changes it.
-local PINNED = 1185093805
+local LEGACY_PINNED, PINNED = 1185093805, 91344316
+local RECEIPT_COUNT = "faeJobBoard#receiptCount"
+local SCOPE = "faeJobBoard#receiptScope"
+local FIRST = "faeJobBoard.receipts.receipt(0)#"
+local SECOND = "faeJobBoard.receipts.receipt(1)#"
+local EMPTY = assert(Receipts.new("fae"))
 
 --- Return an in-memory adapter that keeps strings and integers apart and logs every write and read path.
 local function memory()
@@ -56,10 +62,10 @@ local function boardWith(ids)
     return board
 end
 
---- Write `board` into a fresh adapter and return the adapter.
-local function saved(board)
+--- Write the board with the supplied ledger or an empty one into a fresh adapter.
+local function saved(board, ledger)
     local xml = memory()
-    expectEqual(assert(Save.write(board, xml)), true, "write result")
+    expectEqual(assert(Save.write(board, xml, ledger or EMPTY)), true, "write result")
     return xml
 end
 
@@ -117,15 +123,15 @@ local function expectDamaged(fragment, change)
     expectRefused(fragment, Save.read(xml))
 end
 
-case("the constants name the root and version 1", function()
+case("the constants name the root and version 2", function()
     expectEqual(Save.ROOT, "faeJobBoard", "root")
-    expectEqual(Save.FORMAT_VERSION, 1, "version")
+    expectEqual(Save.FORMAT_VERSION, 2, "version")
     expectEqual(FaeBoardSave, Save, "global")
 end)
 
 case("an empty board writes and reads back as an empty board", function()
     local xml = saved(Board.new())
-    expectEqual(xml.ints[VERSION], 1, "version")
+    expectEqual(xml.ints[VERSION], 2, "version")
     expectEqual(xml.ints[JOB_COUNT], 0, "jobs")
     expectEqual(xml.ints[RETIRED_COUNT], 0, "retired ids")
     local board = assert(Save.read(xml))
@@ -200,9 +206,9 @@ case("write writes nothing when toRecords refuses", function()
     local board = boardWith({ "job-1" })
     assert(Board.get(board, "job-1")).quantity = -1
     local xml = memory()
-    expectRefused("job 1 on the board cannot be saved", Save.write(board, xml))
+    expectRefused("job 1 on the board cannot be saved", Save.write(board, xml, EMPTY))
     expectEqual(#xml.writes, 0, "writes")
-    expectRefused("board must be a table", Save.write(nil, xml))
+    expectRefused("board must be a table", Save.write(nil, xml, EMPTY))
     expectEqual(#xml.writes, 0, "writes")
 end)
 
@@ -214,7 +220,7 @@ case("write refuses a record field the format does not store", function()
         return records, retired
     end
     local xml = memory()
-    local result, reason = Save.write(boardWith({ "job-1" }), xml)
+    local result, reason = Save.write(boardWith({ "job-1" }), xml, EMPTY)
     Board.toRecords = original
     expectRefused("does not store: priority", result, reason)
     expectEqual(#xml.writes, 0, "writes")
@@ -226,10 +232,10 @@ case("read refuses a save without a format version", function()
 end)
 
 case("read checks the version first and names the found and the supported version", function()
-    for _, version in ipairs({ 0, 2 }) do -- bound: two versions
+    for _, version in ipairs({ 0, 3 }) do -- bound: two versions
         local xml = saved(boardWith({ "job-1" }))
         xml.ints[VERSION] = version
-        expectRefused("format version " .. version .. ", the supported version is 1", Save.read(xml))
+        expectRefused("format version " .. version .. ", the supported versions are 1 and 2", Save.read(xml))
         expectEqual(table.concat(xml.reads, ","), VERSION, "paths read")
     end
 end)
@@ -238,7 +244,7 @@ case("otherFormat tells another version from a damaged save", function()
     local xml = saved(boardWith({ "job-1" }))
     expectEqual(Save.otherFormat(xml), false, "the supported version")
     expectEqual(Save.otherFormat(memory()), false, "no version")
-    for _, version in ipairs({ 0, 2 }) do -- bound: two versions
+    for _, version in ipairs({ 0, 3 }) do -- bound: two versions
         xml.ints[VERSION] = version
         expectEqual(Save.otherFormat(xml), true, "version " .. version)
     end
@@ -379,36 +385,37 @@ end)
 
 case("matches accepts a board read back and two empty boards", function()
     local board = mixedBoard()
-    expectEqual(Save.matches(board, assert(Save.read(saved(board)))), true, "read back")
-    expectEqual(Save.matches(Board.new(), Board.new()), true, "empty")
+    local stored, ledger = Save.read(saved(board))
+    expectEqual(Save.matches(board, stored, EMPTY, ledger), true, "read back")
+    expectEqual(Save.matches(Board.new(), Board.new(), EMPTY, EMPTY), true, "empty")
 end)
 
 case("matches refuses a missing or an extra job", function()
     local short = changedBoard(function(records) records[#records] = nil end)
-    expectRefused("the number of jobs differs: 5 instead of 6", Save.matches(mixedBoard(), short))
-    expectRefused("the number of jobs differs: 6 instead of 5", Save.matches(short, mixedBoard()))
+    expectRefused("the number of jobs differs: 5 instead of 6", Save.matches(mixedBoard(), short, EMPTY, EMPTY))
+    expectRefused("the number of jobs differs: 6 instead of 5", Save.matches(short, mixedBoard(), EMPTY, EMPTY))
 end)
 
 case("matches names the first job field that differs", function()
     local cargo = changedBoard(function(records) records[1].cargo = "BARLEY" end)
-    expectRefused("job 1 field cargo differs", Save.matches(mixedBoard(), cargo))
+    expectRefused("job 1 field cargo differs", Save.matches(mixedBoard(), cargo, EMPTY, EMPTY))
     local last = changedBoard(function(records) records[5].carrier = "trailer-9" end)
-    expectRefused("job 5 field carrier differs", Save.matches(mixedBoard(), last))
+    expectRefused("job 5 field carrier differs", Save.matches(mixedBoard(), last, EMPTY, EMPTY))
     local digit = changedBoard(function(records) records[6].quantity = 18000.000000000004 end)
-    expectRefused("job 6 field quantity differs", Save.matches(mixedBoard(), digit))
+    expectRefused("job 6 field quantity differs", Save.matches(mixedBoard(), digit, EMPTY, EMPTY))
 end)
 
 case("matches refuses a missing, an extra or a changed retired id", function()
     local none = changedBoard(function(_, retired) retired[1] = nil end)
-    expectRefused("the number of retired ids differs: 0 instead of 1", Save.matches(mixedBoard(), none))
-    expectRefused("the number of retired ids differs: 1 instead of 0", Save.matches(none, mixedBoard()))
+    expectRefused("the number of retired ids differs: 0 instead of 1", Save.matches(mixedBoard(), none, EMPTY, EMPTY))
+    expectRefused("the number of retired ids differs: 1 instead of 0", Save.matches(none, mixedBoard(), EMPTY, EMPTY))
     local other = changedBoard(function(_, retired) retired[1] = "went" end)
-    expectRefused("retired id 1 differs", Save.matches(mixedBoard(), other))
+    expectRefused("retired id 1 differs", Save.matches(mixedBoard(), other, EMPTY, EMPTY))
 end)
 
 case("matches refuses a value that is not a board on either side", function()
-    expectRefused("board must", Save.matches(nil, Board.new()))
-    expectRefused("board must", Save.matches(Board.new(), nil))
+    expectRefused("board must", Save.matches(nil, Board.new(), EMPTY, EMPTY))
+    expectRefused("board must", Save.matches(Board.new(), nil, EMPTY, EMPTY))
 end)
 
 --- Return the set calls Save.write makes for `board`, in order.
@@ -418,7 +425,7 @@ local function setCalls(board)
         return function(path, value) calls[#calls + 1] = { setter = setter, path = path, value = value } end
     end
     local xml = { setString = recorder("setString"), setInt = recorder("setInt") }
-    expectEqual(assert(Save.write(board, xml)), true, "write result")
+    expectEqual(assert(Save.write(board, xml, EMPTY)), true, "write result")
     return calls
 end
 
@@ -459,12 +466,12 @@ end
 
 --- Require `read` to refuse `xml`, or to give a board that matches one of `boards`.
 local function expectRefusedOrOneOf(xml, boards, where)
-    local board = Save.read(xml)
+    local board, ledger = Save.read(xml)
     if board == nil then
         return
     end
     for _, wanted in ipairs(boards) do -- bound: two boards
-        if Save.matches(wanted, board) then
+        if Save.matches(wanted, board, EMPTY, ledger) then
             return
         end
     end
@@ -506,6 +513,145 @@ case("a write that stopped early over an old document reads as the old board, th
             end
         end
     end
+end)
+
+--- Include a job absent from both board lists and measurements that require full precision.
+local function mixedLedger(scope, claimant)
+    local ledger = assert(Receipts.new(scope or "farm"))
+    local function record(kind, before, after, stock, left)
+        assert(Receipts.record(ledger, {
+            id = assert(Receipts.nextId(ledger, "removed")), job = "removed", epoch = 7,
+            claimant = claimant or "driver", kind = kind, place = kind == "unload" and "mill" or "silo",
+            cargo = "Wheat", unit = "l", carrier = "tractor", tolerance = 0.1,
+            carrierBefore = before, carrierAfter = after, placeBefore = stock, placeAfter = left,
+        }))
+    end
+    record("load", 0, 20 + 1 / 3, 50, 30 - 1 / 3)
+    record("unload", 20 + 1 / 3, 10)
+    record("giveBack", 10, 5, 0, 2)
+    return ledger
+end
+
+case("version 2 preserves ordered receipt measurements and derived fields", function()
+    local ledger = mixedLedger()
+    local xml = saved(Board.new(), ledger)
+    expectEqual(xml.ints[VERSION], 2, "format")
+    expectEqual(xml.writes[#xml.writes], VERSION, "last")
+    expectEqual(xml.ints[RECEIPT_COUNT], 3, "count")
+    expectEqual(xml.strings[SCOPE], "farm", "scope")
+    expectEqual(xml.strings[FIRST .. "tolerance"], "0.10000000000000001", "full precision")
+    expectEqual(xml.strings[FIRST .. "state"], "verified", "load")
+    expectEqual(xml.strings[SECOND .. "state"], "observed", "unload")
+    expectEqual(xml.strings[SECOND .. "placeBefore"], nil, "optional reading")
+    expectEqual(xml.strings["faeJobBoard.receipts.receipt(2)#state"], "mismatch", "giveBack")
+    local board, restored = Save.read(xml)
+    assert(board, restored)
+    expectEqual(assert(Receipts.toRecords(restored)).scope, "farm", "read scope")
+    expectSame(assert(Receipts.list(restored)), assert(Receipts.list(ledger)), "receipt")
+    expectEqual(Receipts.nextId(restored, "removed"), "removed/4", "next id")
+    expectEqual(Save.matches(board, board, ledger, restored), true, "equal receipts")
+end)
+
+case("write requires a ledger and refuses unknown receipt fields before writing", function()
+    local xml = memory()
+    expectRefused("ledger", Save.write(Board.new(), xml))
+    expectRefused("not a ledger", Save.write(Board.new(), xml, {}))
+    local original = Receipts.toRecords
+    Receipts.toRecords = function(ledger)
+        local records = assert(original(ledger))
+        records.entries[1].extra = "unsupported"
+        return records
+    end
+    local result, reason = Save.write(Board.new(), xml, mixedLedger())
+    Receipts.toRecords = original
+    expectRefused("does not store: extra", result, reason)
+    expectEqual(#xml.writes, 0, "writes")
+end)
+
+case("write refuses an oversized receipt list before touching the document", function()
+    local original = Receipts.toRecords
+    Receipts.toRecords = function()
+        local entries = {}
+        for i = 1, 10001 do -- bound: one above the receipt limit
+            entries[i] = {}
+        end
+        return { scope = "fae", entries = entries }
+    end
+    local xml = memory()
+    local result, reason = Save.write(Board.new(), xml, EMPTY)
+    Receipts.toRecords = original
+    expectRefused("above the limit 10000", result, reason)
+    expectEqual(#xml.writes, 0, "writes")
+end)
+
+case("read bounds the receipt count and requires the scope", function()
+    expectDamaged("no count " .. RECEIPT_COUNT, function(xml) xml.ints[RECEIPT_COUNT] = nil end)
+    expectDamaged("negative", function(xml) xml.ints[RECEIPT_COUNT] = -1 end)
+    expectDamaged("whole number", function(xml) xml.ints[RECEIPT_COUNT] = 0.5 end)
+    expectDamaged("above the limit 10000", function(xml) xml.ints[RECEIPT_COUNT] = 10001 end)
+    expectDamaged("receipt 1 field epoch", function(xml)
+        xml.ints[RECEIPT_COUNT] = 10000
+        xml.strings[FIRST .. "epoch"] = "bad"
+    end)
+    expectDamaged("scope", function(xml) xml.strings[SCOPE] = nil end)
+    expectDamaged("scope", function(xml) xml.strings[SCOPE] = "" end)
+end)
+
+case("read refuses the entire board on damaged receipt evidence", function()
+    local changes = {
+        { FIRST .. "id", nil, "id must" },
+        { SECOND .. "id", "removed/1", "duplicate saved id" },
+        { FIRST .. "epoch", "1.5", "positive whole number" },
+        { FIRST .. "kind", "move", "kind must" },
+        { FIRST .. "placeAfter", nil, "supplied together" },
+        { FIRST .. "carrierBefore", "1e999", "receipt 1 field carrierBefore" },
+        { FIRST .. "carrierAfter", "bad", "receipt 1 field carrierAfter" },
+        { FIRST .. "carrierAfter", "0", "no carrier effect" },
+        { FIRST .. "state", nil, "disagrees" },
+        { SECOND .. "state", "verified", "disagrees" },
+        { FIRST .. "quantity", "1", "disagrees" },
+        { SECOND .. "quantity", nil, "disagrees" },
+        { SECOND .. "unit", "kg", "unit and cargo" },
+        { SECOND .. "job", "another", "exceeds" },
+    }
+    for _, change in ipairs(changes) do -- bound: fourteen damaged fields
+        local xml = saved(mixedBoard(), mixedLedger())
+        xml.strings[change[1]] = change[2]
+        expectRefused(change[3], Save.read(xml))
+    end
+end)
+
+case("checksum covers a changed receipt digit, scope and count", function()
+    local xml = saved(Board.new(), mixedLedger())
+    xml.strings[FIRST .. "epoch"] = "8"
+    expectRefused(DIFFERS, Save.read(xml))
+    xml.strings[FIRST .. "epoch"], xml.strings[SCOPE] = "7", "other"
+    expectRefused(DIFFERS, Save.read(xml))
+    xml.strings[SCOPE], xml.ints[RECEIPT_COUNT] = "farm", 2
+    expectRefused(DIFFERS, Save.read(xml))
+end)
+
+case("version 1 checks its original checksum and supplies an empty ledger", function()
+    local xml = saved(boardWith({ "job-1" }))
+    xml.ints[VERSION], xml.ints[CHECKSUM] = 1, LEGACY_PINNED
+    xml.ints[RECEIPT_COUNT], xml.strings[SCOPE] = nil, nil
+    expectEqual(Save.otherFormat(xml), false, "supported")
+    local board, ledger = Save.read(xml)
+    assert(board, ledger)
+    expectEqual(Board.get(board, "job-1").quantity, 18000, "legacy job")
+    expectEqual(#assert(Receipts.list(ledger)), 0, "empty")
+    expectEqual(saved(board, ledger).ints[CHECKSUM], PINNED, "upgraded")
+    xml.ints[CHECKSUM] = LEGACY_PINNED + 1
+    expectRefused(DIFFERS, Save.read(xml))
+end)
+
+case("matches compares receipt scope, count and fields", function()
+    local board, ledger = Board.new(), mixedLedger()
+    expectRefused("receipt scope", Save.matches(board, board, ledger, mixedLedger("other")))
+    expectRefused("number of receipts", Save.matches(board, board, ledger, assert(Receipts.new("farm"))))
+    expectRefused("receipt 1 field claimant", Save.matches(board, board, ledger, mixedLedger("farm", "other")))
+    expectRefused("ledger", Save.matches(board, board, nil, ledger))
+    expectRefused("ledger", Save.matches(board, board, ledger, nil))
 end)
 
 Spec.run()

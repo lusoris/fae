@@ -101,22 +101,32 @@ out of numbers closes the form.
   numbered IDs (`job-<n>`) compact to the single highest retired number, so
   clearing ordinary numbered jobs uses at most one entry regardless of how many
   batches you clear; non-numbered IDs take one entry each.
-- **Save format version:** `1` (`BoardSave.FORMAT_VERSION`).
+- **Save format version:** `2` (`BoardSave.FORMAT_VERSION`), with up to 10,000 delivery receipts per save.
 
 ## Files
 
 | File | Where it lives | Purpose |
 | --- | --- | --- |
 | `FS25_FAE.zip` | Game `mods` folder (`Documents\My Games\FarmingSimulator2025\mods` on Windows; inside the Proton prefix on Linux) | Installable mod zip holding `modDesc.xml`, `icon_fae.dds`, `gui/FaeBoardDialog.xml`, `gui/FaeProfiles.xml`, `LICENSE.txt` (EUPL-1.2) and `lua/fae/*.lua`. Keep zipped and keep this exact file name. |
-| `faeJobBoard.xml` | Savegame folder (`savegame1`, `savegame2`, ...) | Current saved job board (`formatVersion`, `jobCount`, `retiredCount`, `checksum`, jobs and retired IDs). |
-| `faeJobBoardPrevious.xml` | Same savegame folder | Backup copy holding the board from the save before. |
+| `faeJobBoard.xml` | Savegame folder (`savegame1`, `savegame2`, ...) | Current board and receipts. |
+| `faeJobBoardPrevious.xml` | Same savegame folder | Board and receipts from the previous save. |
 | `log.txt` | Parent folder of `mods` (`Documents\My Games\FarmingSimulator2025\log.txt`) | Game log file where FAE writes `FAE:` status and diagnostic lines. |
 
 ## Save and load
 
-The board is stored as `faeJobBoard.xml` in the savegame folder when you save
-the game. A second file beside it, `faeJobBoardPrevious.xml`, keeps the board
-of the save before.
+Version 2 stores jobs, retired IDs and delivery receipts together in
+`faeJobBoard.xml`. One checksum covers the jobs, retired IDs, receipt scope
+and ordered receipts, including their counts. Clearing finished jobs keeps
+their receipts. Each file has its own ledger, so restoring the previous
+board also restores its delivery totals.
+
+The root attributes are `formatVersion`, `jobCount`, `retiredCount`,
+`receiptCount`, `receiptScope` and `checksum`. Each `receipts.receipt(i)`
+stores the transfer details, readings, state and quantity, starting at index 0.
+Loading replays the measurements in order. A damaged receipt invalidates the file.
+
+Version 1 files from release 0.1.0 load with their original checksum and
+an empty ledger. The next save writes version 2, including any backup it creates.
 
 ### Loading a career
 
@@ -128,8 +138,8 @@ of the save before.
   both files, loads an empty board with the overlay closed and disables saving for the session.
 - A missing or damaged file, including a checksum mismatch, lets FAE try
   the previous board. Check your jobs after recovery. Recent changes may be missing.
-- A different format version in the main file rules out that fallback.
-  If the format differs or no existing board can be read, the board is
+- An unsupported format version in the main file rules out that fallback.
+  If the format is unsupported or no existing board can be read, the board is
   disabled for the session. Left Ctrl + J cannot open it and FAE writes neither file. Copy both
   files out of the save folder and leave without saving. The game may remove
   extra files when it saves.
@@ -138,14 +148,16 @@ of the save before.
 
 Saving works with the overlay open or closed when saving is enabled.
 
-FAE copies a readable board to the previous file before replacing the main
-file. It reads each write back and checks the jobs and retired IDs. If the
+FAE closes an open transfer using the latest readings. If this raises an error,
+FAE logs it and continues saving. FAE copies a readable board and its receipts
+to the previous file before replacing the main file. It reads each write back
+and compares the jobs, retired IDs, receipt scope and all receipts. If the
 backup fails, it leaves the main file alone and tries to restore the older backup.
 
 If an XML function needed during backup, writing or read-back verification
 is missing, the save can fail with the “NOT saved” notice. Writing uses
 `createXMLFile`, `setXMLString`, `setXMLInt` and `saveXMLFile`. Reading uses
-`loadXMLFile` and `getXMLInt`, plus `getXMLString` for jobs and retired IDs.
+`loadXMLFile` and `getXMLInt`, plus `getXMLString` for jobs, retired IDs, receipt scope and receipts.
 
 If writing the main file fails but leaves its original board intact, FAE tries
 to restore the older backup. If that fails and the backup matches neither board,

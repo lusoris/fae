@@ -11,6 +11,7 @@ import lua_spec
 SOURCE = lua_spec.ROOT / "lua" / "fae"
 LIFECYCLE = SOURCE / "JobLifecycle.lua"
 BOARD = SOURCE / "JobBoard.lua"
+RECEIPTS = SOURCE / "Receipts.lua"
 SAVE = SOURCE / "BoardSave.lua"
 VIEW = SOURCE / "BoardView.lua"
 DIALOG = SOURCE / "BoardDialog.lua"
@@ -18,6 +19,15 @@ MOD = SOURCE / "FaeMod.lua"
 
 # Each mutant plants one defect in FaeMod.lua the spec must catch: (name, original text, replacement).
 MOD_MUTANTS = (
+    ("flush not called", '        guarded("flushing the current transfer", DriveShell.flush, state.drive, '
+     'state.view.board)\n', ""),
+    ("flush unguarded", 'guarded("flushing the current transfer", DriveShell.flush, state.drive, state.view.board)',
+     "DriveShell.flush(state.drive, state.view.board)"),
+    ("fresh ledger after reload", "DriveShell.new(ENGINE, { ledger = state.ledger })", "DriveShell.new(ENGINE)"),
+    ("ledger not put back", "writeAndCheck(copied.older, previous)",
+     "writeAndCheck({ board = copied.older.board, ledger = copied.current.ledger }, previous)"),
+    ("previous receipts discarded", "ready(snapshot, true, false)\n    Mod.state.notice",
+     'ready({ board = snapshot.board, ledger = assert(Receipts.new("fae")) }, true, false)\n    Mod.state.notice'),
     ("ground state dropped", "groundDischarge = groundDischarge }", "groundDischarge = nil }"),
     ("missing ground silent", 'missing("Dischargeable.DISCHARGE_STATE_GROUND", "ground discharge detection")', ""),
     ("marker left on deleteMap", "        guarded(MARKER, removeMarker, state)\n", ""),
@@ -31,7 +41,7 @@ MOD_MUTANTS = (
      "if false then"),
     ("document not released", "    delete(id)\n", ""),
     ("refused load starts empty", 'leave without saving to keep it")\n        return\n',
-     'leave without saving to keep it")\n        ready(JobBoard.new(), true, false)\n        return\n'),
+     'leave without saving to keep it")\n        ready(emptySnapshot(), true, false)\n        return\n'),
     ("refused load gives no hint", '"copy the file before the game saves, then leave without saving to keep it"',
      '""'),
     ("key flags changed", "callback, false, true, false, true)", "callback, false, true, true, true)"),
@@ -64,9 +74,9 @@ MOD_MUTANTS = (
     ("passed write marked until the probe answers", "state.marked[path] = not written or nil",
      "state.marked[path] = true"),
     ("control characters printed", 'string.gsub(line, "%c",', 'string.gsub(line, "$^",'),
-    ("raising write unmarked", "local function writeAndCheck(board, path)\n",
-     "local function writeAndCheck(board, path)\n    local function pcall(fn) return true, fn() end\n"),
-    ("written file not checked", "written, reason = checkWritten(board, path)", "written = true"),
+    ("raising write unmarked", "local function writeAndCheck(snapshot, path)\n",
+     "local function writeAndCheck(snapshot, path)\n    local function pcall(fn) return true, fn() end\n"),
+    ("written file not checked", "written, reason = checkWritten(snapshot, path)", "written = true"),
     ("absent written file not named", "if not fileExists(path) then\n        return nil,",
      "if false then\n        return nil,"),
     ("unreadable written file accepted", 'return nil, "the written file cannot be read: " .. tostring(reason)',
@@ -82,23 +92,25 @@ MOD_MUTANTS = (
      "local function olderBoard(previous)\n    local function pcall(fn) return true, fn() end\n"),
     ("no put-back after a failed copy", "            putBack(tried, path, previous)\n", ""),
     ("no put-back after an unchanged board file", "            recover(state, copied, path, previous)\n", ""),
-    ("put-back without the match check", "if not holds(copied.board, path) then", "if false then"),
+    ("put-back without the match check", "if not holds(copied.current, path) then", "if false then"),
     ("mark not cleared after the put-back", "    state.marked[path] = nil\n", ""),
     ("failed put-back unsaid",
      '        log("FAE: the older board was not put back into " .. previous .. ": " .. tostring(why))\n', ""),
-    ("no second write after a failed put-back", "        writeAndCheck(copied.board, previous)\n", ""),
+    ("no second write after a failed put-back", "        writeAndCheck(copied.current, previous)\n", ""),
     ("second write over a readable second file",
-     "if failed and not holds(copied.board, previous) and not holds(copied.older, previous) then",
+     "if failed and not holds(copied.current, previous) and not holds(copied.older, previous) then",
      "if failed then"),
-    ("written file not compared", "return BoardSave.matches(board, stored)", "return true"),
-    ("second file never loaded", "local board, why = readBoard(previous)", "local board, why = nil, nil"),
+    ("written file not compared",
+     "return BoardSave.matches(snapshot.board, stored.board, snapshot.ledger, stored.ledger)", "return true"),
+    ("stored ledger not compared", "snapshot.ledger, stored.ledger)", "snapshot.ledger, snapshot.ledger)"),
+    ("second file never loaded", "local snapshot, why = readBoard(previous)", "local snapshot, why = nil, nil"),
     ("unreadable second file unsaid",
      '            log("FAE: " .. previous .. " was not read: " .. tostring(why))\n', ""),
     ("unreadable second file gives way to an empty board",
      "            path, reason, found = previous, why, true\n", ""),
-    ("missing board file skips the second file", "if board == nil and not otherFormat",
-     "if found and board == nil and not otherFormat"),
-    ("other format gives way", "board == nil and not otherFormat", "board == nil"),
+    ("missing board file skips the second file", "if snapshot == nil and not otherFormat",
+     "if found and snapshot == nil and not otherFormat"),
+    ("other format gives way", "snapshot == nil and not otherFormat", "snapshot == nil"),
     ("second file unsaid", "    Mod.state.notice = Mod.state.notice or FROM_PREVIOUS\n", ""),
     ("second file hides save off", "Mod.state.notice or FROM_PREVIOUS", "FROM_PREVIOUS"),
     ("save after a refused load unsaid", "        state.notice = NOT_LOADED\n        return\n",
@@ -155,6 +167,12 @@ MOD_MUTANTS = (
 
 # The spec case each mutant must fail, by mutant name.
 MOD_CASES = {
+    "stored ledger not compared": "a valid file with the wrong receipts fails read-back and stays out of backup",
+    "flush not called": "saving in mid-transfer flushes the latest reading once",
+    "flush unguarded": "a raising flush is logged and saving continues",
+    "fresh ledger after reload": "a half delivery resumes and finishes once across saves",
+    "ledger not put back": "a failed main write puts back the older ledger with its board",
+    "previous receipts discarded": "a damaged receipt restores the earlier board and its receipts",
     "ground state dropped": "ground discharge from the engine appears in guidance",
     "missing ground silent": "missing ground constant warns once and keeps guidance",
     "marker left on deleteMap": "deleteMap retires a live marker before dropping state",
@@ -287,7 +305,7 @@ class FaeModSpecTest(lua_spec.LuaSpecCase):
     """The shell spec passes on the module and fails on every planted defect."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "fae_mod_spec.lua"
-    MODULES = (LIFECYCLE, BOARD, SAVE, VIEW, DIALOG, MOD)
+    MODULES = (LIFECYCLE, BOARD, RECEIPTS, SAVE, VIEW, DIALOG, MOD)
     MUTATED = MOD
     MUTANTS = MOD_MUTANTS
     MUTANT_CASES = MOD_CASES

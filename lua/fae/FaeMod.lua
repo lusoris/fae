@@ -3,6 +3,11 @@
 
 --- The fae mod's shell: the only file of lua/fae that touches game globals.
 --
+-- Version 2 saves the board and delivery receipts under one checksum. Version 1 (0.1.0) loads with an
+-- empty ledger and upgrades on the next save. Both files keep their own board and receipts together
+-- through read-back, recovery and restoration. Saving flushes any open transfer first. If flushing
+-- raises, the error is logged and saving continues.
+--
 -- It loads the job board with the savegame, saves it with the savegame, opens it as a menu dialog through
 -- lua/fae/BoardDialog.lua (mod/gui/FaeProfiles.xml and mod/gui/FaeBoardDialog.xml) when the game's GUI classes are
 -- there, and falls back with one log line to drawing text lines and turning key actions into calls on
@@ -18,8 +23,8 @@
 -- marker. Drawing shows guidance below the notice while the board is closed. A marker failure leaves text
 -- guidance available, and a guidance failure leaves the board available.
 --
--- Load JobLifecycle, JobBoard, BoardSave, BoardView, BoardDialog and DriveShell first. With `source()` this defines
--- the global `FaeMod` and installs its hooks once; loaded with `dofile` it also returns the table.
+-- Load JobLifecycle, JobBoard, Receipts, BoardSave, BoardView, BoardDialog and DriveShell first.
+-- `source()` defines the global `FaeMod` and installs its hooks once. `dofile` also returns the table.
 
 if not (FaeJobBoard and FaeBoardSave and FaeBoardView and FaeBoardDialog) then
     print("FAE: JobBoard, BoardSave, BoardView or BoardDialog is not loaded, the job board is off")
@@ -27,7 +32,7 @@ if not (FaeJobBoard and FaeBoardSave and FaeBoardView and FaeBoardDialog) then
 end
 
 local JobBoard, BoardSave, BoardView, BoardDialog = FaeJobBoard, FaeBoardSave, FaeBoardView, FaeBoardDialog
-local DriveShell = FaeDriveShell
+local DriveShell, Receipts = FaeDriveShell, FaeReceipts
 
 --- The listener table; a second load of this file reuses it, so the hooks stay installed once.
 local Mod = FaeMod or { reported = {} }
@@ -121,20 +126,24 @@ local function withXml(id, use)
     return result, reason
 end
 
---- Return the saved board at `path`, or nil, the reason and whether the file is of another format version.
+--- Return the board and ledger as one snapshot, or nil, the reason and whether the format is unsupported.
 local function readBoard(path)
     local otherFormat = false
-    local board, reason = withXml(loadXMLFile(XML_NAME, path), function(xml)
+    local snapshot, reason = withXml(loadXMLFile(XML_NAME, path), function(xml)
         otherFormat = BoardSave.otherFormat(xml)
-        return BoardSave.read(xml)
+        local board, ledger = BoardSave.read(xml)
+        if not board then
+            return nil, ledger
+        end
+        return { board = board, ledger = ledger }
     end)
-    return board, reason, otherFormat
+    return snapshot, reason, otherFormat
 end
 
---- Write `board` to `path` through a fresh XML document. Returns true, or nil and the reason.
-local function writeBoard(board, path)
+--- Write `snapshot` to `path` through a fresh XML document. Returns true, or nil and the reason.
+local function writeBoard(snapshot, path)
     return withXml(createXMLFile(XML_NAME, path, BoardSave.ROOT), function(xml, id)
-        local written, reason = BoardSave.write(board, xml)
+        local written, reason = BoardSave.write(snapshot.board, xml, snapshot.ledger)
         if not written then
             return nil, reason
         end
@@ -145,8 +154,8 @@ local function writeBoard(board, path)
     end)
 end
 
---- Read the file just written back from `path` and compare it with `board`. Returns true, or nil and the reason.
-local function checkWritten(board, path)
+--- Read the file just written back from `path` and compare it with `snapshot`. Returns true, or nil and the reason.
+local function checkWritten(snapshot, path)
     if not fileExists(path) then
         return nil, "the written file is not there"
     end
@@ -154,17 +163,17 @@ local function checkWritten(board, path)
     if stored == nil then
         return nil, "the written file cannot be read: " .. tostring(reason)
     end
-    return BoardSave.matches(board, stored)
+    return BoardSave.matches(snapshot.board, stored.board, snapshot.ledger, stored.ledger)
 end
 
---- Write `board` to `path` and check the file, both under one pcall: a raise is a failed write and its text the
+--- Write `snapshot` to `path` and check the file, both under one pcall: a raise is a failed write and its text the
 -- reason. Returns true, or nil and the reason.
-local function writeAndCheck(board, path)
+local function writeAndCheck(snapshot, path)
     local written, reason
     local ran, problem = pcall(function()
-        written, reason = writeBoard(board, path)
+        written, reason = writeBoard(snapshot, path)
         if written then
-            written, reason = checkWritten(board, path)
+            written, reason = checkWritten(snapshot, path)
         end
     end)
     if not ran then
@@ -173,9 +182,9 @@ local function writeAndCheck(board, path)
     return written, reason
 end
 
---- Report whether the file at `path` is there and reads as `board`. A raise, or no board, is a no.
-local function holds(board, path)
-    local ran, same = pcall(checkWritten, board, path)
+--- Report whether the file at `path` is there and reads as `snapshot`. A raise, or no board, is a no.
+local function holds(snapshot, path)
+    local ran, same = pcall(checkWritten, snapshot, path)
     return ran and same == true
 end
 
@@ -198,14 +207,18 @@ end
 
 local setupDialog
 
---- Keep a state for `board`, print the load line, and load the menu board dialog.
-local function ready(board, canSave, unread)
-    local view = assert(BoardView.new(board))
-    Mod.state = { view = view, canSave = canSave, unread = unread, wrote = {}, marked = {} }
+local function emptySnapshot()
+    return { board = JobBoard.new(), ledger = assert(Receipts.new("fae")) }
+end
+
+--- Keep the ledger alongside the board view, print the load line and load the menu dialog.
+local function ready(snapshot, canSave, unread)
+    local view = assert(BoardView.new(snapshot.board))
+    Mod.state = { view = view, ledger = snapshot.ledger, canSave = canSave, unread = unread, wrote = {}, marked = {} }
     if not canSave or not Mod.saveHooked then
         Mod.state.notice = SAVE_OFF
     end
-    log("FAE: job board ready, " .. #assert(JobBoard.list(board)) .. " jobs")
+    log("FAE: job board ready, " .. #assert(JobBoard.list(snapshot.board)) .. " jobs")
     setupDialog(Mod.state)
 end
 
@@ -215,13 +228,13 @@ local function loadPrevious(path, previous, reason)
     if not fileExists(previous) then
         return false
     end
-    local board, why = readBoard(previous)
-    if board == nil then
+    local snapshot, why = readBoard(previous)
+    if snapshot == nil then
         return false, why
     end
     log("FAE: " .. path .. " was not read: " .. tostring(reason)
         .. "; the board of the save before was loaded from " .. previous)
-    ready(board, true, false)
+    ready(snapshot, true, false)
     Mod.state.notice = Mod.state.notice or FROM_PREVIOUS
     return true
 end
@@ -235,12 +248,12 @@ local function load()
     local canRelease = present(delete, "delete", "loading and saving the board")
     local canLook = present(fileExists, "fileExists", "loading and saving the board")
     if not (canRelease and canLook) then
-        ready(JobBoard.new(), false, true)
+        ready(emptySnapshot(), false, true)
         return
     end
     local directory, nameMissing = loadDirectory()
     if directory == nil then
-        ready(JobBoard.new(), true, true)
+        ready(emptySnapshot(), true, true)
         if nameMissing and Mod.state.notice == nil then
             Mod.state.notice = NOT_LOADED
         end
@@ -248,11 +261,11 @@ local function load()
     end
     local path = directory .. "/" .. FILE_NAME
     local found = fileExists(path)
-    local board, reason, otherFormat
+    local snapshot, reason, otherFormat
     if found then
-        board, reason, otherFormat = readBoard(path)
+        snapshot, reason, otherFormat = readBoard(path)
     end
-    if board == nil and not otherFormat then
+    if snapshot == nil and not otherFormat then
         local previous = directory .. "/" .. PREVIOUS_NAME
         local loaded, why = loadPrevious(path, previous, found and reason or "the file is not there")
         if loaded then
@@ -266,21 +279,20 @@ local function load()
         end
     end
     if not found then
-        ready(JobBoard.new(), true, false)
+        ready(emptySnapshot(), true, false)
         return
     end
-    if board == nil then
+    if snapshot == nil then
         Mod.state.notice = NOT_LOADED
         log("FAE: " .. path .. " was not read: " .. tostring(reason)
             .. "; the job board and saving are off; "
             .. "copy the file before the game saves, then leave without saving to keep it")
         return
     end
-    ready(board, true, false)
+    ready(snapshot, true, false)
 end
 
---- Return the board of the second file at `previous`, or nil when the file is missing or does not read, a raise
--- included.
+--- Return the second file's snapshot, or nil when the file is missing, unreadable or raises.
 local function olderBoard(previous)
     local ran, older = pcall(function()
         if not fileExists(previous) then
@@ -299,7 +311,7 @@ end
 -- is. Save does not call this for a board file that this session marked as not passed, so a well formed wrong one is
 -- not copied either. The board the second file held is read first and kept in memory, so it can be put back.
 -- Returns true, or nil and the reason; after a write of the second file, passed or not, a third result holds the
--- copied `board` and the `older` board, nil when the second file was missing or did not read.
+-- `current` and `older` snapshots. The older one is nil when the second file was missing or did not read.
 local function keepPrevious(path, previous)
     if not fileExists(path) then
         return true
@@ -308,7 +320,7 @@ local function keepPrevious(path, previous)
     if earlier == nil then
         return true
     end
-    local copied = { board = earlier, older = olderBoard(previous) }
+    local copied = { current = earlier, older = olderBoard(previous) }
     local kept, why = writeAndCheck(earlier, previous)
     return kept, why, copied
 end
@@ -317,7 +329,7 @@ end
 -- at `path` reads as the copied board. A failure prints one line. Returns whether the board file reads so, and
 -- whether the put-back failed.
 local function putBack(copied, path, previous)
-    if not holds(copied.board, path) then
+    if not holds(copied.current, path) then
         return false
     end
     if copied.older == nil then
@@ -339,8 +351,8 @@ local function recover(state, copied, path, previous)
         return
     end
     state.marked[path] = nil
-    if failed and not holds(copied.board, previous) and not holds(copied.older, previous) then
-        writeAndCheck(copied.board, previous)
+    if failed and not holds(copied.current, previous) and not holds(copied.older, previous) then
+        writeAndCheck(copied.current, previous)
     end
 end
 
@@ -358,7 +370,7 @@ end
 -- mark. When the question whether a file is there raises, a failed write stays marked and what is known about this
 -- session's file stays as it was. Returns true, or nil and the reason.
 local function writeChecked(state, path)
-    local written, reason = writeAndCheck(state.view.board, path)
+    local written, reason = writeAndCheck({ board = state.view.board, ledger = state.ledger }, path)
     state.marked[path] = not written or nil
     local ran, there = pcall(fileExists, path)
     if ran then
@@ -382,6 +394,9 @@ local function save(missionInfo)
     if state.view == nil then
         state.notice = NOT_LOADED
         return
+    end
+    if state.drive then
+        guarded("flushing the current transfer", DriveShell.flush, state.drive, state.view.board)
     end
     if not state.canSave then
         state.notice = SAVE_OFF
@@ -917,7 +932,7 @@ local function update(dt)
         end
         return
     end
-    state.drive = state.drive or DriveShell.new(ENGINE)
+    state.drive = state.drive or DriveShell.new(ENGINE, { ledger = state.ledger })
     DriveShell.tick(state.drive, state.view.board, state.view.claimant, dt / 1000)
     local target = DriveShell.target(state.drive)
     if not target then

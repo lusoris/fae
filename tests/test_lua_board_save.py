@@ -10,13 +10,25 @@ import lua_spec
 
 LIFECYCLE = lua_spec.ROOT / "lua" / "fae" / "JobLifecycle.lua"
 BOARD = lua_spec.ROOT / "lua" / "fae" / "JobBoard.lua"
+RECEIPTS = lua_spec.ROOT / "lua" / "fae" / "Receipts.lua"
 SAVE = lua_spec.ROOT / "lua" / "fae" / "BoardSave.lua"
 
 # Each mutant plants one defect in BoardSave.lua the spec must catch: (name, original text, replacement).
 SAVE_MUTANTS = (
-    ("version check dropped", "if version ~= BoardSave.FORMAT_VERSION then", "if false then"),
+    ("checksum without receipts", "        sum = addRecords(sum, receipts.entries, RECEIPT)\n", ""),
+    ("checksum without scope", "        sum = addToSum(sum, receipts.scope)\n", ""),
+    ("version 1 refused", "if version ~= 1 and version ~= BoardSave.FORMAT_VERSION then",
+     "if version ~= BoardSave.FORMAT_VERSION then"),
+    ("legacy treated as foreign", "return version ~= nil and version ~= 1 and", "return version ~= nil and"),
+    ("receipt limit raised", "local MAX_RECEIPTS = 10000", "local MAX_RECEIPTS = 10001"),
+    ("write limit skipped", "if #receipts.entries > MAX_RECEIPTS then", "if false then"),
+    ("receipt field dropped", " or unknownFieldProblem(receipts.entries, RECEIPT)", ""),
+    ("receipt comparison skipped", "return compareRecords(receipts.entries, saved.entries, RECEIPT)", "return true"),
+    ("receipt replay skipped", "Receipts.fromRecords(records, records.scope)", "Receipts.new(records.scope)"),
+    ("version check dropped", "if version ~= 1 and version ~= BoardSave.FORMAT_VERSION then", "if false then"),
     ("missing version counted as another format", "return version ~= nil and version ~=", "return version ~="),
-    ("other format not told", "return version ~= nil and version ~= BoardSave.FORMAT_VERSION", "return false"),
+    ("other format not told",
+     "return version ~= nil and version ~= 1 and version ~= BoardSave.FORMAT_VERSION", "return false"),
     ("version written first",
      "    xml.setInt(JOB_COUNT_PATH, #records)\n",
      "    xml.setInt(VERSION_PATH, BoardSave.FORMAT_VERSION)\n    xml.setInt(JOB_COUNT_PATH, #records)\n"),
@@ -33,14 +45,14 @@ SAVE_MUTANTS = (
      "if number == nil or number ~= number or number == math.huge or number == -math.huge then",
      "if number == nil then"),
     ("missing retired id accepted", "if id == nil then", "if false then"),
-    ("unknown field dropped", "if not KNOWN[name] then", "if false then"),
+    ("unknown field dropped", "if not row.known[name] then", "if false then"),
     ("job number not compared", "if #wanted ~= #others then", "if false then"),
     ("job fields not compared", "if record[field[1]] ~= other[field[1]] then", "if false then"),
     ("retired number not compared", "if #wantedRetired ~= #otherRetired then", "if false then"),
     ("retired ids not compared", "if otherRetired[index] ~= id then", "if false then"),
-    ("checksum not compared", "if stored ~= checksum(records, retired) then", "if false then"),
+    ("checksum not compared", "if stored ~= checksum(records, retired, receipts) then", "if false then"),
     ("missing checksum accepted", 'return "the save has no checksum"', "return nil"),
-    ("checksum problem always nil", "local mismatch = checksumProblem(xml, board)", "local mismatch = nil"),
+    ("checksum problem always nil", "local mismatch = checksumProblem(xml, board, receipts)", "local mismatch = nil"),
     ("field left out of the sum", "sum = addToSum(sum, storedText(field[2], record[field[1]]))",
      'sum = field[1] == "carrier" and sum or addToSum(sum, storedText(field[2], record[field[1]]))'),
     ("length left out of the sum", 'piece = #text .. ":" .. text', "piece = text"),
@@ -48,6 +60,15 @@ SAVE_MUTANTS = (
 
 # The spec case each mutant must fail, by mutant name.
 SAVE_CASES = {
+    "checksum without receipts": "checksum covers a changed receipt digit, scope and count",
+    "checksum without scope": "checksum covers a changed receipt digit, scope and count",
+    "version 1 refused": "version 1 checks its original checksum and supplies an empty ledger",
+    "legacy treated as foreign": "version 1 checks its original checksum and supplies an empty ledger",
+    "receipt limit raised": "read bounds the receipt count and requires the scope",
+    "write limit skipped": "write refuses an oversized receipt list before touching the document",
+    "receipt field dropped": "write requires a ledger and refuses unknown receipt fields before writing",
+    "receipt comparison skipped": "matches compares receipt scope, count and fields",
+    "receipt replay skipped": "read refuses the entire board on damaged receipt evidence",
     "version check dropped": "read checks the version first and names the found and the supported version",
     "missing version counted as another format": "otherFormat tells another version from a damaged save",
     "other format not told": "otherFormat tells another version from a damaged save",
@@ -79,7 +100,7 @@ class BoardSaveSpecTest(lua_spec.LuaSpecCase):
     """The save spec passes on the module and fails on every planted defect."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "board_save_spec.lua"
-    MODULES = (LIFECYCLE, BOARD, SAVE)
+    MODULES = (LIFECYCLE, BOARD, RECEIPTS, SAVE)
     MUTATED = SAVE
     MUTANTS = SAVE_MUTANTS
     MUTANT_CASES = SAVE_CASES
