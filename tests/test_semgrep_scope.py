@@ -34,6 +34,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXCEPTIONS = ROOT / ".config" / "semgrep" / "exceptions.json"
 INLINE_EXCEPTIONS = ROOT / ".config" / "semgrep" / "inline-exceptions.json"
 OVERRIDES = ROOT / ".config" / "semgrep" / "overrides.txt"
+SEMGREP_VERSION = re.compile(
+    r"\bsemgrep(?:\[[\w., -]{1,64}\]|)[^\w\r\n]{0,8}v?[0-9]{1,16}\.[0-9]{1,16}",
+    re.IGNORECASE,
+)
 MAX_FINDINGS = 65_536
 MAX_AST_NODES = 32_768
 posix_stub = unittest.skipUnless(
@@ -881,8 +885,27 @@ class SemgrepScopeTests(unittest.TestCase):
             for (name, _), conflict in zip(expected_requirements, (MCP_CONFLICT, WCMATCH_CONFLICT), strict=True)
         ]
         self.assertEqual(observed, declared)
-        self.assertIsNone(re.search(r"(?i)\bsemgrep\s+[0-9]+\.[0-9]+", overrides_text))
-        self.assertIsNone(re.search(r"(?i)\bsemgrep\s+[0-9]+\.[0-9]+", install_step()))
+        self.assertIsNone(SEMGREP_VERSION.search(overrides_text))
+        self.assertIsNone(SEMGREP_VERSION.search(install_step()))
+
+    def test_semgrep_version_literals(self) -> None:
+        """Detect same-line Semgrep versions across pin, archive and quoted forms."""
+        # Check the fixed set of version forms through the eight-character separator limit.
+        for literal in (
+            "Semgrep 1.188.0", "semgrep==1.188.0", "semgrep~=1.2", "semgrep>=1.2",
+            "semgrep-1.188.0", "semgrep@1.2", "semgrep:1.2", "semgrep=1.2",
+            "semgrep'1.2'", 'semgrep"1.2"', "semgrep v1.2", "semgrep[x]==1.2",
+            "semgrep" + " " * 8 + "1.2",
+        ):
+            with self.subTest(literal=literal):
+                self.assertRegex(literal, SEMGREP_VERSION)
+        # Check bare names, other packages, line breaks and the first over-limit separator.
+        for text in (
+            "semgrep", "semgrep\nwcmatch~=8.3", "mcp==1.29.0", "semgrep\n1.2",
+            "semgrep" + " " * 9 + "1.2",
+        ):
+            with self.subTest(text=text):
+                self.assertNotRegex(text, SEMGREP_VERSION)
 
     def test_shebang_stub_tests_use_posix_stub(self) -> None:
         """Match @posix_stub to bounded test_* ASTs: run_install_pip_check, or chmod with #! and PATH or subprocess."""
