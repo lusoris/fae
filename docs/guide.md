@@ -1,10 +1,17 @@
 # Use the FAE job board
 
-The board is a list you keep by hand while you play single player. It does not
-drive, does not check what you loaded and does not pay you.
+The board is a list of transport jobs you keep by hand in single player. For a
+claimed job, FAE displays route guidance and measures what you load and unload.
+You can also press a key to hire the game's own helper for a guided job. FAE
+never steers your vehicle in guidance, and the board does not pay you.
 
 See the [roadmap](roadmap.md) for the in-game test results. This menu dialog
 has not been checked in the game yet.
+
+Guidance, measured delivery, the hired helper and the shared board have not run
+in the game yet. Tests run outside the game against stubbed game calls.
+Multiplayer is switched off in `modDesc.xml`, so players cannot use the shared
+board in a session yet.
 
 ## Controls
 
@@ -21,6 +28,7 @@ rows in the list and trigger the five buttons along the bottom:
 | **Add job** (menu activate) | Close the board, ask cargo, quantity, source and destination, then reopen |
 | **Remove finished** (`MENU_EXTRA_1`) | Remove all `finished` jobs |
 | **Back** (menu back) | Close the board dialog |
+| `Left Ctrl + K` (`Helper: hand over or take back the job`) | Hand your guided job in your vehicle to the game's helper, or take it back (when no menu is open) |
 
 For a gamepad or steering wheel, bind **Job board: open or close** once in the
 game's control settings; the game's own menu buttons then work inside the
@@ -39,8 +47,7 @@ decimal fraction). The first job step after adding is to claim it.
 ## One job from add to clear
 
 Record a delivery of 18,000 litres of wheat from your farm silo to the bakery.
-You drive the load yourself. When you arrive, mark the job as finished on the
-board and clear the entry.
+You drive the load yourself and clear the finished entry at the end.
 
 ### 1. Open the board
 
@@ -78,22 +85,73 @@ Select the job row and activate **Claim** (or `Left Ctrl + Enter` on the
 fallback text board). Its state changes from `open` to `claimed`, the claimant
 column shows `you`, and the action button caption changes to **Start**.
 
-### 4. Start the job
+Close the board with **Back** (or `Left Ctrl + J` on the fallback text board).
+While the board is closed, FAE guides your first `claimed` or `active` job,
+without ever steering your vehicle:
 
-When you begin loading or driving, select the job and activate **Start**. Its
-state changes from `claimed` to `active`, and the action button caption changes
-to **Finish**.
+- When both stations and the cargo match on the map, FAE places a map marker on
+  the source station and draws two lines on the left side of the screen. The
+  first line shows `Pick up at Farm silo · <distance> · 18000 l left to load`.
+  The second line shows the next road turn (`Turn left in <distance>`,
+  `Turn right in <distance>`, `↶ <distance>`, or `Straight ahead`), or
+  `Direct · <degrees>°` off the road network. If roads exist nearby without a
+  connecting route for your vehicle, a third line shows `No route`.
+- When a station name or cargo does not match, FAE shows `Station not found`,
+  `Several stations match`, or `Wrong cargo for this station` instead of a
+  route and map marker, and retries every 5 seconds. Everything on the board
+  still works by hand: you can drive the load yourself and use **Start**,
+  **Finish** and **Hand back** on the board.
+
+### 4. Start the job and load
+
+When you begin loading or driving, you can select the job on the board and
+activate **Start**. Its state changes from `claimed` to `active`, and the
+action button caption changes to **Finish**.
+
+Within 40 metres of the matched source station, the guidance line changes to
+`Load at Farm silo · <distance> · 18000 l left to load` with
+`Direct · <degrees>°` below it. While you sit in your vehicle within 60 metres
+of the source station, FAE reads the cargo in your vehicle and coupled trailers
+twice a second. When you load more than 1 litre and the reading stays steady
+for 2 seconds (or you drive past 60 metres), FAE records a load receipt. If the
+job was still `claimed`, that counted load moves it to `active` by itself.
+
+Once your load fills the trailer, covers what the job needs, or leaves 60
+metres from the source, the map marker moves to the destination and the
+guidance line switches to
+`Deliver to Bakery · <distance> · <remaining> l left to load`. Here
+`<remaining>` is how much still needs to be picked up at the source (`0` once
+the full `18000` litres are on your trailer). Unloading cargo back into the
+source station reduces your counted load again.
 
 If you need to put a `claimed` or `active` job aside, activate **Hand back**
 (or `Left Ctrl + Backspace` on the fallback text board). That returns the job
-to `open` with `-` as its claimant so you can claim it again later.
+to `open` with `-` as its claimant, clears guidance and the map marker, and
+keeps any receipts already recorded so you can claim the job again later.
 
-### 5. Finish the job
+### 5. Unload and finish the job
 
-After you deliver the load yourself in the game, open the board, select the
-job, and activate **Finish**. Its state changes from `active` to `finished`,
-keeping `you` as the claimant who finished it, and the button caption changes
-to **Next step**.
+Within 40 metres of the matched destination station, the guidance line changes
+to `Unload at Bakery · <distance> · <remaining> l left to load`. When you
+unload more than 1 litre within 60 metres of the destination and the reading
+settles for 2 seconds (or you leave 60 metres), FAE records an unload receipt:
+
+- If the job takes more than one trailer load, emptying the trailer switches
+  guidance and the map marker back to `Pick up at Farm silo` for the next trip.
+- When counted deliveries reach within 0.5 litres of the job quantity on an
+  `active` job, the job moves to `finished` by itself, guidance clears, and the
+  map marker disappears. If a guided job already has 0.5 litres or less left to
+  deliver before finishing, the line shows `Delivery complete`.
+- If you tip cargo on the ground instead of into the station, FAE shows
+  `Tipped on the ground: not counted`. If the station storage change and your
+  trailer change disagree by more than 1 litre, FAE shows
+  `Amounts disagree: not counted`. If a transfer is refused, such as unloading
+  cargo that was not loaded under the job, FAE shows `Transfer not counted`.
+
+When a station name or cargo did not match, or when you deliver without
+measured receipts, open the board, select the job, and activate **Finish** by
+hand. Its state changes from `active` to `finished`, keeping `you` as the
+claimant who finished it, and the button caption changes to **Next step**.
 
 Activating **Next step** again on a `finished` job leaves it unchanged and
 shows `This job is already finished` on the dialog's message line.
@@ -111,3 +169,70 @@ When you want finished jobs off the list, open the board and activate
 **Remove finished** (or `Left Ctrl + Delete` on the fallback text board). All
 `finished` jobs are removed together; `open`, `claimed` and `active` jobs stay
 in the order they were added.
+
+## Let a helper drive
+
+Press `Left Ctrl + K` (**Helper: hand over or take back the job**) while no
+game menu is open to hire the game's own load-and-deliver helper for your
+guided job. Close the job board dialog first, because open menus block the key.
+
+To start a helper trip, four things are needed:
+
+1. You hold the currently guided `claimed` or `active` job (`you` in
+   `Claimant`); otherwise FAE shows `Claim a job on the board first`.
+2. You are sitting inside the vehicle you want the helper to drive; otherwise
+   FAE shows `Get into the vehicle first`.
+3. Guidance has matched both the source and destination stations with placeable
+   IDs and sampled positive capacity for the job's cargo on your vehicle or
+   trailer (checked twice a second); otherwise FAE shows
+   `Helper cannot take this vehicle or route`.
+4. The game's AI helper limit has a free slot and the game accepts the vehicle
+   and route; otherwise FAE shows `Helper cannot take this vehicle or route`,
+   or `Helper could not start, try again on a clear road` if starting fails.
+
+Once the helper starts, the `Claimant` column on the board shows `helper`, and
+the screen shows `Helper is driving the job` while the board is closed.
+Guidance, cargo measuring and the map marker follow the helper's vehicle even
+if you step out. If the helper unloads the full job quantity, FAE waits up to
+3 seconds for the final reading to settle and marks the job `finished` with
+`helper` as its claimant.
+
+To take the job back at any time, press `Left Ctrl + K` again while no menu is
+open. You do not need to be inside the helper's vehicle. FAE stops the game's
+helper, returns the board claim to `you`, and shows `You have the job again`
+for 10 seconds. While `helper` holds a job, **Start**, **Finish** and
+**Hand back** on that row in the board dialog refuse with
+`Another player has this job now`.
+
+If the helper stops early or gets blocked before the full quantity is
+delivered, FAE returns the job to `open` (`-` in `Claimant`) and shows a
+10-second line such as `Helper stopped early, claim the job again` or
+`Helper is blocked, clear the way and claim the job again`. Clear the road and
+claim the job again on the board to continue.
+
+Saving and reloading does not keep a helper driving. When you load a savegame,
+every `claimed` or `active` job that was held by `helper` returns to `open`
+with its recorded loads and deliveries intact so you can claim it again.
+
+## What is saved
+
+When you save your career, FAE writes the job board, retired job numbers and
+all delivery receipts together under one checksum (format version 2). Removing
+`finished` jobs from the board keeps their receipts in the save. Version 1
+board files from release 0.1.0 still load with an empty receipt list and are
+written as version 2 on the next save.
+
+FAE keeps two files in your savegame folder:
+
+- `faeJobBoard.xml` stores the board and receipts from your latest save.
+- `faeJobBoardPrevious.xml` stores the board and receipts from the save before,
+  with its own matching delivery totals, so FAE can recover the earlier state
+  if the main file is missing or damaged.
+
+If you save in the middle of a delivery, FAE first closes any load or unload
+transfer already in progress using the latest cargo reading. Completed trips
+and the amounts recorded as loaded and delivered stay on the job across reload.
+Your own `claimed` or `active` job stays claimed by `you` and resumes guidance
+for the remaining quantity after loading, whereas a job held by `helper`
+returns to `open` so nothing drives off on its own. Full file and recovery
+rules are in [Save and load](reference.md#save-and-load).
