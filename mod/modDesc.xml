@@ -193,6 +193,10 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
             <en>Job board</en>
             <de>Auftragstafel</de>
         </text>
+        <text name="fae_job">
+            <en>job</en>
+            <de>Auftrag</de>
+        </text>
         <text name="fae_jobs">
             <en>jobs</en>
             <de>Aufträge</de>

@@ -32,7 +32,7 @@ SPDX-License-Identifier: EUPL-1.2
                         <Text name="claimant" profile="faeListText" position="920px 0px" size="140px 32px"/>
                     </ListItem>
                 </SmoothList>
-                <ThreePartBitmap profile="fs25_listSliderBox">
+                <ThreePartBitmap profile="faeListSliderBox">
                     <Slider profile="fs25_listSlider" dataElementId="jobList"/>
                 </ThreePartBitmap>
             </GuiElement>

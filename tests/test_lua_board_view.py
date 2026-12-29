@@ -48,6 +48,8 @@ VIEW_MUTANTS = (
     ("full bound off by one", "if #jobs >= JobBoard.MAX_JOBS then", "if #jobs > JobBoard.MAX_JOBS then"),
     ("refusal of clear replaced", "if removed == nil then\n        return nil, refused",
      'if removed == nil then\n        return nil, "fae_reason_view"'),
+    ("singular used for 0", '#jobs == 1 and "fae_job"', '#jobs <= 1 and "fae_job"'),
+    ("plural used for 1", '#jobs == 1 and "fae_job"', 'false and "fae_job"'),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -77,6 +79,8 @@ VIEW_CASES = {
     "full board refused in words": "a refusal of the board ends the form",
     "full bound off by one": "a full board is refused before the first field is asked",
     "refusal of clear replaced": "clear passes a refusal of the board on as its own text",
+    "singular used for 0": "title uses singular for one job and plural for zero and two",
+    "plural used for 1": "title uses singular for one job and plural for zero and two",
 }
 
 

@@ -299,6 +299,24 @@ case("lines show a title, at most twelve jobs around the selection and a hint", 
     expectEqual(#assert(View.lines(viewWith(0), tr)), 2, "no jobs")
 end)
 
+case("title uses singular for one job and plural for zero and two", function()
+    local expected = {
+        { 0, "<fae_jobs>" },
+        { 1, "<fae_job>" },
+        { 2, "<fae_jobs>" },
+    }
+    for _, row in ipairs(expected) do -- bound: three job counts
+        local view = viewWith(row[1])
+        local count, word = View.jobCount(view, tr)
+        expectEqual(count, row[1], "count for " .. row[1])
+        expectEqual(word, row[2], "word for " .. row[1])
+        local title = assert(View.lines(view, tr))[1].text
+        expectEqual(title, "<fae_title> - " .. row[1] .. " " .. row[2], "title for " .. row[1])
+    end
+    expectRefused("fae_reason_translate", View.jobCount(viewWith(1), nil))
+    expectRefused("fae_reason_view", View.jobCount({}, tr))
+end)
+
 case("a job line shows cargo, quantity, places, state and claimant", function()
     local view = viewWith(1)
     local line = assert(View.lines(view, tr))[2].text

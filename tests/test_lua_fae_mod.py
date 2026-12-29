@@ -137,7 +137,7 @@ MOD_MUTANTS = (
     ("refused write unsaid", "tostring(reason))\n        state.notice = NOT_SAVED\n", "tostring(reason))\n"),
     ("raising save unsaid", "        Mod.state.notice = NOT_SAVED\n", ""),
     ("good save keeps the notice", "    state.notice = nil\nend", "end"),
-    ("toggle keeps the notice", "        Mod.state.notice = nil\n", ""),
+    ("toggle keeps the notice", "            Mod.state.notice = nil\n", ""),
     ("toggle without a board keeps the notice", 'if name == "FAE_BOARD_TOGGLE" and Mod.state ~= nil then',
      'if name == "FAE_BOARD_TOGGLE" and Mod.state ~= nil and Mod.state.view ~= nil then'),
     ("unsavable session unsaid", "if not canSave or not Mod.saveHooked then", "if not Mod.saveHooked then"),
@@ -163,6 +163,14 @@ MOD_MUTANTS = (
     ("visible menu ignored on toggle", 'if name == "FAE_BOARD_TOGGLE" and guiBlocksToggle() then', "if false then"),
     ("deleteMap leaves dialog open", '        guarded("closing the menu board", closeDialog, state)\n', ""),
     ("pending notice omitted from dialog", "openDialog(Mod.state, notice)", "openDialog(Mod.state, nil)"),
+    ("dialog title keeps plural", 'word or BoardView.text("fae_jobs", translate)',
+     'BoardView.text("fae_jobs", translate)'),
+    ("visibility swapped", 'binding:setActionEventTextVisibility(eventId, name == "FAE_BOARD_TOGGLE")',
+     'binding:setActionEventTextVisibility(eventId, name ~= "FAE_BOARD_TOGGLE")'),
+    ("refused key still sets visibility", "elseif canHide and eventId ~= nil then",
+     "end\n            if canHide and eventId ~= nil then"),
+    ("text board hides key help", "local menu = Mod.state ~= nil and Mod.state.dialog ~= nil", "local menu = true"),
+    ("notice dropped on first press", "            Mod.state.unreadNotice = true\n", ""),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -281,6 +289,12 @@ MOD_CASES = {
     "visible menu ignored on toggle": "toggle does nothing while another menu is visible",
     "deleteMap leaves dialog open": "second loadMap",
     "pending notice omitted from dialog": "damaged board file notice visible in the dialog",
+    "dialog title keeps plural": "titles of both boards use singular for one job and plural for zero and two",
+    "visibility swapped": "key help shows only the open key when the menu dialog is in use",
+    "refused key still sets visibility": "key help shows only the open key when the menu dialog is in use",
+    "text board hides key help": "key help shows only the open key when the menu dialog is in use",
+    "notice dropped on first press":
+        "unread board toggle hides and shows the notice again while keeping the board off",
 }
 
 # Each mutant plants one defect in BoardDialog.lua the spec must catch: (name, original text, replacement).
@@ -291,6 +305,12 @@ DIALOG_MUTANTS = (
      "    function Dialog:onClickAct()\n        hooks.act(selectedIndex(self))\n"),
     ("closed hook not called", "        hooks.closed()\n", ""),
     ("empty list keeps act enabled", "setDisabled(self.actButton, not hasJobs)", "setDisabled(self.actButton, false)"),
+    ("selection callback empty",
+     "        local labels = hooks.labels(index) or {}\n        setText(self.actButton, labels.act)\n", ""),
+    ("callback calls refresh",
+     "        local labels = hooks.labels(index) or {}\n        setText(self.actButton, labels.act)",
+     "        self:refresh()"),
+    ("empty list changes label", "        if #self.items == 0 then\n            return\n        end\n", ""),
 )
 
 DIALOG_CASES = {
@@ -298,6 +318,9 @@ DIALOG_CASES = {
     "missing refresh": "each button acts once on the selected job",
     "closed hook not called": "close through back sets view.open false",
     "empty list keeps act enabled": "rows match the board for 0, 1 and 40 jobs",
+    "selection callback empty": "selection change updates the act label without reloading or changing the board",
+    "callback calls refresh": "selection change updates the act label without reloading or changing the board",
+    "empty list changes label": "selection change updates the act label without reloading or changing the board",
 }
 
 

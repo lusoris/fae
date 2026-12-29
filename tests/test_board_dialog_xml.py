@@ -69,12 +69,12 @@ def check_no_l10n(dialog_text: str, profiles_text: str) -> list[str]:
     return faults
 
 
-def defined_profiles(profiles_root: ET.Element) -> tuple[set[str], list[str]]:
-    """Return (defined profile names, faults) from FaeProfiles.xml."""
+def defined_profiles(profiles_root: ET.Element) -> tuple[dict[str, ET.Element], list[str]]:
+    """Return (defined profiles by name, faults) from FaeProfiles.xml."""
     faults: list[str] = []
     if profiles_root.tag != "GUIProfiles":
         faults.append(f"FaeProfiles.xml: unexpected root tag {profiles_root.tag!r}")
-    defined: set[str] = set()
+    defined: dict[str, ET.Element] = {}
     for node in profiles_root.findall("Profile"):  # bound: Profile elements in FaeProfiles.xml
         name = node.get("name", "").strip()
         if not name:
@@ -82,7 +82,7 @@ def defined_profiles(profiles_root: ET.Element) -> tuple[set[str], list[str]]:
         elif name in defined:
             faults.append(f"FaeProfiles.xml: duplicate Profile {name}")
         else:
-            defined.add(name)
+            defined[name] = node
     return defined, faults
 
 
@@ -154,6 +154,155 @@ def check_buttons(dialog_root: ET.Element) -> list[str]:
     return faults
 
 
+def parse_px(raw: str | None) -> int | None:
+    """Parse a signed integer pixel token such as '8px' or '-10px'."""
+    if raw is None:
+        return None
+    match = re.match(r"^(-?\d+)px$", raw.strip())
+    return int(match.group(1)) if match is not None else None
+
+
+def parse_px_pair(raw: str | None) -> tuple[int, int] | None:
+    """Parse a two-axis pixel value such as '1060px 320px'."""
+    if raw is None:
+        return None
+    parts = raw.strip().split()
+    if len(parts) != 2:
+        return None
+    first, second = parse_px(parts[0]), parse_px(parts[1])
+    if first is None or second is None:
+        return None
+    return first, second
+
+
+def profile_value(profile: ET.Element | None, tag: str) -> str | None:
+    """Return the 'value' attribute of child ``tag`` on ``profile``, or None."""
+    if profile is None:
+        return None
+    child = profile.find(tag)
+    return child.get("value") if child is not None else None
+
+
+def element_pair(elem: ET.Element, profiles: dict[str, ET.Element], attr: str) -> tuple[int, int] | None:
+    """Resolve a two-axis pixel attribute from ``elem`` or its own profile."""
+    raw = elem.get(attr)
+    if raw is None:
+        raw = profile_value(profiles.get(elem.get("profile", "")), attr)
+    return parse_px_pair(raw)
+
+
+def check_content_box(dialog_root: ET.Element, profiles: dict[str, ET.Element]) -> list[str]:
+    """Require vertical flow on faeContentBox and children heights plus spacing inside the box height."""
+    faults: list[str] = []
+    box = dialog_root.find(".//BoxLayout[@profile='faeContentBox']")
+    if box is None:
+        return ["FaeBoardDialog.xml: missing BoxLayout with profile 'faeContentBox'"]
+    box_prof = profiles.get("faeContentBox")
+    if profile_value(box_prof, "flowDirection") != "vertical":
+        faults.append("faeContentBox: flowDirection must be 'vertical'")
+    if profile_value(box_prof, "alignmentX") != "center":
+        faults.append("faeContentBox: alignmentX must be 'center'")
+    box_size = element_pair(box, profiles, "size")
+    if box_size is None:
+        return faults + ["faeContentBox: missing pixel size"]
+    box_width, box_height = box_size
+    spacing_raw = profile_value(box_prof, "elementSpacing")
+    spacing = parse_px(spacing_raw) if spacing_raw is not None else 0
+    if spacing is None or spacing < 0:
+        faults.append("faeContentBox: invalid elementSpacing")
+        spacing = 0
+    children = list(box)
+    total_height = max(0, len(children) - 1) * spacing
+    for child in children:  # bound: direct children of faeContentBox
+        prof_name = child.get("profile", "")
+        child_prof = profiles.get(prof_name)
+        with_tokens = (child_prof.get("with", "") if child_prof is not None else "").split()
+        if "anchorTopCenter" not in with_tokens:
+            faults.append(f"{prof_name or child.tag}: missing anchorTopCenter")
+        csize = element_pair(child, profiles, "size")
+        if csize is None:
+            faults.append(f"{prof_name or child.tag}: missing fixed pixel size")
+        else:
+            if csize[0] <= 0 or csize[0] > box_width:
+                faults.append(f"{prof_name or child.tag}: width {csize[0]}px outside box width {box_width}px")
+            total_height += csize[1]
+    if total_height > box_height:
+        faults.append(
+            f"faeContentBox: children height plus spacing {total_height}px exceeds box height {box_height}px"
+        )
+    return faults
+
+
+def check_list_and_columns(dialog_root: ET.Element, profiles: dict[str, ET.Element]) -> list[str]:
+    """Check list/slider profiles and that header and row columns match x/width and end inside the row width."""
+    faults: list[str] = []
+    for prof_name in ("faeHeaderText", "faeListText"):  # bound: two column text profiles
+        prof = profiles.get(prof_name)
+        if prof is not None:
+            if "anchorTopLeft" not in prof.get("with", "").split():
+                faults.append(f"{prof_name}: missing anchorTopLeft")
+            if prof.find("absoluteSizeOffset") is not None:
+                faults.append(f"{prof_name}: forbidden absoluteSizeOffset")
+    header_box = dialog_root.find(".//GuiElement[@profile='faeHeaderBox']")
+    list_row = dialog_root.find(".//GuiElement[@profile='faeListRow']")
+    if header_box is None or list_row is None:
+        return faults + ["FaeBoardDialog.xml: missing faeHeaderBox or faeListRow"]
+    row_size = element_pair(list_row, profiles, "size")
+    header_size = element_pair(header_box, profiles, "size")
+    if row_size is None or header_size is None:
+        return faults + ["FaeBoardDialog.xml: missing pixel size on faeHeaderBox or faeListRow"]
+    row_width, row_height = row_size
+    if header_size[0] != row_width:
+        faults.append(f"faeHeaderBox: width {header_size[0]}px differs from faeListRow width {row_width}px")
+    smooth_list = list_row.find("SmoothList")
+    list_size = element_pair(smooth_list, profiles, "size") if smooth_list is not None else None
+    if list_size is None or list_size[0] > row_width or list_size[1] > row_height:
+        faults.append("faeList: size exceeds faeListRow")
+    slider_box = list_row.find("ThreePartBitmap")
+    slider_prof = profiles.get(slider_box.get("profile", "")) if slider_box is not None else None
+    if (
+        slider_prof is None
+        or slider_prof.get("extends") != "fs25_listSliderBox"
+        or "anchorTopRight" not in slider_prof.get("with", "").split()
+    ):
+        faults.append("FaeBoardDialog.xml: slider box must extend fs25_listSliderBox with anchorTopRight")
+    faults.extend(
+        check_column_alignment(header_box.findall("Text"), list_row.findall(".//ListItem/Text"), profiles, row_width)
+    )
+    return faults
+
+
+def check_column_alignment(
+    headers: list[ET.Element],
+    cells: list[ET.Element],
+    profiles: dict[str, ET.Element],
+    row_width: int,
+) -> list[str]:
+    """Require identical x and width on header and row columns and every column ending within row_width."""
+    if len(headers) != len(cells) or not headers:
+        return [f"FaeBoardDialog.xml: header column count {len(headers)} != row column count {len(cells)}"]
+    faults: list[str] = []
+    for h_elem, r_elem in zip(headers, cells):  # bound: Text columns in header and ListItem
+        col = r_elem.get("name") or h_elem.get("id", "?")
+        h_pos, h_size = element_pair(h_elem, profiles, "position"), element_pair(h_elem, profiles, "size")
+        r_pos, r_size = element_pair(r_elem, profiles, "position"), element_pair(r_elem, profiles, "size")
+        if h_pos is None or h_size is None or r_pos is None or r_size is None:
+            faults.append(f"FaeBoardDialog.xml: column {col!r} missing pixel position or size")
+            continue
+        if (h_pos[0], h_size[0]) != (r_pos[0], r_size[0]):
+            faults.append(
+                f"FaeBoardDialog.xml: column {col!r} header (x={h_pos[0]}px, w={h_size[0]}px) "
+                f"differs from row (x={r_pos[0]}px, w={r_size[0]}px)"
+            )
+        for label, x_pos, width in (("header", h_pos[0], h_size[0]), ("row", r_pos[0], r_size[0])):  # bound: 2 rows
+            if x_pos < 0 or width <= 0 or x_pos + width > row_width:
+                faults.append(
+                    f"FaeBoardDialog.xml: {label} column {col!r} ends at {x_pos + width}px "
+                    f"outside row width {row_width}px"
+                )
+    return faults
+
+
 def validate_dialog(dialog_text: str, profiles_text: str, lua_text: str) -> list[str]:
     """Validate FaeBoardDialog.xml and FaeProfiles.xml against BoardDialog.lua; return all faults."""
     faults = check_no_l10n(dialog_text, profiles_text)
@@ -169,9 +318,11 @@ def validate_dialog(dialog_text: str, profiles_text: str, lua_text: str) -> list
     cell_names = lua_cell_names(code)
     profiles, defined_faults = defined_profiles(profiles_root)
     faults.extend(defined_faults)
-    faults.extend(check_callbacks_and_profiles(dialog_root, methods, profiles))
+    faults.extend(check_callbacks_and_profiles(dialog_root, methods, set(profiles)))
     faults.extend(check_ids_and_cells(dialog_root, used_ids, cell_names))
     faults.extend(check_buttons(dialog_root))
+    faults.extend(check_content_box(dialog_root, profiles))
+    faults.extend(check_list_and_columns(dialog_root, profiles))
     return faults
 
 
@@ -254,6 +405,58 @@ class BoardDialogXmlTest(unittest.TestCase):
         )
         count_faults = validate_dialog(four_buttons, profiles_text, lua_text)
         self.assertTrue(any("expected 5 buttons, found 4" in item for item in count_faults), count_faults)
+
+    def test_planted_layout_and_column_defects_fail(self) -> None:
+        """Non-vertical flow, overflowing child heights, mismatched x/width, or column overflow fails."""
+        dialog_text, profiles_text, lua_text = self.load_inputs()
+        profile_cases = (
+            ('<flowDirection value="vertical"/>', '<flowDirection value="horizontal"/>',
+             "faeContentBox: flowDirection must be 'vertical'"),
+            ('<flowDirection value="vertical"/>', "",
+             "faeContentBox: flowDirection must be 'vertical'"),
+            ('<size value="1060px 320px"/>', '<size value="1060px 341px"/>',
+             "exceeds box height 500px"),
+            ('<elementSpacing value="8px"/>', '<elementSpacing value="14px"/>',
+             "exceeds box height 500px"),
+            ('extends="fs25_listSliderBox" with="anchorTopRight"', 'extends="fs25_listSliderBox"',
+             "slider box must extend fs25_listSliderBox with anchorTopRight"),
+            ('<textOffset value="8px 0px"/>', '<textOffset value="8px 0px"/><absoluteSizeOffset value="80px 0px"/>',
+             "forbidden absoluteSizeOffset"),
+        )
+        for original, replacement, expected in profile_cases:  # bound: six planted profile layout defects
+            with self.subTest(expected=expected, original=original):
+                self.assertIn(original, profiles_text)
+                faults = validate_dialog(dialog_text, profiles_text.replace(original, replacement, 1), lua_text)
+                self.assertTrue(any(expected in item for item in faults), faults)
+        bad_x = dialog_text.replace(
+            '<Text name="claimant" profile="faeListText" position="920px 0px" size="140px 32px"/>',
+            '<Text name="claimant" profile="faeListText" position="900px 0px" size="140px 32px"/>',
+            1,
+        )
+        bad_x_faults = validate_dialog(bad_x, profiles_text, lua_text)
+        self.assertTrue(any("column 'claimant' header" in item for item in bad_x_faults), bad_x_faults)
+        bad_w = dialog_text.replace(
+            '<Text name="claimant" profile="faeListText" position="920px 0px" size="140px 32px"/>',
+            '<Text name="claimant" profile="faeListText" position="920px 0px" size="120px 32px"/>',
+            1,
+        )
+        bad_w_faults = validate_dialog(bad_w, profiles_text, lua_text)
+        self.assertTrue(any("column 'claimant' header" in item for item in bad_w_faults), bad_w_faults)
+        overflow = dialog_text.replace(
+            'id="claimantHeader" profile="faeHeaderText" position="920px 0px" size="140px 28px"',
+            'id="claimantHeader" profile="faeHeaderText" position="920px 0px" size="141px 28px"',
+            1,
+        ).replace(
+            'name="claimant" profile="faeListText" position="920px 0px" size="140px 32px"',
+            'name="claimant" profile="faeListText" position="920px 0px" size="141px 32px"',
+            1,
+        )
+        overflow_faults = validate_dialog(overflow, profiles_text, lua_text)
+        self.assertFalse(any("differs from row" in item for item in overflow_faults), overflow_faults)
+        self.assertTrue(
+            any("ends at 1061px outside row width 1060px" in item for item in overflow_faults),
+            overflow_faults,
+        )
 
 
 if __name__ == "__main__":
