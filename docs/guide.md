@@ -3,8 +3,14 @@
 The board is a list you keep by hand while you play single player. It does not
 drive, does not check what you loaded and does not pay you.
 
-See the [roadmap](roadmap.md) for the in-game test results. This menu dialog
-has not been checked in the game yet.
+See the [roadmap](roadmap.md) for earlier test notes. Checked in FS25 1.26 on
+2026-12-29 in a single-player career: opening the dialog on foot and in a
+vehicle (`Esc` closes), the empty-board line, adding and cancelling an add,
+claiming, starting, finishing, handing back and removing finished jobs, a new
+career starting empty, reloading a saved board, two saves keeping the previous
+board, loading the previous board when the main file is missing, and refusing
+two damaged files while carrying them across a career save. Gamepad controls,
+multiplayer, and a save the game cannot write have not been checked.
 
 ## Controls
 
@@ -16,7 +22,7 @@ the bottom:
 
 | Control | What it does |
 | --- | --- |
-| `Left Ctrl + J` (`Job board: open or close`) | Open the board dialog when no menu is open (does not close it) |
+| `Left Ctrl + J` (`Job board`) | Open the board dialog when no menu is open (does not close it) |
 | List selection (mouse, arrows, gamepad D-pad / stick) | Choose a job across all rows |
 | **Claim** / **Start** / **Finish** / **Next step** (menu accept) | Advance the chosen job one step |
 | **Hand back** (menu cancel) | Return a `claimed` or `active` job to `open` |
@@ -24,7 +30,7 @@ the bottom:
 | **Remove finished** (`MENU_EXTRA_1`) | Remove all `finished` jobs |
 | **Back** (`Esc`, menu back) | Close the board dialog |
 
-For a gamepad or steering wheel, bind **Job board: open or close** once in the
+For a gamepad or steering wheel, bind **Job board** once in the
 game's control settings to open the dialog; the game's own menu buttons
 (including menu back to close it) then work inside the dialog.
 
@@ -36,9 +42,12 @@ clearing any refusal message), with `Left Ctrl + Up / Down` to select,
 `Left Ctrl + Backspace` to hand back, and `Left Ctrl + Delete` to remove
 finished jobs.
 
-Type quantities without a thousands separator: `18000`, not `18.000`, which is
-read as 18 (a decimal point or comma such as `12.5` or `12,5` is read as a
-decimal fraction). The first job step after adding is to claim it.
+Type quantities without a thousands separator (`18000`, or a decimal fraction
+such as `12.5`, `12,5` or `0,125`). One to three digits with no leading zero
+followed by `.` or `,` and three digits (such as `5,000`, `12.000` or `1,250`)
+is refused as ambiguous; write `5000` for five thousand or `1.25` (or
+`1.2500`) for one and a quarter. The first job step after adding is to claim
+it.
 
 ## One job from add to clear
 

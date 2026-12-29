@@ -3,17 +3,18 @@
 FAE adds a job board to Farming Simulator 25. You write down a transport job,
 claim it, do it yourself and tick it off. The board opens as a dialog in the
 game's menu style (working with keyboard, mouse, gamepad and steering wheel
-menu buttons once **Job board: open or close** is bound in the game's control
+menu buttons once **Job board** is bound in the game's control
 settings for a gamepad or wheel), with the on-screen text board kept as a
 fallback. The board is saved with your game.
 
-The new menu dialog has not been checked in the game yet. In an earlier
-single-player career check on FS25 1.26.0.0 with the text board, the game
-loaded the packaged mod and restored a job after saving and reloading. Back up
-your save before trying it.
-[Issue 237](https://github.com/lusoris/fae/issues/237) records the earlier test
-results. [Issue 253](https://github.com/lusoris/fae/issues/253) tracks further
-input and recovery checks.
+Checked in FS25 1.26 on 2026-12-29 in a single-player career: opening the
+dialog on foot and in a vehicle (`Esc` closes), the empty-board line, adding
+and cancelling an add, claiming, starting, finishing, handing back and removing
+finished jobs, a new career starting empty, reloading a saved board, two saves
+keeping the previous board, loading the previous board when the main file is
+missing, and refusing two damaged files while carrying them across a career
+save. Gamepad controls, multiplayer, and a save the game cannot write have not
+been checked; back up your save before trying the mod.
 
 ## What you need
 

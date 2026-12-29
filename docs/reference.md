@@ -15,7 +15,7 @@ input context is active, so keyboard, mouse, gamepad and steering wheel menu
 buttons select rows and trigger the dialog buttons while the mod’s `Left Ctrl`
 actions receive no events.
 
-For a gamepad or steering wheel, bind **Job board: open or close**
+For a gamepad or steering wheel, bind **Job board**
 (`FAE_BOARD_TOGGLE`) once in the game’s control settings to open the dialog;
 inside the open dialog, the game’s standard menu buttons (including menu back
 to close it) work without extra bindings. If any GUI engine symbol is missing
@@ -23,18 +23,26 @@ or the dialog XML fails to load, FAE logs one fallback line naming the missing
 part and uses the on-screen text board, where `Left Ctrl + J` toggles the text
 board open and closed and all seven `Left Ctrl` actions below remain active.
 
-This menu dialog has not been checked in the game yet. The earlier
-[career test](https://github.com/lusoris/fae/issues/237) confirmed that a
-player could add a job on the text board, save and reload it; it did not check
-each action on foot and in a vehicle ([Issue 253](https://github.com/lusoris/fae/issues/253)).
+Checked in FS25 1.26 on 2026-12-29 in a single-player career: opening the
+dialog on foot and in a vehicle (`Esc` closes), the empty-board line, adding
+and cancelling an add, claiming, starting, finishing, handing back and removing
+finished jobs, a new career starting empty, reloading a saved board, two saves
+keeping the previous board, loading the previous board when the main file is
+missing, and refusing two damaged files while carrying them across a career
+save. Gamepad controls, multiplayer, and a save the game cannot write have not
+been checked.
 
 `mod/modDesc.xml` declares all seven actions in the `ONFOOT VEHICLE` category.
 `lua/fae/FaeMod.lua` registers them through
-`PlayerInputComponent.registerGlobalPlayerActionEvents`.
+`PlayerInputComponent.registerGlobalPlayerActionEvents`: when the menu dialog
+is in use or no board view is loaded (`Mod.state == nil` or
+`Mod.state.view == nil`), `setActionEventTextVisibility` keeps only
+`FAE_BOARD_TOGGLE` visible in the game’s key help, while text-board fallback
+mode with a loaded view leaves all seven actions visible.
 
 | Default key / menu action | Action ID / button | Control settings or button label | Behaviour |
 | --- | --- | --- | --- |
-| Left Ctrl + J | `FAE_BOARD_TOGGLE` | Job board: open or close | With the menu board ready, opens `FaeBoardDialog` when no game GUI is visible (`g_gui:getIsGuiVisible()`) and does not close an open dialog (use `Esc` / menu back); opening or closing shows no notice of its own, while opening dismisses any pending yellow HUD notice (`fae_notice_not_saved`, `fae_notice_save_off`, `fae_notice_not_loaded`, `fae_notice_previous`) and moves it into the dialog’s message line, or clears the message line if none is pending (if `g_gui:showDialog` returns `nil`, logs the fallback and opens the text board with that pending notice). In text-board fallback mode (`state.dialog == nil`), toggles the text board open and closed (`BoardView.toggle`), hides any pending yellow HUD notice, and clears any refusal message without showing a notice. When no board could be loaded (`state.view == nil`), keeps the board off and toggles `fae_notice_not_loaded` (`FAE: board not read. Before saving, back up faeJobBoard.xml and faeJobBoardPrevious.xml (log.txt).`) off and back on. |
+| Left Ctrl + J | `FAE_BOARD_TOGGLE` | Job board | With the menu board ready, opens `FaeBoardDialog` when no game GUI is visible (`g_gui:getIsGuiVisible()`) and does not close an open dialog (use `Esc` / menu back); opening or closing shows no notice of its own, while opening dismisses any pending yellow HUD notice (`fae_notice_not_saved`, `fae_notice_save_off`, `fae_notice_not_loaded`, `fae_notice_previous`) and moves it into the dialog’s message line, or clears the message line if none is pending (if `g_gui:showDialog` returns `nil`, logs the fallback and opens the text board with that pending notice). In text-board fallback mode (`state.dialog == nil`), toggles the text board open and closed (`BoardView.toggle`), hides any pending yellow HUD notice, and clears any refusal message without showing a notice. When no board could be loaded (`state.view == nil`), keeps the board off and toggles `fae_notice_not_loaded` (`FAE: saved board not read. Back up any board files; see log.txt.`) off and back on. |
 | Menu accept (`buttonOK`) / fallback Left Ctrl + Enter | `actButton` / `FAE_BOARD_ACT` | Claim, Start, Finish, or Next step / Job board: next step of the job | Steps the selected job from `open` to `claimed`, `claimed` to `active`, or `active` to `finished`. In the menu dialog the button caption names the next step (`Claim`, `Start`, `Finish`, else `Next step`) and is disabled when the list is empty; refuses on a `finished` job. |
 | Menu cancel (`buttonCancel`) / fallback Left Ctrl + Backspace | `releaseButton` / `FAE_BOARD_RELEASE` | Hand back / Job board: hand the job back | Returns a selected `claimed` or `active` job to `open`. Disabled in the menu dialog when the list is empty; refuses when the selected job is `open` or `finished`. |
 | Menu activate (`buttonActivate`) / fallback Left Ctrl + N | `addButton` / `FAE_BOARD_ADD` | Add job / Job board: add a job | Closes the menu dialog first (when open), opens the four `TextInputDialog` prompts in order (`Cargo`, `Quantity (no thousands separator)`, `Source`, `Destination`), and reopens the menu dialog from `draw` once the form ends (accepted, refused or cancelled). Refuses immediately if the board already holds 256 jobs. |
@@ -92,11 +100,14 @@ out of numbers closes the form.
   `lua/fae/FaeMod.lua`). Leading and trailing whitespace is trimmed; blank or
   whitespace-only answers are refused.
 - **Quantity input:** digits with an optional decimal point (`.`) or decimal
-  comma (`,`), strictly greater than zero (for example `18000`, `12.5`, `12,5`,
-  `.5`). Do not enter thousands separators: `18.000` or `18,000` is parsed as
-  `18`. Quantities are stored as 64-bit floating-point numbers, so very large
-  integers may round; save files store numbers with 17 significant digits so a
-  double reads back unchanged.
+  comma (`,`), strictly greater than zero (for example `18000`, `2,5`, `2.50`,
+  `0,125`, `5000.125`, `1.2500`, `.5`). One to three digits with no leading
+  zero followed by `,` or `.` and exactly three digits (`5,000`, `12.000`,
+  `1,250`) is refused with `fae_reason_quantity` (`Please enter a number above
+  zero`) because it is ambiguous with a thousands separator. Quantities are
+  stored as 64-bit floating-point numbers, so very large integers may round;
+  save files store numbers with 17 significant digits so a double reads back
+  unchanged.
 - **Job numbers and claim epochs:** up to `9,007,199,254,740,991` (`2^53 - 1`,
   `JobBoard.MAX_NUMBER` and `JobLifecycle.MAX_EPOCH`). At the bound a new ID or
   claim is refused rather than wrapped.
@@ -132,10 +143,13 @@ of the save before.
 - A missing or damaged file, including a checksum mismatch, lets FAE try
   the previous board. Check your jobs after recovery. Recent changes may be missing.
 - A different format version in the main file rules out that fallback.
-  If the format differs or no existing board can be read, the board is
-  disabled for the session. Left Ctrl + J cannot open it and FAE writes neither file. Copy both
-  files out of the save folder and leave without saving. The game may remove
-  extra files when it saves.
+  If the format differs or no existing board can be read, the board and saving
+  are disabled for the session: `Left Ctrl + J` only toggles the warning notice
+  and FAE writes no new board. At a career save, FAE carries each unread board
+  file from the loaded folder into the new save folder unchanged with
+  `copyFile` (logging `was not carried to` if `copyFile` is missing or fails),
+  and the game keeps the older folder in `savegameBackup`; back the files up
+  before you repair or remove them.
 
 ### Saving a loaded board
 
@@ -224,7 +238,7 @@ warning and the recovery notice.
 | --- | --- |
 | `FAE: job board NOT saved. Save again or into another slot; see log.txt.` | Saving failed, a save directory was missing, or saving was skipped to protect an unread board file. |
 | `FAE: the job board cannot be saved in this session; log.txt names the reason.` | The save hook could not be installed, or `delete` or `fileExists` was missing at load. For XML failures during a save, see [Saving a loaded board](#saving-a-loaded-board). |
-| `FAE: board not read. Before saving, back up faeJobBoard.xml and faeJobBoardPrevious.xml (log.txt).` | A saved board file exists (or the savegame directory could not be read from the engine) and could not be loaded. A load error, such as a missing `loadXMLFile` when a saved file exists, also triggers this notice. Saving with no board loaded shows it again. |
+| `FAE: saved board not read. Back up any board files; see log.txt.` | A saved board file exists (or the savegame directory could not be read from the engine) and could not be loaded. A load error, such as a missing `loadXMLFile` when a saved file exists, also triggers this notice. Saving with no board loaded shows it again. |
 | `FAE: saved board missing or damaged, loaded the board of the save before; see log.txt.` | `faeJobBoard.xml` was missing or failed checks, and `faeJobBoardPrevious.xml` loaded cleanly. |
 
 ## Log lines
@@ -242,7 +256,7 @@ cannot start a forged log line.
 | `FAE: the key for <ACTION> was not registered; another action may use its key` | The game reported a key binding collision for `<ACTION>`; rebind it in the control settings (logged once per action). |
 | `FAE: <path> was not read: <reason>; the board of the save before was loaded from <previous>` | Primary board file was missing or damaged; backup file loaded instead. |
 | `FAE: <previous> was not read: <reason>` | Primary board file failed and the backup file also failed to read. |
-| `FAE: <path> was not read: <reason>; the job board and saving are off; copy the file before the game saves, then leave without saving to keep it` | Saved board could not be read (including a different format version); the board and saving stay off for the session. |
+| `FAE: <path> was not read: <reason>; the job board and saving are off; a career save carries the file over unchanged; back it up before you repair or remove it` | Saved board could not be read (including a different format version); the board and saving stay off for the session, and a career save carries unread board files over unchanged. |
 | `FAE: the board was not saved: <path> holds a board that was not read` | FAE protected an existing file it could not inspect at load. The path names `faeJobBoard.xml` or, if that file is absent, `faeJobBoardPrevious.xml`. The file may be intact. |
 | `FAE: the board was not saved: the earlier board was not kept in <previous>: <reason>` | Copying the previous board to `faeJobBoardPrevious.xml` failed, so `faeJobBoard.xml` was left untouched. |
 | `FAE: the board was not saved to <path>: <reason>` | Writing or read-back verification of `faeJobBoard.xml` failed. |
