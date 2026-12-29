@@ -26,8 +26,9 @@ MOD_MUTANTS = (
     ("fresh ledger after reload", "DriveShell.new(ENGINE, { ledger = state.ledger })", "DriveShell.new(ENGINE)"),
     ("ledger not put back", "writeAndCheck(copied.older, previous)",
      "writeAndCheck({ board = copied.older.board, ledger = copied.current.ledger }, previous)"),
-    ("previous receipts discarded", "ready(snapshot, true, false)\n    Mod.state.notice",
-     'ready({ board = snapshot.board, ledger = assert(Receipts.new("fae")) }, true, false)\n    Mod.state.notice'),
+    ("previous receipts discarded", "ready(snapshot, true, false, stored)\n    Mod.state.notice",
+     'ready({ board = snapshot.board, ledger = assert(Receipts.new("fae")) }, true, false, stored)\n'
+     '    Mod.state.notice'),
     ("ground state dropped", "groundDischarge = groundDischarge }", "groundDischarge = nil }"),
     ("missing ground silent", 'missing("Dischargeable.DISCHARGE_STATE_GROUND", "ground discharge detection")', ""),
     ("marker left on deleteMap", "        guarded(MARKER, removeMarker, state)\n", ""),
@@ -61,7 +62,7 @@ MOD_MUTANTS = (
      'if not present(binding.registerActionEvent, "g_inputBinding.registerActionEvent", what) then', "if false then"),
     ("unread board overwritten", "if held then", "if false then"),
     ("second file not guarded", " or fileExists(previous) and previous or nil", " or nil"),
-    ("mark ignored", "if not state.marked[path] then", "if true then"),
+    ("mark ignored", "if state.marked[path] or not fileExists(path) then", "if not fileExists(path) then"),
     ("mark never cleared", "state.marked[path] = not written or nil",
      "state.marked[path] = state.marked[path] or not written or nil"),
     ("failed write unmarked", "state.marked[path] = not written or nil",
@@ -77,21 +78,21 @@ MOD_MUTANTS = (
     ("control characters printed", 'string.gsub(line, "%c",', 'string.gsub(line, "$^",'),
     ("raising write unmarked", "local function writeAndCheck(snapshot, path)\n",
      "local function writeAndCheck(snapshot, path)\n    local function pcall(fn) return true, fn() end\n"),
-    ("written file not checked", "written, reason = checkWritten(snapshot, path)", "written = true"),
+    ("written file not checked", "written, reason, stored = checkWritten(snapshot, path)", "written = true"),
     ("absent written file not named", "if not fileExists(path) then\n        return nil,",
      "if false then\n        return nil,"),
     ("unreadable written file accepted", 'return nil, "the written file cannot be read: " .. tostring(reason)',
      "return true"),
     ("own bad file blocks the retry", "        state.wrote[path] = there\n", ""),
     ("ownership taken without a file", "state.wrote[path] = there", "state.wrote[path] = true"),
-    ("earlier board not kept", "local kept, why, tried = keepPrevious(path, previous)",
-     "local kept, why, tried = true, nil, nil"),
+    ("earlier board not kept", "local kept, why, copied = keepPrevious(state, path, previous)",
+     "local kept, why, copied = true, nil, nil"),
     ("failed second file ignored", "    if not kept then\n", "    if false then\n"),
     ("second file not checked", "local kept, why = writeAndCheck(earlier, previous)",
      "local kept, why = writeBoard(earlier, previous)"),
     ("raising second file read stops the save", "local function olderBoard(previous)\n",
      "local function olderBoard(previous)\n    local function pcall(fn) return true, fn() end\n"),
-    ("no put-back after a failed copy", "            putBack(tried, path, previous)\n", ""),
+    ("no put-back after a failed copy", "        putBack(copied, path, previous)\n", ""),
     ("no put-back after an unchanged board file", "            recover(state, copied, path, previous)\n", ""),
     ("put-back without the match check", "if not holds(copied.current, path) then", "if false then"),
     ("mark not cleared after the put-back", "    state.marked[path] = nil\n", ""),
@@ -102,7 +103,8 @@ MOD_MUTANTS = (
      "if failed and not holds(copied.current, previous) and not holds(copied.older, previous) then",
      "if failed then"),
     ("written file not compared",
-     "return BoardSave.matches(snapshot.board, stored.board, snapshot.ledger, stored.ledger)", "return true"),
+     "local same, mismatch = BoardSave.matches(snapshot.board, stored.board, snapshot.ledger, stored.ledger)",
+     "local same, mismatch = true, nil"),
     ("stored ledger not compared", "snapshot.ledger, stored.ledger)", "snapshot.ledger, snapshot.ledger)"),
     ("second file never loaded", "local snapshot, why = readBoard(previous)", "local snapshot, why = nil, nil"),
     ("unreadable second file unsaid",
@@ -212,6 +214,17 @@ MOD_MUTANTS = (
      "        return\n"
      "    end"),
     ("line drawn over the first guidance line", "y = TEXT_Y - #lines * TEXT_STEP,", "y = TEXT_Y,"),
+    ("stored is the live board", "stored = stored, canSave = canSave",
+     "stored = stored and snapshot, canSave = canSave"),
+    ("stored not updated after a save", "    state.stored = stored\n", ""),
+    ("second file skipped in a new folder", "if state.stored ~= nil then", "if false then"),
+    ("second file failure stops the save",
+     'log("FAE: the earlier board was not kept in " .. previous .. ": " .. tostring(why))\n',
+     'log("FAE: the earlier board was not kept in " .. previous .. ": " .. tostring(why))\n'
+     "                return nil, why\n"),
+    ("carry-over removed", "        carryUnread(state, missionInfo)\n", ""),
+    ("absent target unnoticed", "if not (copied and fileExists(target)) then", "if not copied then"),
+    ("carry-over into the same folder", " or directory == state.directory", ""),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -344,6 +357,18 @@ MOD_CASES = {
     "direct DriveShell.tick kept besides AutoShell.tick": "player leaves the vehicle, helper keeps driving",
     "live fields filled only at load": "hand over in the vehicle",
     "line drawn over the first guidance line": "hand over in the vehicle",
+    "stored is the live board":
+        "load, change a job, save: second file holds the board as loaded, not the changed one",
+    "stored not updated after a save":
+        "two swap saves with different jobs: second file holds the first board, board file the second",
+    "second file skipped in a new folder":
+        "two swap saves with different jobs: second file holds the first board, board file the second",
+    "second file failure stops the save":
+        "second file fails in a new folder: board saved, one line, stored still usable at the next save",
+    "carry-over removed":
+        "unread board, swap save: both files carried byte for byte; next load refuses again with the notice",
+    "absent target unnoticed": "copyFile missing, raising, doing nothing: one line each, nothing raised",
+    "carry-over into the same folder": "same directory as loaded: copyFile not called",
 }
 
 # Each mutant plants one defect in BoardDialog.lua the spec must catch: (name, original text, replacement).
