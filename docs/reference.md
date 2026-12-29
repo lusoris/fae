@@ -8,17 +8,20 @@ Every rule, limit and message on this page is taken from `mod/modDesc.xml` and
 
 Pressing `Left Ctrl + J` opens the job board as a dialog in the game’s own menu
 style (`mod/gui/FaeBoardDialog.xml` and `mod/gui/FaeProfiles.xml`, controlled by
-`lua/fae/BoardDialog.lua`). While the dialog is open, the game’s menu input
-context is active: keyboard, mouse, gamepad and steering wheel menu buttons
-select rows and trigger the dialog buttons, and the mod’s own `Left Ctrl`
+`lua/fae/BoardDialog.lua`). Pressing `Left Ctrl + J` again does not close the
+open dialog, and `Esc` (**Back**, menu back) closes it: while the dialog is
+open, `g_gui:getIsGuiVisible()` blocks `FAE_BOARD_TOGGLE` and the game’s menu
+input context is active, so keyboard, mouse, gamepad and steering wheel menu
+buttons select rows and trigger the dialog buttons while the mod’s `Left Ctrl`
 actions receive no events.
 
 For a gamepad or steering wheel, bind **Job board: open or close**
-(`FAE_BOARD_TOGGLE`) once in the game’s control settings; inside the open
-dialog, the game’s standard menu buttons work without extra bindings. If any
-GUI engine symbol is missing or the dialog XML fails to load, FAE logs one
-fallback line naming the missing part and uses the on-screen text board, where
-all seven `Left Ctrl` actions below remain active.
+(`FAE_BOARD_TOGGLE`) once in the game’s control settings to open the dialog;
+inside the open dialog, the game’s standard menu buttons (including menu back
+to close it) work without extra bindings. If any GUI engine symbol is missing
+or the dialog XML fails to load, FAE logs one fallback line naming the missing
+part and uses the on-screen text board, where `Left Ctrl + J` toggles the text
+board open and closed and all seven `Left Ctrl` actions below remain active.
 
 This menu dialog has not been checked in the game yet. The earlier
 [career test](https://github.com/lusoris/fae/issues/237) confirmed that a
@@ -31,12 +34,12 @@ each action on foot and in a vehicle ([Issue 253](https://github.com/lusoris/fae
 
 | Default key / menu action | Action ID / button | Control settings or button label | Behaviour |
 | --- | --- | --- | --- |
-| Left Ctrl + J | `FAE_BOARD_TOGGLE` | Job board: open or close | With the menu board ready, opens the dialog unless another game menu is already visible, passing any pending yellow save/load notice into the dialog’s message line and dismissing it from the HUD. In text-board fallback mode (or when no board could be loaded), toggles the text board and hides any on-screen notice. |
+| Left Ctrl + J | `FAE_BOARD_TOGGLE` | Job board: open or close | With the menu board ready, opens `FaeBoardDialog` when no game GUI is visible (`g_gui:getIsGuiVisible()`) and does not close an open dialog (use `Esc` / menu back); opening or closing shows no notice of its own, while opening dismisses any pending yellow HUD notice (`fae_notice_not_saved`, `fae_notice_save_off`, `fae_notice_not_loaded`, `fae_notice_previous`) and moves it into the dialog’s message line, or clears the message line if none is pending (if `g_gui:showDialog` returns `nil`, logs the fallback and opens the text board with that pending notice). In text-board fallback mode (`state.dialog == nil`), toggles the text board open and closed (`BoardView.toggle`), hides any pending yellow HUD notice, and clears any refusal message without showing a notice. When no board could be loaded (`state.view == nil`), keeps the board off and toggles `fae_notice_not_loaded` (`FAE: board not read. Before saving, back up faeJobBoard.xml and faeJobBoardPrevious.xml (log.txt).`) off and back on. |
 | Menu accept (`buttonOK`) / fallback Left Ctrl + Enter | `actButton` / `FAE_BOARD_ACT` | Claim, Start, Finish, or Next step / Job board: next step of the job | Steps the selected job from `open` to `claimed`, `claimed` to `active`, or `active` to `finished`. In the menu dialog the button caption names the next step (`Claim`, `Start`, `Finish`, else `Next step`) and is disabled when the list is empty; refuses on a `finished` job. |
 | Menu cancel (`buttonCancel`) / fallback Left Ctrl + Backspace | `releaseButton` / `FAE_BOARD_RELEASE` | Hand back / Job board: hand the job back | Returns a selected `claimed` or `active` job to `open`. Disabled in the menu dialog when the list is empty; refuses when the selected job is `open` or `finished`. |
 | Menu activate (`buttonActivate`) / fallback Left Ctrl + N | `addButton` / `FAE_BOARD_ADD` | Add job / Job board: add a job | Closes the menu dialog first (when open), opens the four `TextInputDialog` prompts in order (`Cargo`, `Quantity (no thousands separator)`, `Source`, `Destination`), and reopens the menu dialog from `draw` once the form ends (accepted, refused or cancelled). Refuses immediately if the board already holds 256 jobs. |
 | `MENU_EXTRA_1` (`buttonActivate`) / fallback Left Ctrl + Delete | `clearButton` / `FAE_BOARD_CLEAR` | Remove finished / Job board: remove finished jobs | Removes every `finished` job from the board at once, retires their job IDs, preserves the order of remaining jobs, and clamps the selection to the remaining list. Disabled in the menu dialog when the list is empty. |
-| Menu back (`buttonBack`) | `backButton` (`onClickBack`) | Back | Closes the menu dialog and sets `view.open` to `false`. |
+| Menu back (`Esc`, `buttonBack`) | `backButton` (`onClickBack`) | Back | Closes the menu dialog without showing a notice and sets `view.open` to `false`. |
 | Fallback Left Ctrl + Up | `FAE_BOARD_UP` | Job board: job above | Text-board fallback only: moves the selection one line up, stopping at the first job. Requires the text board to be open. |
 | Fallback Left Ctrl + Down | `FAE_BOARD_DOWN` | Job board: job below | Text-board fallback only: moves the selection one line down, stopping at the last job. Requires the text board to be open. |
 
@@ -160,7 +163,8 @@ failed, keep the game open while you check the log and back up your files.
 ### Menu board dialog (default)
 
 When `FAE: menu board ready` is logged, `Left Ctrl + J` opens `FaeBoardDialog`
-and `draw()` renders no HUD text rows while the dialog is open:
+(pressing `Left Ctrl + J` again does not close it; `Esc` / `MENU_BACK` closes
+it) and `draw()` renders no HUD text rows while the dialog is open:
 
 1. **Title:** `Job board - <N> jobs` (`Auftragstafel - <N> Aufträge`).
 2. **Columns:** `Cargo`, `Quantity`, `Source`, `Destination`, `State`, `Claimant`
@@ -170,15 +174,15 @@ and `draw()` renders no HUD text rows while the dialog is open:
    when the board holds zero jobs.
 4. **Message line:** shows any pending save/load notice passed in on open or any
    refusal message from the last button click.
-5. **Buttons:** `Back` (`MENU_BACK`), `Claim` / `Start` / `Finish` / `Next step`
-   (`MENU_ACCEPT`), `Hand back` (`MENU_CANCEL`), `Add job` (`MENU_ACTIVATE`), and
-   `Remove finished` (`MENU_EXTRA_1`). Every visible caption is set from Lua via
-   `setText`.
+5. **Buttons:** `Back` (`Esc`, `MENU_BACK`), `Claim` / `Start` / `Finish` /
+   `Next step` (`MENU_ACCEPT`), `Hand back` (`MENU_CANCEL`), `Add job`
+   (`MENU_ACTIVATE`), and `Remove finished` (`MENU_EXTRA_1`). Every visible
+   caption is set from Lua via `setText`.
 
 ### Fallback text board (while open)
 
-Used only when the menu dialog could not be loaded, drawn on the left side of
-the screen:
+Used only when the menu dialog could not be loaded, toggled open and closed with
+`Left Ctrl + J`, and drawn on the left side of the screen:
 
 1. **Title:** `Job board - <N> jobs` (`Auftragstafel - <N> Aufträge`).
 2. **Job rows (up to 12 around the selection):** selected row prefixed with
@@ -206,11 +210,15 @@ the screen:
 
 When the board is closed, a pending notice appears in yellow on screen (and one
 line above the fallback text board when the fallback is open). Pressing
-`Left Ctrl + J` dismisses the HUD notice and, when the menu dialog opens, shows
-that notice in the dialog’s message line. A successful save also clears the
-notice; a later failed or blocked save shows it again. When a board loads
-without a working save hook, the saving-disabled notice takes precedence over
-both the missing-directory warning and the recovery notice.
+`Left Ctrl + J` (when no game menu is already visible in menu-dialog mode)
+dismisses the HUD notice: opening the menu dialog moves that notice into the
+dialog’s message line, toggling the fallback text board hides it without copying
+it to the board’s message line, and when no board could be loaded
+(`fae_notice_not_loaded`), pressing `Left Ctrl + J` toggles that unread-board
+notice off and back on. A successful save also clears the notice; a later failed
+or blocked save shows it again. When a board loads without a working save hook,
+the saving-disabled notice takes precedence over both the missing-directory
+warning and the recovery notice.
 
 | English text | When it appears |
 | --- | --- |

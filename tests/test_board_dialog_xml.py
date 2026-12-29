@@ -158,7 +158,7 @@ def parse_px(raw: str | None) -> int | None:
     """Parse a signed integer pixel token such as '8px' or '-10px'."""
     if raw is None:
         return None
-    match = re.match(r"^(-?\d+)px$", raw.strip())
+    match = re.fullmatch(r"(-?\d+)px", raw.strip())
     return int(match.group(1)) if match is not None else None
 
 
@@ -457,6 +457,12 @@ class BoardDialogXmlTest(unittest.TestCase):
             any("ends at 1061px outside row width 1060px" in item for item in overflow_faults),
             overflow_faults,
         )
+
+    def test_parse_px_requires_full_token(self) -> None:
+        """Signed integer pixel tokens parse; trailing characters or non-px units return None."""
+        self.assertEqual((parse_px("8px"), parse_px(" -10px\n"), parse_px("0px")), (8, -10, 0))
+        for bad in (None, "", "px", "8", "8em", "12.5px", "8pxextra", "8px\nextra"):  # bound: eight bad tokens
+            self.assertIsNone(parse_px(bad), bad)
 
 
 if __name__ == "__main__":
