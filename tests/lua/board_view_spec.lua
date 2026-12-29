@@ -2,12 +2,16 @@
 -- SPDX-License-Identifier: EUPL-1.2
 
 --- Specification of lua/fae/BoardView.lua, run outside the game.
--- usage: lua5.1 board_view_spec.lua <JobLifecycle.lua> <JobBoard.lua> <BoardView.lua>
+-- usage: lua5.1 board_view_spec.lua <JobLifecycle.lua> <JobBoard.lua> <Receipts.lua> <BoardSave.lua>
+--        <SharedBoard.lua> <BoardView.lua>
 -- Output and exit status come from tests/lua/spec_harness.lua.
 
 local Jobs = dofile(arg[1])
 local Board = dofile(arg[2])
-local View = dofile(arg[3])
+local Receipts = dofile(arg[3])
+local Save = dofile(arg[4])
+dofile(arg[5])
+local View = dofile(arg[6])
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
 local case, expectEqual, expectRefused = Spec.case, Spec.expectEqual, Spec.expectRefused
 
@@ -94,8 +98,8 @@ end)
 case("act shows the board's refusal for a job another claimant holds", function()
     local view = viewWith(1)
     assert(Board.claim(view.board, "job-1", "other"))
-    expectRefused("held by other", View.act(view))
-    expectRefused("held by other", View.release(view))
+    expectRefused("fae_shared_taken", View.act(view))
+    expectRefused("fae_shared_taken", View.release(view))
     expectEqual(Board.get(view.board, "job-1").state, Jobs.CLAIMED, "state unchanged")
 end)
 
@@ -411,6 +415,88 @@ case("every function refuses a wrong value without raising", function()
     expectRefused("fae_reason_translate", View.lines(view, nil))
     local lines = assert(View.lines(view, function() error("no") end))
     expectEqual(lines[#lines].text, "fae_hint", "failed translate leaves the key")
+end)
+
+case("client actions send one request each and leave the mirror unchanged", function()
+    local view = viewWith(3)
+    assert(Board.claim(view.board, "job-2", "player"))
+    assert(View.select(view, 3))
+    for _ = 1, 3 do -- bound: claim, start, finish
+        assert(View.act(view))
+    end
+    local before = assert(Board.fromRecords(Board.toRecords(view.board)))
+    local revision, sent, empty = view.shared.revision, {}, assert(Receipts.new("fae"))
+    view.send = function(request)
+        sent[#sent + 1] = table.concat(request, "|")
+        return true
+    end
+    local function check(index, expected)
+        expectEqual(#sent, index, "send count")
+        expectEqual(sent[index], expected, "request")
+        expectEqual(view.shared.revision, revision, "revision")
+        assert(Save.matches(before, view.board, empty, empty))
+    end
+    assert(View.select(view, 1))
+    expectEqual(View.act(view), true, "claim")
+    check(1, "claim|job-1|open|0")
+    assert(View.select(view, 2))
+    expectEqual(View.release(view), true, "release")
+    check(2, "handBack|job-2|claimed|1")
+    expectEqual(View.clear(view), 0, "client clear")
+    check(3, "clear")
+    expectEqual(fill(view, "Oat", "2"), "added", "sent add")
+    check(4, "add|Oat|2|silo|mill")
+end)
+
+case("a failed send returns its reason and a bad request never leaves the view", function()
+    local view, calls = viewWith(1), 0
+    view.send = function()
+        calls = calls + 1
+        return nil, "offline"
+    end
+    expectRefused("offline", View.act(view))
+    assert(Board.claim(view.board, "job-1", "player"))
+    expectRefused("offline", View.release(view))
+    expectRefused("offline", View.clear(view))
+    expectRefused("offline", fill(view, "Oat", "2"))
+    expectRefused("fae_shared_bad", fill(view, string.rep("a", 257), "2"))
+    expectEqual(calls, 4, "valid submissions")
+    expectEqual(view.form, nil, "form closed")
+end)
+
+case("show follows the selected id then clamps without losing the form", function()
+    local view = viewWith(3)
+    expectEqual(view.shared.board, view.board, "same initial board")
+    assert(View.toggle(view))
+    assert(View.select(view, 2))
+    assert(View.startAdd(view))
+    assert(View.answer(view, "Oat"))
+    assert(View.say(view, "message"))
+    local form, newer = view.form, Board.new()
+    put(newer, "job-3")
+    put(newer, "job-4")
+    put(newer, "job-2")
+    expectEqual(View.show(view, newer), true, "installed")
+    expectEqual(view.selected, 3, "moved id")
+    expectEqual(view.board, newer, "mirror")
+    expectEqual(view.shared.board, newer, "shared mirror")
+    expectRefused("board", View.show(view, {}))
+    expectEqual(view.board, newer, "invalid board refused")
+    local smaller = Board.new()
+    put(smaller, "job-6")
+    put(smaller, "job-7")
+    assert(View.show(view, smaller))
+    expectEqual(view.selected, 2, "gone id clamps to last job")
+    assert(View.show(view, viewWith(1).board))
+    expectEqual(view.selected, 1, "clamped")
+    expectEqual(view.shared.board, view.board, "same replacement")
+    expectEqual(view.form, form, "same form")
+    expectEqual(View.field(view), "quantity", "form step")
+    expectEqual(view.form.values.cargo, "Oat", "answer")
+    expectEqual(view.open, true, "open")
+    expectEqual(view.message, "message", "message")
+    assert(View.show(view, Board.new()))
+    expectEqual(view.selected, 1, "empty")
 end)
 
 Spec.run()

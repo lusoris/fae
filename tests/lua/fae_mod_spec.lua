@@ -3,16 +3,18 @@
 
 --- Specification of lua/fae/FaeMod.lua and lua/fae/BoardDialog.lua, run outside the game against stubbed globals.
 -- usage: lua5.1 fae_mod_spec.lua <JobLifecycle.lua> <JobBoard.lua> <Receipts.lua> <BoardSave.lua>
---        <BoardView.lua> <BoardDialog.lua> <FaeMod.lua>
+--        <SharedBoard.lua> <BoardView.lua> <BoardEvents.lua> <BoardDialog.lua> <FaeMod.lua>
 -- Output and exit status come from tests/lua/spec_harness.lua.
 
 dofile(arg[1])
 local Board = dofile(arg[2])
 local Receipts = dofile(arg[3])
 dofile(arg[4])
-local View = dofile(arg[5])
-dofile(arg[6])
-local modPath = arg[7]
+dofile(arg[5])
+local View = dofile(arg[6])
+dofile(arg[7])
+dofile(arg[8])
+local modPath = arg[9]
 assert(loadfile(modPath))
 local specDir = string.match(arg[0], "^(.*)[/\\]") or "."
 local Spec = dofile(specDir .. "/spec_harness.lua")

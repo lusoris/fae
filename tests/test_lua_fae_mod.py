@@ -13,6 +13,8 @@ LIFECYCLE = SOURCE / "JobLifecycle.lua"
 BOARD = SOURCE / "JobBoard.lua"
 RECEIPTS = SOURCE / "Receipts.lua"
 SAVE = SOURCE / "BoardSave.lua"
+SHARED = SOURCE / "SharedBoard.lua"
+EVENTS = SOURCE / "BoardEvents.lua"
 VIEW = SOURCE / "BoardView.lua"
 DIALOG = SOURCE / "BoardDialog.lua"
 MOD = SOURCE / "FaeMod.lua"
@@ -328,7 +330,7 @@ class FaeModSpecTest(lua_spec.LuaSpecCase):
     """The shell spec passes on the module and fails on every planted defect."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "fae_mod_spec.lua"
-    MODULES = (LIFECYCLE, BOARD, RECEIPTS, SAVE, VIEW, DIALOG, MOD)
+    MODULES = (LIFECYCLE, BOARD, RECEIPTS, SAVE, SHARED, VIEW, EVENTS, DIALOG, MOD)
     MUTATED = MOD
     MUTANTS = MOD_MUTANTS
     MUTANT_CASES = MOD_CASES

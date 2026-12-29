@@ -42,6 +42,7 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <sourceFile filename="lua/fae/SharedBoard.lua"/>
         <sourceFile filename="lua/fae/Journal.lua"/>
         <sourceFile filename="lua/fae/BoardView.lua"/>
+        <sourceFile filename="lua/fae/BoardEvents.lua"/>
         <sourceFile filename="lua/fae/BoardDialog.lua"/>
         <sourceFile filename="lua/fae/GameCargo.lua"/>
         <sourceFile filename="lua/fae/Haul.lua"/>

@@ -5,17 +5,16 @@
 --
 -- A view holds the board, the selected job, whether the board is shown, the add form and one message line. It gives
 -- both the full table of string rows for the menu dialog (`rows`, `select`, `nextStep`, `jobCount`) and the scrolled
--- twelve-line text window (`lines`, `move`). The module calls no game API and holds no English or German sentence:
--- every text of its own is an l10n key that the caller's `translate(key)` turns into text. A reason is such a key (it
--- starts with "fae_"), or the refusal of lua/fae/JobBoard.lua, which is passed on as it is.
---
--- Every function returns a result or `nil` plus a reason; none raises. Load lua/fae/JobLifecycle.lua and
--- lua/fae/JobBoard.lua first. Loaded with `source()` this module defines the global `FaeBoardView`; loaded with
--- `dofile` it also returns the table.
+-- twelve-line text window (`lines`, `move`). The module calls no game API.
+-- BoardView.text translates fae_ keys and passes other refusal text through unchanged.
+-- Single players and hosts apply requests to the shared board. A joined client sets view.send to send
+-- requests and calls show only for complete server boards. Submission success on a client means sent.
+-- Load JobLifecycle, JobBoard and SharedBoard with their dependencies first. source() defines FaeBoardView.
+-- dofile also returns it. Public functions return a result or nil and a reason.
 
 local JobLifecycle = FaeJobLifecycle or error("load lua/fae/JobLifecycle.lua before lua/fae/BoardView.lua")
 local JobBoard = FaeJobBoard or error("load lua/fae/JobBoard.lua before lua/fae/BoardView.lua")
-
+local SharedBoard = FaeSharedBoard or error("load lua/fae/SharedBoard.lua before lua/fae/BoardView.lua")
 local BoardView = {}
 
 --- Most job lines `lines` returns at once.
@@ -40,8 +39,6 @@ local STEP_KEYS = {
     [JobLifecycle.CLAIMED] = "fae_button_start",
     [JobLifecycle.ACTIVE] = "fae_button_finish",
 }
---- `answer` counts job numbers up to this one, the board's largest numbered id.
-local MAX_NUMBER = JobBoard.MAX_NUMBER
 --- Private key that marks a table as a view made by this module.
 local VIEW = {}
 
@@ -93,11 +90,27 @@ end
 
 --- Return a closed view of `board` with the first job selected and claimant "player", or nil and the reason.
 function BoardView.new(board)
-    local jobs, problem = JobBoard.list(board)
-    if jobs == nil then
-        return nil, problem
+    local shared, problem = SharedBoard.new(board)
+    if not shared then return nil, problem end
+    return { [VIEW] = true, board = board, shared = shared, open = false, selected = 1, claimant = "player" }
+end
+
+--- Install a complete client board, following the selected id or clamping its old position.
+function BoardView.show(view, board)
+    local old, problem = jobsOf(view)
+    if not old then return nil, problem end
+    local jobs, reason = JobBoard.list(board)
+    if not jobs then return nil, reason end
+    local selected = old[view.selected]
+    view.board, view.shared.board = board, board
+    view.selected = clamp(view.selected, #jobs)
+    for index, job in ipairs(jobs) do -- bound: JobBoard.MAX_JOBS
+        if selected and job.id == selected.id then
+            view.selected = index
+            break
+        end
     end
-    return { [VIEW] = true, board = board, open = false, selected = 1, claimant = "player" }
+    return true
 end
 
 --- Show a closed board or close a shown one. Returns whether it is open now, or nil and the reason.
@@ -157,8 +170,13 @@ function BoardView.nextStep(view, index)
     return (job ~= nil and STEP_KEYS[job.state]) or "fae_button_act"
 end
 
---- Take the selected job one step on: open to claimed, claimed to active, active to finished.
--- Returns true, or nil and the reason: a finished job, or JobBoard's refusal (a job another claimant holds).
+--- Only a local view applies the request. A joined client waits for a new board.
+local function submit(view, request)
+    if view.send then return view.send(request) end
+    return SharedBoard.apply(view.shared, view.claimant, request)
+end
+
+--- Request the next step from open to claimed, active and finished. Another holder gives fae_shared_taken.
 function BoardView.act(view)
     local job, problem = selectedJob(view)
     if job == nil then
@@ -167,17 +185,11 @@ function BoardView.act(view)
     if job.state == JobLifecycle.FINISHED then
         return nil, "fae_reason_finished"
     end
-    if job.state == JobLifecycle.OPEN then
-        local epoch, refused = JobBoard.claim(view.board, job.id, view.claimant)
-        if epoch == nil then
-            return nil, refused
-        end
-        return true
-    end
-    if job.state == JobLifecycle.CLAIMED then
-        return JobBoard.start(view.board, job.id, view.claimant, job.claimEpoch)
-    end
-    return JobBoard.finish(view.board, job.id, view.claimant, job.claimEpoch)
+    local action = job.state == JobLifecycle.OPEN and "claim"
+        or job.state == JobLifecycle.CLAIMED and "start" or "finish"
+    local request, reason = SharedBoard.request(job, action)
+    if not request then return nil, reason end
+    return submit(view, request)
 end
 
 --- Hand the selected claimed or active job back. Returns true, or nil and the reason.
@@ -189,45 +201,30 @@ function BoardView.release(view)
     if job.state ~= JobLifecycle.CLAIMED and job.state ~= JobLifecycle.ACTIVE then
         return nil, "fae_reason_not_held"
     end
-    return JobBoard.handBack(view.board, job.id, view.claimant, job.claimEpoch)
+    local request, reason = SharedBoard.request(job, "handBack")
+    if not request then return nil, reason end
+    return submit(view, request)
 end
 
---- Return nil when the board takes one more job, else the reason.
-local function roomProblem(board)
-    local jobs, refused = JobBoard.list(board)
-    if jobs == nil then
-        return refused
-    end
-    if #jobs >= JobBoard.MAX_JOBS then
-        return "fae_reason_full"
-    end
-    return nil
-end
-
---- Remove the finished jobs and correct the selection. Returns the number removed, or nil and the reason.
+--- Clear finished jobs and clamp the selection. Return the number removed locally, zero on a client,
+-- or nil and the reason on refusal.
 function BoardView.clear(view)
-    local problem = viewProblem(view)
-    if problem ~= nil then
-        return nil, problem
-    end
-    local removed, refused = JobBoard.removeFinished(view.board)
-    if removed == nil then
-        return nil, refused
-    end
-    local jobs, listProblem = jobsOf(view)
-    if jobs == nil then
-        return nil, listProblem
-    end
-    return removed
+    local before, problem = jobsOf(view)
+    if not before then return nil, problem end
+    local ok, refused = submit(view, SharedBoard.clearRequest())
+    if not ok then return nil, refused end
+    if view.send then return 0 end
+    local after, reason = jobsOf(view)
+    if not after then return nil, reason end
+    return #before - #after
 end
 
 --- Start the add form, dropping an unfinished one. Returns the first field, or nil and the reason: a full board
 -- is refused before any field is asked.
 function BoardView.startAdd(view)
-    local problem = viewProblem(view) or roomProblem(view.board)
-    if problem ~= nil then
-        return nil, problem
-    end
+    local jobs, problem = jobsOf(view)
+    if not jobs then return nil, problem end
+    if #jobs >= JobBoard.MAX_JOBS then return nil, "fae_reason_full" end
     view.form = { step = 1, values = {} }
     return BoardView.FIELDS[1]
 end
@@ -267,58 +264,6 @@ local function quantityOf(text)
     return number
 end
 
---- Return "job-<n>" with n one above the highest number among the board's jobs and retired ids, or nil and reason.
--- JobBoard.numberOf says which ids carry a number; one above MAX_NUMBER is of another form and does not count.
-local function nextId(board)
-    local records, retired = JobBoard.toRecords(board)
-    if records == nil then
-        return nil, retired
-    end
-    local used = {}
-    for _, record in ipairs(records) do -- bound: MAX_JOBS records
-        used[#used + 1] = record.id
-    end
-    for _, id in ipairs(retired) do -- bound: MAX_RETIRED ids
-        used[#used + 1] = id
-    end
-    local highest = 0
-    for _, id in ipairs(used) do -- bound: MAX_JOBS + MAX_RETIRED ids
-        local number = JobBoard.numberOf(id)
-        if number ~= nil and number > highest then
-            highest = number
-        end
-    end
-    if highest >= MAX_NUMBER then
-        return nil, "fae_reason_ids_used_up"
-    end
-    return "job-" .. string.format("%.0f", highest + 1)
-end
-
---- Add the job the filled form describes and end the form. Returns "added", or nil and the reason.
-local function addJob(view)
-    local values = view.form.values
-    view.form = nil
-    local full = roomProblem(view.board)
-    if full ~= nil then
-        return nil, full
-    end
-    local id, problem = nextId(view.board)
-    if id == nil then
-        return nil, problem
-    end
-    local job, refused = JobBoard.add(view.board, {
-        id = id,
-        cargo = values.cargo,
-        quantity = values.quantity,
-        source = values.source,
-        destination = values.destination,
-    })
-    if job == nil then
-        return nil, refused
-    end
-    return "added"
-end
-
 --- Answer the field the add form asks. Returns "next" or "added", or nil and the reason. A blank text or a bad
 -- quantity leaves the form at the same field; a board that refuses the job ends the form.
 function BoardView.answer(view, text)
@@ -338,7 +283,12 @@ function BoardView.answer(view, text)
     end
     view.form.values[field] = value
     if view.form.step == #BoardView.FIELDS then
-        return addJob(view)
+        local request, reason = SharedBoard.addRequest(view.form.values)
+        view.form = nil
+        if not request then return nil, reason end
+        local ok, refused = submit(view, request)
+        if not ok then return nil, refused end
+        return "added"
     end
     view.form.step = view.form.step + 1
     return "next"
