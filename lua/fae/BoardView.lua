@@ -4,10 +4,10 @@
 --- View of the fae job board for one player who works it by hand.
 --
 -- A view holds the board, the selected job, whether the board is shown, the add form and one message line. It gives
--- both the full table of string rows for the menu dialog (`rows`, `select`, `nextStep`) and the scrolled twelve-line
--- text window (`lines`, `move`). The module calls no game API and holds no English or German sentence: every text of
--- its own is an l10n key that the caller's `translate(key)` turns into text. A reason is such a key (it starts with
--- "fae_"), or the refusal of lua/fae/JobBoard.lua, which is passed on as it is.
+-- both the full table of string rows for the menu dialog (`rows`, `select`, `nextStep`, `jobCount`) and the scrolled
+-- twelve-line text window (`lines`, `move`). The module calls no game API and holds no English or German sentence:
+-- every text of its own is an l10n key that the caller's `translate(key)` turns into text. A reason is such a key (it
+-- starts with "fae_"), or the refusal of lua/fae/JobBoard.lua, which is passed on as it is.
 --
 -- Every function returns a result or `nil` plus a reason; none raises. Load lua/fae/JobLifecycle.lua and
 -- lua/fae/JobBoard.lua first. Loaded with `source()` this module defines the global `FaeBoardView`; loaded with
@@ -415,6 +415,20 @@ local function jobLine(row)
         row.state, row.claimant)
 end
 
+--- Return the board's job count and translated unit word ("fae_job" for 1, else "fae_jobs"),
+-- or nil and the reason.
+function BoardView.jobCount(view, translate)
+    if type(translate) ~= "function" then
+        return nil, "fae_reason_translate"
+    end
+    local jobs, problem = jobsOf(view)
+    if jobs == nil then
+        return nil, problem
+    end
+    local key = #jobs == 1 and "fae_job" or "fae_jobs"
+    return #jobs, BoardView.text(key, translate)
+end
+
 --- Return the lines to show as an array of { text, selected }: a title with the count of all jobs, at most
 -- MAX_LINES jobs around the selection, the message when there is one, and a hint. Or nil and the reason.
 function BoardView.lines(view, translate)
@@ -422,8 +436,8 @@ function BoardView.lines(view, translate)
     if allRows == nil then
         return nil, problem
     end
-    local title = BoardView.text("fae_title", translate) .. " - " .. #allRows .. " " ..
-        BoardView.text("fae_jobs", translate)
+    local count, word = BoardView.jobCount(view, translate)
+    local title = BoardView.text("fae_title", translate) .. " - " .. count .. " " .. word
     local lines = { { text = title, selected = false } }
     local last = math.max(1, #allRows - BoardView.MAX_LINES + 1)
     local first = math.min(math.max(1, view.selected - math.floor(BoardView.MAX_LINES / 2)), last)

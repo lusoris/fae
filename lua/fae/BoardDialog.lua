@@ -5,11 +5,16 @@
 --
 -- Builds a DialogElement controller for mod/gui/FaeBoardDialog.xml without touching game globals:
 -- `create(engine, hooks)` takes `{ Class, DialogElement }` in `engine` and the ten board callbacks in `hooks`
--- (`title`, `rows`, `message`, `labels`, `act`, `release`, `add`, `clear`, `opened`, `closed`). Every visible text
--- in the dialog is written from Lua through `setText` on `onOpen` and `refresh`, so no XML element relies on `$l10n_`.
--- The `act`, `release` and `clear` buttons are disabled when the list holds no job. Each action click reads
--- `jobList:getSelectedIndexInSection()` at click time, calls its hook, and refreshes the dialog; no double-click
--- handler is registered so menu accept cannot fire twice.
+-- (`title`, `rows`, `message`, `labels`, `act`, `release`, `add`, `clear`, `opened`, `closed`). The controller
+-- defines the dialog and SmoothList callbacks `onCreate`, `onOpen`, `onClose`, `getNumberOfItemsInSection`,
+-- `populateCellForItemInSection`, `onListSelectionChanged`, `refresh`, `onClickAct`, `onClickRelease`,
+-- `onClickAdd` and `onClickClear`. `onCreate` and `onOpen` wire the controller as `jobList`'s data source and
+-- delegate. Every visible text in the dialog is written from Lua through `setText` on `onOpen` and `refresh`, so no
+-- XML element relies on `$l10n_`; `onListSelectionChanged` updates `actButton`'s label from `hooks.labels(index)`
+-- when the list holds jobs, without reloading, refreshing or changing the board. The `act`, `release` and `clear`
+-- buttons are disabled when the list holds no job. Each action click reads `jobList:getSelectedIndexInSection()` at
+-- click time, calls its hook, and refreshes the dialog; no double-click handler is registered so menu accept cannot
+-- fire twice.
 --
 -- Returns the controller, or `nil` plus a reason when `engine` or `hooks` is incomplete. Loaded with `source()` this
 -- module defines the global `FaeBoardDialog`; loaded with `dofile` it also returns the table.
@@ -88,12 +93,23 @@ local function applyLabels(self, labels, hasJobs)
     setDisabled(self.addButton, false)
 end
 
---- Attach lifecycle and list data-source methods (`onCreate`, `onOpen`, `onClose`, list callbacks) to `Dialog`.
+--- Wire `self` as `self.jobList`'s data source and delegate when the list control is bound.
+local function bindList(self)
+    local list = self.jobList
+    if list == nil then
+        return
+    end
+    list:setDataSource(self)
+    if type(list.setDelegate) == "function" then
+        list:setDelegate(self)
+    end
+end
+
+--- Attach lifecycle, list data-source and delegate methods (`onCreate`, `onOpen`, `onClose`, list callbacks)
+-- to `Dialog`.
 local function attachLifecycle(Dialog, hooks)
     function Dialog:onCreate()
-        if self.jobList ~= nil then
-            self.jobList:setDataSource(self)
-        end
+        bindList(self)
     end
 
     function Dialog:onOpen()
@@ -101,9 +117,7 @@ local function attachLifecycle(Dialog, hooks)
         if super ~= nil and type(super.onOpen) == "function" then
             super.onOpen(self)
         end
-        if self.jobList ~= nil then
-            self.jobList:setDataSource(self)
-        end
+        bindList(self)
         hooks.opened()
         self:refresh()
     end
@@ -129,6 +143,14 @@ local function attachLifecycle(Dialog, hooks)
         for _, column in ipairs(COLUMNS) do -- bound: six columns
             setText(attributes[column], row[column])
         end
+    end
+
+    function Dialog:onListSelectionChanged(_, _, index)
+        if #self.items == 0 then
+            return
+        end
+        local labels = hooks.labels(index) or {}
+        setText(self.actButton, labels.act)
     end
 end
 

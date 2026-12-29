@@ -12,9 +12,10 @@
 -- counts as not saved. Before the board file is written, the board it still holds goes into a second file, which is
 -- loaded when the board file is missing or damaged. A save that fails while the board file stays whole puts the
 -- second file's own board back into it. Every entry point the game calls runs under pcall, so nothing raises into
--- the game. A board that was not read, cannot be saved or came from the second file is said in one line on screen
--- while the board is closed (and above the fallback text board), and in the menu dialog's message line when opened,
--- until the toggle key hides it.
+-- the game. When the menu dialog is in use, only the open key stays visible in the game's key help. A board that
+-- was not read, cannot be saved or came from the second file is said in one line on screen while the board is
+-- closed (and above the fallback text board), and in the menu dialog's message line when opened, until the toggle
+-- key hides it; when no board view is loaded, the toggle key toggles the unread-board notice on and off.
 --
 -- Load JobLifecycle, JobBoard, BoardSave, BoardView and BoardDialog first. Loaded with `source()` this file defines
 -- the global `FaeMod` and installs its hooks once; loaded with `dofile` it also returns the table.
@@ -556,13 +557,15 @@ local function dialogLabels(index)
     }
 end
 
---- Return the translated dialog title with the current job count.
+--- Return the translated dialog title with the current job count and singular or plural job word.
 local function dialogTitle()
     local view = currentView()
-    local jobs = view ~= nil and JobBoard.list(view.board) or nil
-    local count = jobs ~= nil and #jobs or 0
-    return BoardView.text("fae_dialog_title", translate) .. " - " .. count .. " "
-        .. BoardView.text("fae_jobs", translate)
+    local count, word
+    if view ~= nil then
+        count, word = BoardView.jobCount(view, translate)
+    end
+    return BoardView.text("fae_dialog_title", translate) .. " - " .. (count or 0) .. " "
+        .. (word or BoardView.text("fae_jobs", translate))
 end
 
 --- Return the translated pending notice or refusal line for the dialog's message text.
@@ -648,13 +651,13 @@ local function dialogPart()
 end
 
 local DIALOG_CALLS = {
-    "onCreate", "onOpen", "onClose", "populateCellForItemInSection",
+    "onCreate", "onOpen", "onClose", "populateCellForItemInSection", "onListSelectionChanged",
     "onClickAct", "onClickRelease", "onClickAdd", "onClickClear", "onClickBack",
 }
 
 --- Wrap every entry point the game's GUI calls on `controller` under `guarded`.
 local function guardDialog(controller)
-    for _, name in ipairs(DIALOG_CALLS) do -- bound: nine controller callbacks
+    for _, name in ipairs(DIALOG_CALLS) do -- bound: ten controller callbacks
         local method = controller[name]
         controller[name] = function(self, ...)
             guarded("menu board " .. name, method, self, ...)
@@ -714,16 +717,22 @@ local ACTIONS = {
     { "FAE_BOARD_CLEAR", BoardView.clear },
 }
 
---- Run one input action. All but the toggle do nothing while the board is closed; the toggle also hides the notice.
+--- Run one input action. All but the toggle do nothing while the board is closed; the toggle hides a pending
+-- notice, or toggles `NOT_LOADED` on and off when no board view is loaded.
 local function onAction(name, run)
     if name == "FAE_BOARD_TOGGLE" and guiBlocksToggle() then
         return
     end
+    local view = Mod.state ~= nil and Mod.state.view or nil
     local notice = Mod.state ~= nil and Mod.state.notice or nil
     if name == "FAE_BOARD_TOGGLE" and Mod.state ~= nil then
-        Mod.state.notice = nil
+        if view == nil and (notice == NOT_LOADED or Mod.state.unreadNotice) then
+            Mod.state.unreadNotice = true
+            Mod.state.notice = notice == nil and NOT_LOADED or nil
+        else
+            Mod.state.notice = nil
+        end
     end
-    local view = Mod.state ~= nil and Mod.state.view or nil
     if view == nil or (name ~= "FAE_BOARD_TOGGLE" and not view.open) then
         return
     end
@@ -749,7 +758,7 @@ end
 
 --- Register the board's input actions in whatever context the game has open; opening or closing one here would
 -- move the game's later registrations. `component` is the target, so the game's removal of the component's events
--- takes these too.
+-- takes these too. When the menu dialog is in use, only `FAE_BOARD_TOGGLE` stays visible in the game's key help.
 local function registerActions(component)
     local binding = g_inputBinding
     local what = "the key controls"
@@ -760,14 +769,21 @@ local function registerActions(component)
     if not present(binding.registerActionEvent, "g_inputBinding.registerActionEvent", what) then
         return
     end
+    local menu = Mod.state ~= nil and Mod.state.dialog ~= nil
+    local canHide = menu and present(
+        binding.setActionEventTextVisibility, "g_inputBinding.setActionEventTextVisibility", "hiding key help"
+    )
     for _, action in ipairs(ACTIONS) do -- bound: seven actions
         local name, run = action[1], action[2]
         local callback = function() guarded(name, onAction, name, run) end
         guarded("registering " .. name, function()
-            local registered = binding:registerActionEvent(name, component, callback, false, true, false, true)
+            local registered, eventId =
+                binding:registerActionEvent(name, component, callback, false, true, false, true)
             -- Documented as false on a binding collision; any other value says nothing.
             if registered == false then
                 refused(name)
+            elseif canHide and eventId ~= nil then
+                binding:setActionEventTextVisibility(eventId, name == "FAE_BOARD_TOGGLE")
             end
         end)
     end

@@ -116,16 +116,27 @@ end
 local function stubInput(world)
     local function begin(_, context) world.context = context end
     local function finish() world.context = nil end
-    --- Returns what the case set in `world.registered` for the action; nothing for an action it did not set.
+    --- Returns what the case set in `world.registered` and `world.eventIds` for the action.
     local function register(_, action, target, callback, ...)
         world.events[#world.events + 1] = { action = action, target = target, context = world.context, flags = { ... } }
         world.actions[action] = callback
-        return world.registered[action]
+        local id = world.eventIds[action]
+        if id == nil and not world.noEventIds then
+            world.nextEventId = world.nextEventId + 1
+            id = "event-" .. world.nextEventId
+        elseif id == false then
+            id = nil
+        end
+        return world.registered[action], id
+    end
+    local function setVisibility(_, eventId, visible)
+        world.visibility[#world.visibility + 1] = { id = eventId, visible = visible }
     end
     g_inputBinding = {
         beginActionEventsModification = begin,
         endActionEventsModification = finish,
         registerActionEvent = register,
+        setActionEventTextVisibility = setVisibility,
     }
     PlayerInputComponent = { registerGlobalPlayerActionEvents = function() end }
     --- The game's registration, in the documented order, calling the component's method without an argument.
@@ -180,13 +191,26 @@ local function newControlStub(tag)
     return control
 end
 
---- Build a SmoothList stub that calls `getNumberOfItemsInSection` and `populateCellForItemInSection` on reload.
+--- Notify `list.delegate` of a selection at `index` when `onListSelectionChanged` is present.
+local function notifySelection(list, index)
+    if list.delegate ~= nil and type(list.delegate.onListSelectionChanged) == "function" then
+        list.delegate:onListSelectionChanged(list, 1, index)
+    end
+end
+
+--- Build a SmoothList stub that calls `getNumberOfItemsInSection`, `populateCellForItemInSection` and
+-- `onListSelectionChanged` on reload.
 local function newListStub(columns)
     return {
         selectedIndex = 0,
         cells = {},
         setDataSource = function(self, source) self.dataSource = source end,
+        setDelegate = function(self, delegate) self.delegate = delegate end,
         getSelectedIndexInSection = function(self) return self.selectedIndex end,
+        selectIndex = function(self, index)
+            self.selectedIndex = index
+            notifySelection(self, index)
+        end,
         reloadData = function(self)
             self.cells = {}
             if self.dataSource == nil then
@@ -196,6 +220,7 @@ local function newListStub(columns)
             local count = self.dataSource:getNumberOfItemsInSection(self, 1)
             if count < 1 then
                 self.selectedIndex = 0
+                notifySelection(self, 0)
                 return
             end
             if self.selectedIndex < 1 then
@@ -212,6 +237,7 @@ local function newListStub(columns)
                 self.dataSource:populateCellForItemInSection(self, 1, index, cell)
                 self.cells[index] = cell
             end
+            notifySelection(self, self.selectedIndex)
         end,
     }
 end
@@ -341,7 +367,7 @@ end
 local function newWorld(files, change)
     local world = {
         files = files or {}, open = {}, opened = 0, drawn = {}, listeners = {}, actions = {}, events = {},
-        printed = {}, gameSaves = 0, registered = {},
+        printed = {}, gameSaves = 0, registered = {}, eventIds = {}, nextEventId = 0, visibility = {},
     }
     stubXml(world)
     stubGame(world)
@@ -1993,6 +2019,149 @@ case("damaged board file notice visible in the dialog", function()
     expectEqual(world.gui.current.messageText.text, FROM_PREVIOUS, "notice visible in dialog")
     world.gui.current:onClickBack()
     expectEqual(frame(world), "", "dismissed after opening")
+end)
+
+case("selection change updates the act label without reloading or changing the board", function()
+    local realRows, rowsCalls = View.rows, 0
+    View.rows = function(...)
+        rowsCalls = rowsCalls + 1
+        return realRows(...)
+    end
+    local ok, problem = pcall(function()
+        local world = newWorld()
+        start(world)
+        seedJobs(world, 2)
+        local board = world.mod.state.view.board
+        assert(Board.claim(board, "job-1", "player"))
+        local epoch = assert(Board.claim(board, "job-2", "player"))
+        assert(Board.start(board, "job-2", "player", epoch))
+        local snapshot = assert(Board.fromRecords(Board.toRecords(board)))
+        press(world, "FAE_BOARD_TOGGLE")
+        local dialog = assert(world.gui.current, "dialog")
+        expectEqual(dialog.actButton.text, "<fae_button_start>", "claimed label")
+        expectEqual(rowsCalls, 1, "rows called once on open")
+        dialog.jobList:selectIndex(2)
+        expectEqual(dialog.actButton.text, "<fae_button_finish>", "active label")
+        expectEqual(rowsCalls, 1, "rows hook not called again")
+        expectEqual(FaeBoardSave.matches(snapshot, board), true, "board records equal")
+        dialog.jobList:selectIndex(3)
+        expectEqual(dialog.actButton.text, "<fae_button_act>", "index beyond the list")
+        expectEqual(rowsCalls, 1, "rows hook still not called")
+        expectEqual(FaeBoardSave.matches(snapshot, board), true, "board unchanged beyond list")
+        expectEqual(printed(world, " failed: "), 0, "no guarded failure")
+        local empty = newWorld()
+        start(empty)
+        press(empty, "FAE_BOARD_TOGGLE")
+        local emptyDialog = assert(empty.gui.current, "empty dialog")
+        emptyDialog.actButton.text = "unchanged"
+        emptyDialog.jobList:selectIndex(1)
+        expectEqual(emptyDialog.actButton.text, "unchanged", "empty list keeps label")
+    end)
+    View.rows = realRows
+    if not ok then
+        error(problem, 0)
+    end
+end)
+
+case("titles of both boards use singular for one job and plural for zero and two", function()
+    local expected = {
+        { 0, "0 <fae_jobs>" },
+        { 1, "1 <fae_job>" },
+        { 2, "2 <fae_jobs>" },
+    }
+    for _, row in ipairs(expected) do -- bound: three job counts
+        local menuWorld = newWorld()
+        start(menuWorld)
+        seedJobs(menuWorld, row[1])
+        press(menuWorld, "FAE_BOARD_TOGGLE")
+        expectEqual(menuWorld.gui.current.dialogTitle.text, "<fae_dialog_title> - " .. row[2],
+            "dialog title " .. row[1])
+        local textWorld = newWorld(nil, noGui)
+        start(textWorld)
+        seedJobs(textWorld, row[1])
+        press(textWorld, "FAE_BOARD_TOGGLE")
+        frame(textWorld)
+        expectEqual(textWorld.drawn[1].text, "<fae_title> - " .. row[2], "text title " .. row[1])
+    end
+end)
+
+local ACTION_ORDER = {
+    "FAE_BOARD_TOGGLE", "FAE_BOARD_UP", "FAE_BOARD_DOWN",
+    "FAE_BOARD_ACT", "FAE_BOARD_RELEASE", "FAE_BOARD_ADD", "FAE_BOARD_CLEAR",
+}
+
+case("key help shows only the open key when the menu dialog is in use", function()
+    local ids, allTrue = {}, {}
+    for index, action in ipairs(ACTION_ORDER) do -- bound: seven actions
+        ids[action] = "id-" .. index
+        allTrue[action] = true
+    end
+    local world = newWorld(nil, function(w) w.eventIds, w.registered = copy(ids), copy(allTrue) end)
+    start(world)
+    expectEqual(#world.visibility, 7, "seven visibility calls")
+    for index, action in ipairs(ACTION_ORDER) do -- bound: seven actions
+        expectEqual(world.visibility[index].id, "id-" .. index, action .. " id")
+        expectEqual(world.visibility[index].visible, action == "FAE_BOARD_TOGGLE", action .. " visible")
+    end
+    dofile(modPath)
+    world.mod:deleteMap()
+    world.visibility = {}
+    world.mod:loadMap("map")
+    world.gameRegister(newComponent())
+    expectEqual(#world.visibility, 7, "second load visibility calls")
+    expectEqual(world.visibility[1].visible, true, "second load toggle visible")
+    expectEqual(world.visibility[7].visible, false, "second load clear hidden")
+    local noMethod = newWorld(nil, function() g_inputBinding.setActionEventTextVisibility = nil end)
+    start(noMethod)
+    noMethod.gameRegister(newComponent())
+    expectEqual(printed(noMethod,
+        "FAE: g_inputBinding.setActionEventTextVisibility is missing in this game version, "), 1, "missing once")
+    press(noMethod, "FAE_BOARD_TOGGLE")
+    expectEqual(noMethod.gui.current ~= nil, true, "keys still work")
+    local badKey = newWorld(nil, function(w)
+        w.eventIds = copy(ids)
+        w.eventIds.FAE_BOARD_UP = false
+        w.registered = { FAE_BOARD_ADD = false, FAE_BOARD_TOGGLE = true }
+    end)
+    start(badKey)
+    expectEqual(printed(badKey, REFUSED), 1, "first value false logged")
+    expectEqual(#badKey.visibility, 5, "false and nil id skipped")
+    local textWorld = newWorld(nil, noGui)
+    start(textWorld)
+    expectEqual(#textWorld.visibility, 0, "text board makes no visibility call")
+end)
+
+case("unread board toggle hides and shows the notice again while keeping the board off", function()
+    local files = savedFiles()
+    files[PATH]["faeJobBoard#formatVersion"] = 2
+    local world = newWorld(files)
+    start(world)
+    expectEqual(frame(world), NOT_LOADED, "shown after load")
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(frame(world), "", "hidden on first press")
+    expectEqual(world.mod.state.view, nil, "no view on first press")
+    expectEqual(world.gui.current, nil, "no dialog on first press")
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(frame(world), NOT_LOADED, "shown on second press")
+    save(world)
+    expectEqual(frame(world), NOT_LOADED, "save attempt keeps the text")
+    expectEqual(files[PATH]["faeJobBoard#formatVersion"], 2, "damaged file untouched")
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(frame(world), "", "hidden on third press")
+    expectEqual(world.mod.state.view, nil, "board stays off")
+    local blank = newWorld()
+    blank.gameRegister(newComponent())
+    blank.mod.state = {}
+    press(blank, "FAE_BOARD_TOGGLE")
+    expectEqual(frame(blank), "", "no invented notice")
+    local other = newWorld(nil, noGui)
+    start(other)
+    other.failSave = true
+    save(other)
+    expectEqual(frame(other), NOT_SAVED, "other notice shown")
+    press(other, "FAE_BOARD_TOGGLE")
+    press(other, "FAE_BOARD_TOGGLE")
+    expectEqual(frame(other), "", "other notice stays hidden")
 end)
 
 Spec.run()
