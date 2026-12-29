@@ -2,8 +2,9 @@
 
 The board is a list of transport jobs you keep by hand in single player. For a
 claimed job, FAE displays route guidance and measures what you load and unload.
-You can also press a key to hire the game's own helper for a guided job. FAE
-never steers your vehicle in guidance, and the board does not pay you.
+You can also press a key to hand a guided job to AutoDrive or to the game's own
+helper. FAE never steers your vehicle in guidance, and the board does not pay
+you.
 
 See the [roadmap](roadmap.md) for the in-game test results. This menu dialog
 has not been checked in the game yet.
@@ -28,7 +29,7 @@ rows in the list and trigger the five buttons along the bottom:
 | **Add job** (menu activate) | Close the board, ask cargo, quantity, source and destination, then reopen |
 | **Remove finished** (`MENU_EXTRA_1`) | Remove all `finished` jobs |
 | **Back** (menu back) | Close the board dialog |
-| `Left Ctrl + K` (`Helper: hand over or take back the job`) | Hand your guided job in your vehicle to the game's helper, or take it back (when no menu is open) |
+| `Left Ctrl + K` (`Helper: hand over or take back the job`) | Hand your guided job in your vehicle to AutoDrive or the game's own helper, or take it back (when no menu is open) |
 
 For a gamepad or steering wheel, bind **Job board: open or close** once in the
 game's control settings; the game's own menu buttons then work inside the
@@ -197,7 +198,9 @@ different AutoDrive destination marker within 40 m of each station. If a
 marker is missing or AutoDrive declines the route before starting, FAE tries
 the game's own load-and-deliver helper. If a helper fails to start after
 taking the job, FAE shows the failure and leaves the next attempt to you.
-Courseplay is unsupported.
+Courseplay is not supported yet; FAE hands a job to AutoDrive or to the game's
+own helper. Follow-up is tracked in
+[Issue 261](https://github.com/lusoris/fae/issues/261).
 
 These four conditions let you hand over the job.
 

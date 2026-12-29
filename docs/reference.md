@@ -41,7 +41,7 @@ each action on foot and in a vehicle ([Issue 253](https://github.com/lusoris/fae
 | Menu back (`buttonBack`) | `backButton` (`onClickBack`) | Back | Closes the menu dialog and sets `view.open` to `false`. |
 | Fallback Left Ctrl + Up | `FAE_BOARD_UP` | Job board: job above | Text-board fallback only: moves the selection one line up, stopping at the first job. Requires the text board to be open. |
 | Fallback Left Ctrl + Down | `FAE_BOARD_DOWN` | Job board: job below | Text-board fallback only: moves the selection one line down, stopping at the last job. Requires the text board to be open. |
-| Left Ctrl + K | `FAE_HELPER` | Helper: hand over or take back the job | When no game menu blocks toggle (`g_gui:getIsGuiVisible()` when the menu dialog is loaded), hands the player’s guided `claimed` or `active` job in the player’s occupied vehicle to the game’s `LOAD_AND_DELIVER` AI helper, or stops a running helper and returns its claim to `"player"` (`lua/fae/FaeMod.lua`, `lua/fae/AutoShell.lua`). On a joined client, sets `fae_notice_host_only`. |
+| Left Ctrl + K | `FAE_HELPER` | Helper: hand over or take back the job | When no game menu blocks toggle (`g_gui:getIsGuiVisible()` when the menu dialog is loaded), offers the player’s guided `claimed` or `active` job in the player’s occupied vehicle to AutoDrive first and the game’s `LOAD_AND_DELIVER` AI helper second, or stops a running helper and returns its claim to `"player"` (`lua/fae/FaeMod.lua`, `lua/fae/AutoShell.lua`). On a joined client, sets `fae_notice_host_only`. |
 
 ## Job states and transitions
 
@@ -74,7 +74,8 @@ until fresh custody is recorded). `BoardView` (`lua/fae/BoardView.lua`) uses
 local claimant `"player"` (`you` / `du`), translates any `"helper:*"` claimant
 to `helper` / `Helfer`, displays any other claimant by name, and binds no key
 to `cancel`. `Handover` (`lua/fae/Handover.lua`) uses `handOff` between
-`"player"` and `"helper:native"` and calls `releaseClaimant` on load,
+`"player"` and `"helper:autodrive"` or `"helper:native"` and calls
+`releaseClaimant` on load,
 `SharedBoard` (`lua/fae/SharedBoard.lua`) calls `releaseClaimant` for departed
 or reloaded `"player:*"` clients, and `Haul` (`lua/fae/Haul.lua`) calls
 `recordCustody`, `start` and `finish` from measured cargo transfers.
@@ -95,8 +96,9 @@ accelerates or brakes any vehicle (`lua/fae/Guidance.lua`,
 clients never run guidance or place map markers (`lua/fae/FaeMod.lua`).
 
 `DriveShell` (`lua/fae/DriveShell.lua`) selects the first `claimed` or `active`
-job in board order held by the active claimant (`"helper:native"` while a
-helper trip runs, otherwise `"player"`, `lua/fae/AutoShell.lua`). Position and
+job in board order held by the active claimant (`"helper:autodrive"` or
+`"helper:native"` while a helper trip runs, otherwise `"player"`,
+`lua/fae/AutoShell.lua`). Position and
 heading come from the helper’s vehicle while a helper trip is active or still
 stopping, else the player’s occupied vehicle (`getWorldTranslation` and
 `localDirectionToWorld`), or `g_localPlayer:getPosition()` without heading on
@@ -365,16 +367,19 @@ A failed start triggers cleanup and rollback.
 The last refusal or the start failure appears on screen. The board displays
 both `"helper:autodrive"` and `"helper:native"` as `helper` / `Helfer`
 (`lua/fae/FaeMod.lua`, `lua/fae/AutoShell.lua`, `lua/fae/BoardView.lua`).
+Courseplay is not supported yet: `setupAuto` in `lua/fae/FaeMod.lua` builds
+`drivers` from `AutoDriveDriver` (`"autodrive"`, when loaded) and
+`HelperDriver` (`"native"`), so FAE hands a job to AutoDrive or to the game’s
+own helper ([Issue 261](https://github.com/lusoris/fae/issues/261)).
 
 ### AutoDrive
 
 `lua/fae/AutoDriveDriver.lua` uses the vehicle interface of
 [AutoDrive](https://github.com/Stephan-S/FS25_AutoDrive) by Stephan and
 contributors (MIT licence, version 3.0.1.4, commit `8fc6741a4e5c`).
-Courseplay is unsupported. Vehicles without AutoDrive go straight to the
-native helper without a refusal log. Other AutoDrive check refusals log once
-per offer. If the adapter script is missing, FAE logs that at setup and
-registers only the native driver.
+Vehicles without AutoDrive go straight to the native helper without a refusal
+log. Other AutoDrive check refusals log once per offer. If the adapter script
+is missing, FAE logs that at setup and registers only the native driver.
 
 The adapter requires the server, an idle vehicle, the AutoDrive methods,
 a valid fill type and a positive whole trip count. For each station it picks
@@ -542,7 +547,7 @@ client’s board message line (`lua/fae/BoardEvents.lua`, `lua/fae/FaeMod.lua`):
 
 | Key | English text | Cause |
 | --- | --- | --- |
-| `fae_shared_taken` | `Another player has this job now` | The job is `claimed` or `active` under another claimant (also shown locally when `"helper:native"` holds the job). |
+| `fae_shared_taken` | `Another player has this job now` | The job is `claimed` or `active` under another claimant (also shown locally when `"helper:autodrive"` or `"helper:native"` holds the job). |
 | `fae_shared_changed` | `The job has changed. Look again and retry` | The job’s `state` or `claimEpoch` on the host differs from the client’s request (for example when another player claimed an `open` job first). |
 | `fae_shared_gone` | `This job is no longer on the board` | The requested job ID is not on the host’s board (such as after finished jobs were cleared). |
 | `fae_shared_bad` | `Invalid job board message` | Malformed request, unknown peer (before `"hello"`), `64`-client cap or `2^53 - 1` revision cap reached, client `BoardEvents.send` error, or a non-`fae_` refusal mapped for wire transport. |
@@ -796,8 +801,9 @@ cannot start a forged log line.
 | `FAE: <source> was not carried to <target>[: <reason>]; savegameBackup still has it` | Carrying an unread board file into a new `tempsavegame` folder with `copyFile` failed (`lua/fae/FaeMod.lua`). |
 | `FAE: the board was not saved to <path>: <reason>` | Writing or read-back verification of `faeJobBoard.xml` failed. |
 | `FAE: the older board was not put back into <previous>: <reason>` | Restoring `faeJobBoardPrevious.xml` after a failed save did not succeed. |
-| `FAE: roads <R>, nodes <N>, edges <E>, components <C>, skipped <S>, gaps <G>` | Road spline import succeeded on the first guided job of the map (`lua/fae/DriveShell.lua`). |
-| `FAE: using direct guidance: <reason>` | Road spline import failed; guidance uses direct bearings on an empty road graph (`lua/fae/DriveShell.lua`). |
+| `FAE: roads <R>, nodes <N>, edges <E>, components <C>, skipped <S>, gaps <G>` | Initial road spline import or a rebuild after a `10` s or post-idle fingerprint change succeeded (`lua/fae/DriveShell.lua`). |
+| `FAE: using direct guidance: <reason>` | Road spline import failed with no road network loaded yet; guidance uses direct bearings on an empty road graph (logged once per distinct reason, `lua/fae/DriveShell.lua`). |
+| `FAE: road import failed, keeping current roads: <reason>` | A `10` s or post-idle road spline refresh failed while a road network was already loaded; guidance keeps the current road network (logged once per distinct reason, `lua/fae/DriveShell.lua`). |
 | `FAE: guidance <phase> <place>, <metres> m` | Guidance entered a new phase for `<place>` (`lua/fae/DriveShell.lua`). |
 | `FAE: guidance position read failed` | Reading or converting the guided vehicle or player position failed (logged once per map, `lua/fae/DriveShell.lua`). |
 | `FAE: cargo read failed, keeping the last reading` | Reading vehicle cargo failed during a `0.5` s sample (logged once per map, `lua/fae/DriveShell.lua`). |
@@ -805,9 +811,11 @@ cannot start a forged log line.
 | `FAE: receipt refused: <reason>` | `Receipts` refused a transfer (`lua/fae/Haul.lua`). |
 | `FAE: board refused <id>: <problem>` | Updating board custody, `start` or `finish` after a counted receipt was refused (`lua/fae/Haul.lua`). |
 | `FAE: job <id> delivered, <quantity> l` | Measured deliveries finished `<id>` and cleared guidance (`lua/fae/DriveShell.lua`). |
-| `FAE: AutoShell or HelperDriver is not loaded, the hired helper is off` | Helper scripts were absent when setting up the board (`lua/fae/FaeMod.lua`). |
+| `FAE: AutoShell or HelperDriver is not loaded, the hired helper is off` | Required helper scripts were absent when setting up the board (`lua/fae/FaeMod.lua`). |
+| `FAE: AutoDriveDriver is not loaded, using the native helper only` | `AutoDriveDriver` was absent when setting up the board; only `HelperDriver` is registered (`lua/fae/FaeMod.lua`). |
 | `FAE: the hired helper is off: <reason>` | `AutoShell.new` refused setup or `Handover.restore` failed at load (`lua/fae/FaeMod.lua`). |
-| `FAE: helper stop failed, retrying` | `HelperDriver.stop` failed; `Handover` entered `stopping` and retries on each tick (`lua/fae/Handover.lua`). |
+| `FAE: <driver> refused: <reason>` | A non-final helper driver’s `check` failed or refused (suppressed for `"autodrive"` on vehicles without `spec_autodrive`, `lua/fae/AutoShell.lua`, `lua/fae/FaeMod.lua`). |
+| `FAE: helper stop failed, retrying` | The active helper driver’s `stop` failed; `Handover` entered `stopping` and retries on each tick (`lua/fae/Handover.lua`). |
 | `FAE: the board network: <reason>` | Network event setup, transport or validation diagnostic (logged once per distinct line, `lua/fae/FaeMod.lua`, `lua/fae/BoardEvents.lua`). |
 | `FAE: the host sent no job board` | A joined client exhausted all `24` `"hello"` attempts without receiving a board (`lua/fae/FaeMod.lua`). |
 | `FAE: <name> is missing in this game version, <what> is off` | An expected game engine global or method is missing; the affected feature is disabled (logged once per name). If the entire `TextInputDialog` is missing, adding jobs is unavailable without this log line. If `g_i18n` is absent, text falls back to translation keys without this line either. |

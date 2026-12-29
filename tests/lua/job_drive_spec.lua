@@ -454,7 +454,8 @@ case("unaffected routes stay steady through rebase and switch networks on the ne
     local nextLeg = step(drive, seen(200, -10, 100))
     equal(nextLeg.phase, "to_destination", "switched leg")
     equal(drive.guidance.graph, world3.graph, "newest network used on next leg")
-    close(nextLeg.metres, 285)
+    -- At (200, -10) on world3's fieldRoad G -> B, 10 m remain to B before BM (285 m).
+    close(nextLeg.metres, 295)
 end)
 
 case("rebase during loading and unloading keeps phase and cargo and plans the next leg on the new network", function()
