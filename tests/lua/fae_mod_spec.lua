@@ -351,13 +351,21 @@ local function noGui()
     DialogElement = nil
 end
 
---- Install the render, input, dialog and translation stubs, recording into `world`.
+--- The colour of the shadow drawn under each text row, as the colour stub records it.
+local SHADOW = "0 0 0 0.75"
+
+--- Install the render, input, dialog and translation stubs, recording into `world`. A row drawn in the shadow
+-- colour goes to `world.shadows`, every other row to `world.drawn`; `order` counts both.
 local function stubGame(world)
     RenderText = { ALIGN_LEFT = 0 }
-    setTextAlignment = function() end
+    setTextAlignment = function(alignment) world.alignment = alignment end
     setTextBold = function() end
-    setTextColor = function() end
-    renderText = function(x, y, _, text) world.drawn[#world.drawn + 1] = { x = x, y = y, text = text } end
+    setTextColor = function(r, g, b, a) world.colour = table.concat({ r, g, b, a }, " ") end
+    renderText = function(x, y, _, text)
+        local list = world.colour == SHADOW and world.shadows or world.drawn
+        world.renders = world.renders + 1
+        list[#list + 1] = { x = x, y = y, text = text, order = world.renders }
+    end
     addModEventListener = function(listener) world.listeners[#world.listeners + 1] = listener end
     Utils = {
         appendedFunction = function(first, second)
@@ -403,7 +411,8 @@ end
 --- Return a fresh game world over `files`, run `change` on its stubs, then load FaeMod into it.
 local function newWorld(files, change)
     local world = {
-        files = files or {}, open = {}, opened = 0, drawn = {}, listeners = {}, actions = {}, events = {},
+        files = files or {}, open = {}, opened = 0, drawn = {}, shadows = {}, renders = 0, listeners = {}, actions = {},
+        events = {},
         printed = {}, gameSaves = 0, registered = {}, eventIds = {}, nextEventId = 0, visibility = {},
     }
     stubXml(world)
@@ -687,6 +696,29 @@ case("an unknown or successful registration result prints no key line", function
         start(world)
         expectEqual(printed(world, "was not registered"), 0, "no line for " .. tostring(result))
     end
+end)
+
+case("a key that registered since the map load stays silent on a later refusal", function()
+    local world = newWorld()
+    world.registered = { FAE_BOARD_ADD = true }
+    start(world)
+    world.registered.FAE_BOARD_ADD = false
+    world.gameRegister(newComponent())
+    world.gameRegister(newComponent())
+    expectEqual(printed(world, "was not registered"), 0, "silent after a registration")
+end)
+
+case("a map reload forgets registered and reported keys", function()
+    local world = newWorld()
+    world.registered = { FAE_BOARD_ADD = true }
+    start(world)
+    world.mod:deleteMap()
+    world.registered.FAE_BOARD_ADD = false
+    start(world)
+    expectEqual(printed(world, REFUSED), 1, "refused in the new map")
+    world.mod:deleteMap()
+    start(world)
+    expectEqual(printed(world, REFUSED), 2, "once per map load")
 end)
 
 case("deleteMap drops the state", function()
@@ -2007,7 +2039,7 @@ case("loadGui nil -> text board plus log line", function()
     local text = frame(world)
     local line = "Wheat | 12.5 | North -> South | <fae_state_claimed> | <fae_claimant_player>"
     expectEqual(string.find(text, line, 1, true) ~= nil, true, "fallback draws job line")
-    expectEqual(world.drawn[1].x < 0.1, true, "left side")
+    expectEqual(world.drawn[1].x, 0.2, "right of the key help")
     expectEqual(world.drawn[1].y > world.drawn[2].y, true, "lines go down")
 end)
 
@@ -2080,10 +2112,15 @@ local function stubHotspot(w)
             self.x, self.z = x, z
         end,
         setName = function(self, name) self.name = name end,
+        setPlaceableType = function(self, kind) self.kind = kind end,
         delete = function() w.deletes = w.deletes + 1 end,
     }
-    PlaceableHotspot = { new = function() return w.hotspot end }
+    PlaceableHotspot = { new = function() return w.hotspot end, TYPE = { UNLOADING = 7 } }
+    --- As in the game: a hotspot without a type breaks the map draw, here at once.
     function g_currentMission:addMapHotspot(marker)
+        if marker.kind == nil then
+            error("PlaceableHotspot.lua:225: attempt to index nil with 'width'", 0)
+        end
         w.adds, w.onMap = w.adds + 1, marker
     end
     function g_currentMission:removeMapHotspot(marker)
@@ -2474,7 +2511,7 @@ case("guidance sits below notices and hides behind either board", function()
         w.mod.state.notice = "fae_notice_save_off"
         assert(frame(w):find("<fae_drive_to_source>", 1, true))
         expectEqual(w.drawn[1].text, "<fae_notice_save_off>", "notice")
-        expectEqual(w.drawn[2].y, 0.7, "guidance")
+        expectEqual(w.drawn[2].y, 0.928, "guidance")
         assert(w.drawn[1].y > w.drawn[2].y and w.drawn[2].y > w.drawn[3].y)
         press(w, "FAE_BOARD_TOGGLE")
         expectEqual(frame(w):find("fae_drive_", 1, true), nil, "hidden")
@@ -2573,6 +2610,84 @@ case("a failed marker logs once and leaves guidance visible", function()
         assert(frame(w):find("<fae_drive_to_source>", 1, true))
         assert(w.adds <= 1, "disabled after failure")
     end
+end)
+
+case("the marker gets the unloading type before it goes on the map", function()
+    local w = driveWorld()
+    w.mod:update(16)
+    expectEqual(w.adds, 1, "on the map")
+    expectEqual(w.hotspot.kind, PlaceableHotspot.TYPE.UNLOADING, "unloading type")
+    expectEqual(printed(w, "guidance marker failed"), 0, "no marker error")
+end)
+
+--- Remove one name the hotspot type needs; the marker stays off, the made marker is deleted, text guidance stays.
+local function untypedMarker(name, change)
+    local w = driveWorld(change)
+    w.mod:update(10)
+    w.mod:update(10)
+    expectEqual(printed(w, name .. " is missing"), 1, name)
+    expectEqual(w.adds, 0, "marker off")
+    expectEqual(w.deletes, 1, "made marker deleted as before")
+    expectEqual(printed(w, "guidance marker failed"), 0, "no raise")
+    assert(frame(w):find("<fae_drive_to_source>", 1, true))
+    boardStillWorks(w)
+end
+
+case("a missing hotspot type table or unloading type leaves the marker off", function()
+    untypedMarker("PlaceableHotspot.TYPE.UNLOADING", function() PlaceableHotspot.TYPE = nil end)
+    untypedMarker("PlaceableHotspot.TYPE.UNLOADING", function() PlaceableHotspot.TYPE = {} end)
+end)
+
+case("a missing setPlaceableType leaves the marker off", function()
+    untypedMarker("PlaceableHotspot.setPlaceableType", function(w) w.hotspot.setPlaceableType = nil end)
+end)
+
+case("text rows start right of the key help with the notice at 0.95", function()
+    local w = driveWorld()
+    w.mod:update(16)
+    w.mod.state.notice = "fae_notice_save_off"
+    frame(w)
+    expectEqual(w.drawn[1].text, "<fae_notice_save_off>", "notice first")
+    expectEqual(math.abs(w.drawn[1].y - 0.95) < 1e-9, true, "notice row at 0.95")
+    for i, row in ipairs(w.drawn) do -- bound: notice and guidance rows
+        expectEqual(row.x, 0.2, "right of the key help, row " .. i)
+    end
+end)
+
+case("each text row is drawn first as a black shadow one thousandth right and down", function()
+    local w = driveWorld()
+    w.mod:update(16)
+    w.mod.state.notice = "fae_notice_save_off"
+    w.shadows = {}
+    frame(w)
+    expectEqual(#w.drawn > 1, true, "rows drawn")
+    expectEqual(#w.shadows, #w.drawn, "one shadow per row")
+    for i, row in ipairs(w.drawn) do -- bound: notice and guidance rows
+        local shadow = w.shadows[i]
+        expectEqual(shadow.text, row.text, "same text, row " .. i)
+        expectEqual(shadow.order < row.order, true, "shadow first, row " .. i)
+        expectEqual(math.abs(shadow.x - row.x - 0.001) < 1e-9, true, "right, row " .. i)
+        expectEqual(math.abs(row.y - shadow.y - 0.001) < 1e-9, true, "down, row " .. i)
+    end
+    expectEqual(w.colour, "1 1 1 1", "colour back to white")
+end)
+
+case("a raise in the shadow call still resets bold colour and alignment", function()
+    local w = driveWorld()
+    w.mod:update(16)
+    w.mod.state.notice = "fae_notice_save_off"
+    local bold
+    setTextBold = function(value) bold = value end
+    renderText = function()
+        if w.colour == SHADOW then
+            error("shadow", 0)
+        end
+    end
+    w.mod:draw()
+    expectEqual(bold, false, "bold")
+    expectEqual(w.colour, "1 1 1 1", "colour")
+    expectEqual(w.alignment, RenderText.ALIGN_LEFT, "alignment")
+    expectEqual(printed(w, "drawing the job board failed: shadow"), 1, "line")
 end)
 
 case("selection change updates the act label without reloading or changing the board", function()

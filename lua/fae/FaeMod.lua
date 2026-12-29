@@ -88,8 +88,11 @@ local WAITING, NO_ANSWER = "fae_notice_waiting", "fae_notice_no_answer"
 local HELLO_INTERVAL_MS, MAX_HELLOS = 5000, 24
 --- Most characters the text dialog takes.
 local MAX_CHARACTERS = 64
---- Left edge, top, line height and size of the board text, in screen fractions from the bottom left.
-local TEXT_X, TEXT_Y, TEXT_STEP, TEXT_SIZE = 0.02, 0.7, 0.022, 0.016
+--- Left edge, top, line height and size of the board text, in screen fractions from the bottom left. The left edge
+-- lies right of the game's key help list (x 0.015 to 0.187); the top row, the notice at TEXT_Y + TEXT_STEP, is at 0.95.
+local TEXT_X, TEXT_Y, TEXT_STEP, TEXT_SIZE = 0.2, 0.928, 0.022, 0.016
+--- Offset right and down and alpha of the black shadow under each text row, for contrast on a bright sky.
+local SHADOW, SHADOW_ALPHA = 0.001, 0.75
 --- The l10n keys of the notice line: this save left the board out, this session cannot save it, it was not read.
 local NOT_SAVED, SAVE_OFF, NOT_LOADED = "fae_notice_not_saved", "fae_notice_save_off", "fae_notice_not_loaded"
 --- The l10n key of the notice line for a board loaded from the second file.
@@ -1156,9 +1159,16 @@ local function onAction(name, run)
     BoardView.say(view, reason)
 end
 
---- Print the line for a key the game refused to register, once per action: the game registers again and again.
+--- The Mod.reported mark of an action that registered or whose refusal was printed since the map load.
+local function keyMark(name)
+    return "key " .. name
+end
+
+--- Print the line for a key the game refused to register, once per action and map load. An action that registered
+-- since the map load stays silent: the game registers again and again and answers false while the earlier event
+-- is still there.
 local function refused(name)
-    local seen = "key " .. name
+    local seen = keyMark(name)
     if not Mod.reported[seen] then
         Mod.reported[seen] = true
         log("FAE: the key for " .. name .. " was not registered; another action may use its key")
@@ -1192,6 +1202,9 @@ local function registerActions(component)
             local registered, eventId =
                 binding:registerActionEvent(name, component, callback, false, true, false, true)
             -- Documented as false on a binding collision; any other value says nothing.
+            if registered == true then
+                Mod.reported[keyMark(name)] = true
+            end
             if registered == false then
                 refused(name)
             elseif canHide and eventId ~= nil then
@@ -1319,8 +1332,17 @@ local function createMarker(state)
         return false
     end
     state.marker = marker
-    return present(marker.setWorldPosition, "PlaceableHotspot.setWorldPosition", MARKER)
+    local types = PlaceableHotspot.TYPE
+    local unloading = type(types) == "table" and types.UNLOADING or nil
+    -- Without a type the game's map draw fails every frame, so the type goes on before addMapHotspot.
+    if not (present(marker.setWorldPosition, "PlaceableHotspot.setWorldPosition", MARKER)
         and present(marker.setName, "PlaceableHotspot.setName", MARKER)
+        and present(marker.setPlaceableType, "PlaceableHotspot.setPlaceableType", MARKER)
+        and present(unloading, "PlaceableHotspot.TYPE.UNLOADING", MARKER, "number")) then
+        return false
+    end
+    marker:setPlaceableType(unloading)
+    return true
 end
 
 local function moveMarker(state, target)
@@ -1408,11 +1430,13 @@ local function boardRows(state, rows)
     end
 end
 
---- Render `rows` at the left side.
+--- Render `rows` at the left side, each first as its black shadow, then in its own colour.
 local function renderRows(rows)
     setTextAlignment(RenderText.ALIGN_LEFT)
     for _, row in ipairs(rows) do -- bound: notice plus board lines or guidance, haul and helper lines
         setTextBold(row.selected)
+        setTextColor(0, 0, 0, SHADOW_ALPHA)
+        renderText(TEXT_X + SHADOW, row.y - SHADOW, TEXT_SIZE, row.text)
         setTextColor(1, 1, row.selected and 0.4 or 1, 1)
         renderText(TEXT_X, row.y, TEXT_SIZE, row.text)
     end
@@ -1490,7 +1514,11 @@ local function draw()
 end
 
 --- Determine the role at map load. Even if registration failed, a joined player must not touch disk.
+-- Key registrations and refusals count from here.
 function Mod.loadMap()
+    for _, action in ipairs(ACTIONS) do -- bound: eight actions, each loses its key mark
+        Mod.reported[keyMark(action[1])] = nil
+    end
     local role
     if Mod.link then
         local ok, result = guarded(NETWORK, BoardEvents.role, Mod.link)

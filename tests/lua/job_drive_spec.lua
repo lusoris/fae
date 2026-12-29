@@ -1,11 +1,12 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Job drive spec with the real Units, RoadGraph and Guidance modules, loaded in that order.
+--- Job drive spec with the real Units, RoadGraph, Guidance and GameCargo modules, loaded in that order.
 dofile(arg[1])
 local Roads = dofile(arg[2])
 local Guidance = dofile(arg[3])
-local Drive = dofile(arg[4])
+dofile(arg[4])
+local Drive = dofile(arg[5])
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
 local case, equal, refused = Spec.case, Spec.expectEqual, Spec.expectRefused
 

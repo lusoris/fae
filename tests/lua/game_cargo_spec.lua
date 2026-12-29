@@ -397,6 +397,56 @@ case("fill type resolves engine names and refuses unknown or broken lookups", fu
     expectRefused("raised", Cargo.fillType(bad, "WHEAT"))
 end)
 
+--- A game whose fill type manager lists `types`, each a { name, title } pair.
+local function listing(types)
+    local list = {}
+    for i, pair in ipairs(types) do -- bound: fixture types
+        list[i] = object({ name = pair[1], title = pair[2] })
+    end
+    return object({ fillTypeManager = object({ getFillTypes = constant(list) }) })
+end
+
+local GRAIN = listing({ { "OATS", "Hafer" }, { "WHEAT", "Weizen" } })
+
+case("resolve takes the exact engine name first", function()
+    expectEqual(Cargo.resolve(GRAIN, "WHEAT"), "WHEAT", "engine name")
+    local both = listing({ { "WHEAT", "a" }, { "Wheat", "b" } })
+    expectEqual(Cargo.resolve(both, "Wheat"), "Wheat", "exact before folded")
+end)
+
+case("resolve folds ASCII case of the engine name", function()
+    expectEqual(Cargo.resolve(GRAIN, "wheat"), "WHEAT", "lower case")
+    expectEqual(Cargo.resolve(GRAIN, "Wheat"), "WHEAT", "typed as shown")
+end)
+
+case("resolve ignores spaces at both ends", function()
+    expectEqual(Cargo.resolve(GRAIN, "  Wheat \t"), "WHEAT", "folded")
+    expectEqual(Cargo.resolve(GRAIN, " WHEAT "), "WHEAT", "exact")
+end)
+
+case("resolve matches the shown title", function()
+    expectEqual(Cargo.resolve(GRAIN, "Weizen"), "WHEAT", "title")
+    expectEqual(Cargo.resolve(GRAIN, "weizen"), "WHEAT", "folded title")
+end)
+
+case("resolve refuses an unknown or empty name", function()
+    expectRefused("unknown", Cargo.resolve(GRAIN, "Barley"))
+    expectRefused("name", Cargo.resolve(GRAIN, "   "))
+    expectRefused("name", Cargo.resolve(GRAIN, nil))
+end)
+
+case("resolve refuses a title two types share", function()
+    local shared = listing({ { "WHEAT", "Grain" }, { "BARLEY", "Grain" } })
+    expectRefused("title", Cargo.resolve(shared, "grain"))
+    expectEqual(Cargo.resolve(shared, "barley"), "BARLEY", "names still resolve")
+end)
+
+case("resolve without getFillTypes takes only the exact engine name", function()
+    expectEqual(Cargo.resolve(game(), " WHEAT "), "WHEAT", "exact")
+    expectRefused("unknown", Cargo.resolve(game(), "Wheat"))
+    expectRefused("getFillTypeIndexByName", Cargo.resolve({}, "WHEAT"))
+end)
+
 case("integer inputs give floating point outputs", function()
     if math.type then
         local result = Cargo.stations(game({ silo("A", "a", 1, 2) }))

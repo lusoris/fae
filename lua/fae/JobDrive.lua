@@ -9,11 +9,12 @@
 -- unaffected route without a jump until the next leg or off-route replan (which uses the newest network) and
 -- planning at once on the new network when the remaining route fails or no route was active, leaving phase,
 -- cargo readings, job and places unchanged. Without a nearby road, show a direct bearing.
--- Load Units, RoadGraph and Guidance first. source() defines FaeJobDrive, dofile also returns it.
+-- Load Units, RoadGraph, Guidance and GameCargo first. source() defines FaeJobDrive, dofile also returns it.
 
 local Units = FaeUnits or error("load lua/fae/Units.lua before lua/fae/JobDrive.lua")
 local Roads = FaeRoadGraph or error("load lua/fae/RoadGraph.lua before lua/fae/JobDrive.lua")
 local Guidance = FaeGuidance or error("load lua/fae/Guidance.lua before lua/fae/JobDrive.lua")
+local Cargo = FaeGameCargo or error("load lua/fae/GameCargo.lua before lua/fae/JobDrive.lua")
 
 local JobDrive = {}
 local DRIVE = {}
@@ -51,11 +52,8 @@ local function vehicleFitsSpec(vehicle)
         and finite(vehicle.height) and vehicle.height > 0
 end
 
---- Fold only ASCII letters, independent of the runtime's locale.
-local function folded(name)
-    local trimmed = name:match("^%s*(.-)%s*$")
-    return (trimmed:gsub("[A-Z]", function(letter) return string.char(letter:byte() + 32) end))
-end
+--- Station names fold like cargo names: trimmed, ASCII letters only, independent of the runtime's locale.
+local folded = Cargo.folded
 
 local function stationRecord(item)
     return plain(item) and text(item.name) and (item.id == nil or text(item.id)) and plain(item.cargo)

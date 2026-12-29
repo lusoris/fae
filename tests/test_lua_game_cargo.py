@@ -140,6 +140,24 @@ DEFECTS = (
         "3",
         "fill type resolves engine names and refuses unknown or broken lookups",
     ),
+    (
+        "shared title resolves",
+        "        found[kind] = false\n",
+        "        found[kind] = found[kind]\n",
+        "resolve refuses a title two types share",
+    ),
+    (
+        "title ignored",
+        'remember(found, "title", name)',
+        "",
+        "resolve matches the shown title",
+    ),
+    (
+        "folded name before exact name",
+        "            if name == exact then\n",
+        "            if false then\n",
+        "resolve takes the exact engine name first",
+    ),
 )
 
 

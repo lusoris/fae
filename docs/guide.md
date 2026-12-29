@@ -62,8 +62,11 @@ it.
 
 ## One job from add to clear
 
-Record a delivery of 18,000 litres of wheat from your farm silo to the bakery.
-You drive the load yourself and clear the finished entry at the end.
+Record a delivery of 5,000 litres of wheat from the silo to Grain Barge
+Terminal 02 on the base map Riverbend Springs. You drive the load yourself and
+clear the finished entry at the end. Station names are the names shown on the
+game map; the cargo is the name the game shows (`Wheat`) or its engine name
+(`WHEAT`).
 
 ### 1. Open the board
 
@@ -80,10 +83,11 @@ Activate **Add job** (or press `Left Ctrl + N` on the fallback text board). The
 board dialog closes and the game opens four text prompts one after another (up
 to 64 characters each):
 
-1. **Cargo**: type `Wheat` and confirm **OK**.
-2. **Quantity (no thousands separator)**: type `18000` and confirm **OK**.
-3. **Source**: type `Farm silo` and confirm **OK**.
-4. **Destination**: type `Bakery` and confirm **OK**.
+1. **Cargo**: type `WHEAT` and confirm **OK**. `Wheat`, the name the game
+   shows, works too.
+2. **Quantity (no thousands separator)**: type `5000` and confirm **OK**.
+3. **Source**: type `Silo` and confirm **OK**.
+4. **Destination**: type `Grain Barge Terminal 02` and confirm **OK**.
 
 If you cancel any prompt, the unfinished job is dropped and the board dialog
 opens again. If you leave a field blank or enter an invalid quantity, the same
@@ -94,7 +98,7 @@ with the new job listed as `open` and `-` as its claimant:
 
 | Cargo | Quantity | Source | Destination | State | Claimant |
 | --- | --- | --- | --- | --- | --- |
-| `Wheat` | `18000` | `Farm silo` | `Bakery` | `open` | `-` |
+| `WHEAT` | `5000` | `Silo` | `Grain Barge Terminal 02` | `open` | `-` |
 
 ### 3. Claim the job
 
@@ -107,15 +111,19 @@ While the board is closed, FAE guides your first `claimed` or `active` job,
 without ever steering your vehicle:
 
 - When both stations and the cargo match on the map, FAE places a map marker on
-  the source station and draws two lines on the left side of the screen. The
-  first line shows `Pick up at Farm silo · <distance> · 18000 l left to load`.
+  the source station and draws two lines on the left of the screen, right of
+  the game's key help. The first line shows
+  `Pick up at Silo · <distance> · 5000 l left to load`.
   The second line shows the next road turn (`Turn left in <distance>`,
   `Turn right in <distance>`, `↶ <distance>`, or `Straight ahead`), or
   `Direct · <degrees>°` off the road network. If roads exist nearby without a
   connecting route for your vehicle, a third line shows `No route`.
-- When a station name or cargo does not match, FAE shows `Station not found`,
-  `Several stations match`, or `Wrong cargo for this station` instead of a
-  route and map marker, and retries every 5 seconds. Everything on the board
+- When a station name or cargo does not match, FAE shows the station name you
+  typed and the reason, such as `Silo: Station not found`,
+  `Silo: Several stations match`, or
+  `Grain Barge Terminal 02: Wrong cargo for this station` (the source first
+  when both stations fail), instead of a route and map marker, and retries
+  every 5 seconds. Everything on the board
   still works by hand: you can drive the load yourself and use **Start**,
   **Finish** and **Hand back** on the board.
 - While a guided job is held, FAE checks the map's road splines every 10
@@ -142,7 +150,7 @@ activate **Start**. Its state changes from `claimed` to `active`, and the
 action button caption changes to **Finish**.
 
 Within 40 metres of the matched source station, the guidance line changes to
-`Load at Farm silo · <distance> · 18000 l left to load` with
+`Load at Silo · <distance> · 5000 l left to load` with
 `Direct · <degrees>°` below it. While you sit in your vehicle within 60 metres
 of the source station, FAE reads the cargo in your vehicle and coupled trailers
 twice a second. When you load more than 1 litre and the reading stays steady
@@ -153,9 +161,9 @@ claimed the job again with cargo still aboard) moves it to `active` by itself.
 Once your load fills the trailer, covers what the job needs, or leaves 60
 metres from the source, the map marker moves to the destination and the
 guidance line switches to
-`Deliver to Bakery · <distance> · <remaining> l left to load`. Here
-`<remaining>` is how much still needs to be picked up at the source (`0` once
-the full `18000` litres are on your trailer). Unloading cargo back into the
+`Deliver to Grain Barge Terminal 02 · <distance> · <remaining> l left to load`.
+Here `<remaining>` is how much still needs to be picked up at the source (`0`
+once the full `5000` litres are on your trailer). Unloading cargo back into the
 source station reduces your counted load again.
 
 If you need to put a `claimed` or `active` job aside, activate **Hand back**
@@ -170,12 +178,13 @@ already starts or finishes the job, the button takes no further step.
 ### 5. Unload and finish the job
 
 Within 40 metres of the matched destination station, the guidance line changes
-to `Unload at Bakery · <distance> · <remaining> l left to load`. When you
-unload more than 1 litre within 60 metres of the destination and the reading
-settles for 2 seconds (or you leave 60 metres), FAE records an unload receipt:
+to `Unload at Grain Barge Terminal 02 · <distance> · <remaining> l left to load`.
+When you unload more than 1 litre within 60 metres of the destination and the
+reading settles for 2 seconds (or you leave 60 metres), FAE records an unload
+receipt:
 
 - If the job takes more than one trailer load, emptying the trailer switches
-  guidance and the map marker back to `Pick up at Farm silo` for the next trip.
+  guidance and the map marker back to `Pick up at Silo` for the next trip.
 - When counted deliveries reach within 0.5 litres of the job quantity on an
   `active` job, the job moves to `finished` by itself, guidance clears, and the
   map marker disappears. If a guided job already has 0.5 litres or less left to

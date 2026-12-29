@@ -28,7 +28,7 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
         ("frame instead of sample", "trip.now - (trip.lastSample or trip.now)", "1 / 60"),
         ("reach too far", "metres > 60", "metres > 61"),
         ("notice omitted", "if notice then", "if false then"),
-        ("flush ignored", "Haul.flush(shell.haul, board, trip.job)", ""),
+        ("flush ignored", "Haul.flush(shell.haul, board, trip.receiptJob)", ""),
         ("stale after flush", "trip.carried = Haul.carried(shell.haul, trip.job, trip.litres)", ""),
         ("finish log missing", 'log(shell, string.format("job %s delivered, %g l", job.id, job.delivered))', ""),
         ("roads built each tick", "            return trip\n        end\n        DriveShell.clear",
@@ -64,7 +64,10 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
         ("failed fingerprint read again", "fingerprint == current or fingerprint == shell.failed",
          "fingerprint == current"),
         ("flush without fresh sample", "        if position and trip.places then\n", "        if false then\n"),
-        ("wanted cargo dropped", "Cargo.carried(vehicle, game, trip.job.cargo)", "Cargo.carried(vehicle, game)"),
+        ("wanted cargo dropped", "Cargo.carried(vehicle, game, trip.cargo)", "Cargo.carried(vehicle, game)"),
+        ("typed cargo used", "trip.cargo = Cargo.resolve(game, job.cargo) or job.cargo", "trip.cargo = job.cargo"),
+        ("older typed receipt refused", "if first and first.cargo == job.cargo then", "if false then"),
+        ("station unnamed", "        if trip.station then\n", "        if false then\n"),
     )
     MUTANT_CASES = {
         "free only": "plan needs a current claim two station ids and a cargo reading",
@@ -105,6 +108,10 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
             "import failure with an unchanged fingerprint reads once, with a changed fingerprint again",
         "flush without fresh sample": "save during a flowing load closes at the fresh litres",
         "wanted cargo dropped": "an empty trailer of unknown type plans its free capacity",
+        "typed cargo used": "a job typed Wheat runs from claim to delivered on the engine name",
+        "older typed receipt refused":
+            "reload of a half done job counts an older receipt with the typed or engine name",
+        "station unnamed": "a refusal names the typed source station",
     }
 
 

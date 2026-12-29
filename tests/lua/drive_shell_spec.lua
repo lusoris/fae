@@ -253,7 +253,7 @@ case("unknown station retries every five seconds with ten second scans", functio
     end
     local ok, problem = pcall(function()
         equal(tick(w), nil, "unknown")
-        equal(lines(w)[1], "fae_drive_no_place", "reason")
+        equal(lines(w)[1], "Farm: fae_drive_no_place", "reason")
         equal(#lines(w), 1, "only reason")
         w.farm = farm
         tick(w, 4.99)
@@ -276,7 +276,7 @@ case("station refresh moves the same named place and rejects wrong cargo", funct
     equal(tick(w, 0.01).z, -150, "updated position")
     w.farm.supportedFillTypes = {}
     equal(tick(w, 10), nil, "lost cargo support")
-    equal(lines(w)[1], "fae_drive_wrong_cargo", "reason")
+    equal(lines(w)[1], "Farm: fae_drive_wrong_cargo", "reason")
 end)
 
 case("frame rounding never postpones a due station retry", function()
@@ -303,7 +303,7 @@ case("missing raising and nil engine callbacks never escape", function()
         equal(tick(w, 5).name, "Farm", "position restored")
         w.engine.cargo = fn or nil
         equal(tick(w, 5), nil, "no stations")
-        equal(lines(w)[1], "fae_drive_no_place", "station reason")
+        equal(lines(w)[1], "Farm: fae_drive_no_place", "station reason")
     end
 end)
 
@@ -539,6 +539,113 @@ case("outside reach never counts and flush retires a delivered job", function()
     Shell.flush(w.shell, w.board)
     equal(Shell.target(w.shell), nil, "retired")
     equal(logCount(w, "FAE: job a delivered, 100 l"), 1, "once")
+end)
+
+--- Replace the fixture's claimed job (Farm to Mill, 100 l of WHEAT) by one with `fields` changed.
+local function replaceJob(w, fields)
+    local spec = { id = "a", source = "Farm", destination = "Mill", cargo = "WHEAT", quantity = 100 }
+    for key, value in pairs(fields) do -- bound: five job fields
+        spec[key] = value
+    end
+    w.board = Board.new()
+    assert(Board.add(w.board, spec))
+    w.epoch = assert(Board.claim(w.board, "a", "player"))
+end
+
+--- Let the fill type manager list WHEAT with the title the game shows, Wheat.
+local function listWheat(w)
+    w.game.fillTypeManager.getFillTypes = function() return { { name = "WHEAT", title = "Wheat" } } end
+end
+
+case("a job typed Wheat runs from claim to delivered on the engine name", function()
+    local w = fixture()
+    listWheat(w)
+    replaceJob(w, { cargo = "Wheat" })
+    local mill = stocked(station("Mill", -400), 13)
+    stocked(w.farm, 325)
+    w.game.storageSystem.getUnloadingStations = function() return { mill } end
+    w.position.z = -140
+    equal(tick(w).name, "Farm", "source matched")
+    w.litres, w.farm.stock = 100, 225
+    tick(w, 0.5)
+    equal(assert(Shell.plan(w.shell)).cargo, "WHEAT", "plan cargo")
+    frames(w, 150)
+    equal(Board.get(w.board, "a").state, "active", "load counted")
+    w.position.z = -300
+    frames(w, 30)
+    w.position.z = -400
+    frames(w, 30)
+    w.litres, mill.stock = 0, 113
+    frames(w, 150)
+    equal(Board.get(w.board, "a").state, "finished", "delivered")
+    local rows = assert(FaeReceipts.list(Shell.ledger(w.shell)))
+    equal(#rows, 2, "receipts")
+    equal(rows[1].cargo, "WHEAT", "load receipt cargo")
+    equal(rows[2].cargo, "WHEAT", "unload receipt cargo")
+    equal(Board.get(w.board, "a").cargo, "Wheat", "board keeps the typed text")
+end)
+
+case("reload of a half done job counts an older receipt with the typed or engine name", function()
+    for _, old in ipairs({ "Wheat", "WHEAT" }) do -- bound: typed and engine name
+        local w = fixture()
+        listWheat(w)
+        replaceJob(w, { cargo = "Wheat" })
+        local ledger = assert(FaeReceipts.new("fae"))
+        assert(FaeReceipts.record(ledger, {
+            id = "a/1", job = "a", epoch = w.epoch, claimant = "player", cargo = old, unit = "l", carrier = "tractor",
+            kind = "load", place = "Farm", tolerance = 1, carrierBefore = 0, carrierAfter = 100,
+        }))
+        assert(Board.recordCustody(w.board, "a", "player", w.epoch,
+            { loaded = 100, delivered = 0, carrier = "tractor" }))
+        assert(Board.start(w.board, "a", "player", w.epoch))
+        local records = assert(FaeReceipts.toRecords(ledger))
+        w.shell = Shell.new(w.engine, { ledger = assert(FaeReceipts.fromRecords(records, "fae")) })
+        w.litres, w.position.z = 100, -400
+        equal(tick(w).name, "Mill", old .. ": older load counts")
+        w.litres = 0
+        tick(w, 0.5)
+        tick(w, 2)
+        local rows = FaeReceipts.list(Shell.ledger(w.shell))
+        equal(#rows, 2, old .. ": unload counted")
+        equal(rows[2].cargo, old, old .. ": one cargo name per job")
+        equal(Board.get(w.board, "a").state, "finished", old .. ": delivered")
+    end
+end)
+
+case("a refusal names the typed source station", function()
+    local w = fixture()
+    w.farm = station("Other", -200)
+    equal(tick(w), nil, "unknown source")
+    equal(lines(w)[1], "Farm: fae_drive_no_place", "source named")
+    equal(#lines(w), 1, "only the reason")
+end)
+
+case("a refusal names the typed destination station", function()
+    local w = fixture()
+    local mill = station("Mill", -400)
+    mill.supportedFillTypes = {}
+    w.game.storageSystem.getUnloadingStations = function() return { mill } end
+    equal(tick(w), nil, "wrong cargo")
+    equal(lines(w)[1], "Mill: fae_drive_wrong_cargo", "destination named")
+    w.game.storageSystem.getUnloadingStations = function() return { station("Mill", -400), station("Mill", -300) } end
+    equal(tick(w, 10), nil, "two stations")
+    equal(lines(w)[1], "Mill: fae_drive_place_twice", "destination named twice")
+end)
+
+case("a refusal for both stations names the source first", function()
+    local w = fixture()
+    w.farm = station("Other", -200)
+    w.game.storageSystem.getUnloadingStations = function() return { station("Other", -400) } end
+    equal(tick(w), nil, "both unknown")
+    equal(lines(w)[1], "Farm: fae_drive_no_place", "source first")
+end)
+
+case("a long typed station name stays whole as on the board", function()
+    local w = fixture()
+    local long = string.rep("Long farm name ", 7) .. "end"
+    replaceJob(w, { source = long })
+    equal(tick(w), nil, "unknown")
+    equal(lines(w)[1], long .. ": fae_drive_no_place", "whole name")
 end)
 
 --- Build an editable spline engine fixture over `{ [id] = { from, to, closed, width, height } }`.

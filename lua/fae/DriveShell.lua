@@ -10,6 +10,8 @@
 -- fingerprint is read retries at every check. Not tried in the game yet.
 -- Sample vehicle and reachable station stock every half second. Haul records transfers in the
 -- ledger and updates the board. The caller supplies plain engine functions, including the log.
+-- The typed cargo resolves to an engine name (GameCargo.resolve) at each station scan; stations, readings, the plan
+-- and new receipts use that name, the board keeps the typed text. A station refusal names the typed station.
 -- Load Units, RoadGraph, RoadImport, Guidance, GameCargo, JobBoard, Receipts, Haul and JobDrive first.
 
 local Units, Graph, Import, Guidance = FaeUnits, FaeRoadGraph, FaeRoadImport, FaeGuidance
@@ -148,7 +150,7 @@ function DriveShell.plan(shell)
     end
     return { job = trip.job.id, claimant = trip.claimant, epoch = trip.epoch,
         source = places.source.id, destination = places.destination.id,
-        cargo = trip.job.cargo, capacity = trip.litres + trip.capacity }
+        cargo = trip.cargo, capacity = trip.litres + trip.capacity }
 end
 
 local function sameClaim(trip, board, claimant)
@@ -190,18 +192,35 @@ local function samePlace(a, b)
     return a and b and a.id == b.id and a.name == b.name and a.east == b.east and a.north == b.north
 end
 
---- Recheck a refusal against cached stations after five seconds. Rescan stations only every ten.
+--- New receipts carry the engine name, or the typed text when this job's older receipts carry it (a save from before
+-- names were resolved): the ledger keeps one cargo name per job.
+local function receiptCargo(ledger, job, cargo)
+    local first = (Receipts.list(ledger, job.id) or {})[1]
+    if first and first.cargo == job.cargo then
+        return job.cargo
+    end
+    return cargo
+end
+
+--- Recheck a refusal against cached stations after five seconds. Rescan stations and the cargo name only every ten.
+-- A refusal sets trip.station to the typed station it concerns, the source first.
 local function resolve(shell, trip)
+    local job = trip.job
     if due(trip, trip.refresh) then
         trip.refresh = trip.now + 10
         local ok, game = pcall(shell.engine.cargo)
-        trip.stations = Cargo.stations(ok and game or nil)
+        game = ok and game or nil
+        trip.stations = Cargo.stations(game)
         mapStations(trip.stations.loading)
         mapStations(trip.stations.unloading)
+        -- Text that does not resolve stays as typed: it matches only a station listing that exact engine name.
+        trip.cargo = Cargo.resolve(game, job.cargo) or job.cargo
+        -- Haul reads the live job through this view; only the receipt's cargo name differs.
+        trip.receiptJob = setmetatable({ cargo = receiptCargo(shell.ledger, job, trip.cargo) }, { __index = job })
     end
-    local job = trip.job
-    local source, why = Drive.place(trip.stations.loading, job.source, job.cargo)
-    local destination, reason = Drive.place(trip.stations.unloading, job.destination, job.cargo)
+    trip.station = nil
+    local source, why = Drive.place(trip.stations.loading, job.source, trip.cargo)
+    local destination, reason = Drive.place(trip.stations.unloading, job.destination, trip.cargo)
     local old = trip.places
     if old and samePlace(old.source, source) and samePlace(old.destination, destination) then
         return true
@@ -212,6 +231,7 @@ local function resolve(shell, trip)
     end
     trip.places = nil
     if not source or not destination then
+        trip.station = why and job.source or job.destination
         return nil, why or reason
     end
     trip.places = { source = source, destination = destination }
@@ -235,11 +255,11 @@ local function sample(shell, trip, board, position)
         return
     end
     local read, game = pcall(shell.engine.cargo)
-    local cargo = ok and read and game and Cargo.carried(vehicle, game, trip.job.cargo)
+    local cargo = ok and read and game and Cargo.carried(vehicle, game, trip.cargo)
     if cargo then
-        local name = trip.job.cargo
+        local name = trip.cargo
         local litres = cargo.byCargo[name] or 0
-        Haul.observe(shell.haul, board, trip.job, {
+        Haul.observe(shell.haul, board, trip.receiptJob, {
             carrier = cargo.carrier, chain = cargo.chain, litres = litres, ground = cargo.ground,
             source = reachable(game, position, trip.places.source, "loading", name),
             destination = reachable(game, position, trip.places.destination, "unloading", name),
@@ -288,7 +308,9 @@ local function advance(shell, trip, board, seconds)
         return nil, reason
     end
     if not trip.drive then
-        trip.drive, reason = Drive.start(shell.world, trip.job, trip.places, seen, shell.vehicle)
+        local job = trip.job
+        local guided = { id = job.id, cargo = trip.cargo, quantity = job.quantity, delivered = job.delivered }
+        trip.drive, reason = Drive.start(shell.world, guided, trip.places, seen, shell.vehicle)
         if not trip.drive then
             return nil, reason
         end
@@ -329,7 +351,7 @@ function DriveShell.flush(shell, board)
         if position and trip.places then
             sample(shell, trip, board, position)
         end
-        Haul.flush(shell.haul, board, trip.job)
+        Haul.flush(shell.haul, board, trip.receiptJob)
         if trip.job.state == "finished" then
             delivered(shell, trip.job)
         else
@@ -374,7 +396,8 @@ local function translated(translate, key)
     return ok and type(line) == "string" and line or key
 end
 
---- Return up to three guidance lines or a retry reason, followed by any haul notice.
+--- Return up to three guidance lines or a retry reason, followed by any haul notice. A station refusal reads
+-- `<typed station>: <reason>`, the name whole as the board shows it.
 function DriveShell.lines(shell, translate)
     local trip = shell.trip
     if not trip then
@@ -385,6 +408,9 @@ function DriveShell.lines(shell, translate)
         lines = Drive.lines(trip.report, translate) or {}
     else
         lines = { translated(translate, trip.reason) }
+        if trip.station then
+            lines[1] = trip.station .. ": " .. lines[1]
+        end
     end
     local notice = Haul.notice(shell.haul)
     if notice then

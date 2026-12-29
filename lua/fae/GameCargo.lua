@@ -38,6 +38,16 @@ local function isText(value)
     return type(value) == "string" and value ~= ""
 end
 
+local function trimmed(text)
+    return (text:match("^%s*(.-)%s*$"))
+end
+
+--- Trim spaces at both ends and fold only ASCII letters, independent of the runtime's locale.
+-- The one folding of the mod: JobDrive matches station names with it, resolve matches cargo names and titles.
+function GameCargo.folded(text)
+    return (trimmed(text):gsub("[A-Z]", function(letter) return string.char(letter:byte() + 32) end))
+end
+
 local function finite(value, what)
     assert(type(value) == "number" and value > -math.huge and value < math.huge, what .. " must be finite")
     return value * 1.0
@@ -332,6 +342,50 @@ end
 --- Resolve an engine name to its numeric index, or return nil and a reason for an unknown or invalid type.
 function GameCargo.fillType(game, name)
     return guarded(readIndex, game, name)
+end
+
+--- Keep the first engine name a match kind finds; another name for the same kind makes it ambiguous (false).
+local function remember(found, kind, name)
+    if found[kind] == nil then
+        found[kind] = name
+    elseif found[kind] ~= name then
+        found[kind] = false
+    end
+end
+
+local function readCargo(game, typed)
+    assert(type(typed) == "string" and trimmed(typed) ~= "", "missing fill type name")
+    local exact, manager = trimmed(typed), game.fillTypeManager
+    if type(manager and manager.getFillTypes) ~= "function" then
+        readIndex(game, exact)
+        return exact
+    end
+    local wanted, found = GameCargo.folded(exact), {}
+    for _, fill in entries(call(manager, "getFillTypes"), MAX_ENTRIES, "fill types") do -- bound: MAX_ENTRIES
+        local name = type(fill) == "table" and fill.name
+        if isText(name) then
+            if name == exact then
+                return name
+            end
+            if GameCargo.folded(name) == wanted then
+                remember(found, "name", name)
+            end
+            if isText(fill.title) and GameCargo.folded(fill.title) == wanted then
+                remember(found, "title", name)
+            end
+        end
+    end
+    assert(found.name ~= false, "fill type name is not unique")
+    assert(found.name or found.title ~= false, "fill type title is not unique")
+    return assert(found.name or found.title, "unknown fill type")
+end
+
+--- Resolve typed cargo text to an engine fill type name, or return nil and a reason. Spaces at both ends are
+-- ignored. Order: the exact engine name, then the engine name and then the shown title (fill.title), both with
+-- ASCII case folded; a folded name or title that two types share matches nothing. Without
+-- fillTypeManager:getFillTypes only the exact engine name resolves, through getFillTypeIndexByName.
+function GameCargo.resolve(game, typed)
+    return guarded(readCargo, game, typed)
 end
 
 FaeGameCargo = GameCargo

@@ -164,7 +164,7 @@ class JobDriveSpecTest(lua_spec.Lua54SpecCase):
     """Check the real module on each runtime and the planted defects on the first Lua 5.1 runtime."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "job_drive_spec.lua"
-    MODULES = (LUA / "Units.lua", LUA / "RoadGraph.lua", LUA / "Guidance.lua", DRIVE)
+    MODULES = (LUA / "Units.lua", LUA / "RoadGraph.lua", LUA / "Guidance.lua", LUA / "GameCargo.lua", DRIVE)
     MUTATED = DRIVE
     MUTANTS = tuple((name, old, new) for name, old, new, _ in DEFECTS)  # bound: DEFECTS
     MUTANT_CASES = {name: case for name, _, _, case in DEFECTS}  # bound: DEFECTS

@@ -135,7 +135,19 @@ foot (`lua/fae/FaeMod.lua`). `DriveShell` converts coordinates through
 `metresPerUnit = 1`. While a station target is active, `lua/fae/FaeMod.lua`
 places one `PlaceableHotspot` with the station’s name on `source` (`to_source`,
 `loading`) or `destination` (`to_destination`, `unloading`, `done`) and removes
-it when idle, during a retry wait, or on hotspot failure.
+it when idle, during a retry wait, or on hotspot failure. The hotspot gets the
+type `PlaceableHotspot.TYPE.UNLOADING` through `setPlaceableType` before
+`addMapHotspot`; the game cannot draw a hotspot without a type. If
+`setPlaceableType` or `PlaceableHotspot.TYPE.UNLOADING` (a number) is missing,
+FAE logs the missing name once, deletes the new hotspot and keeps the marker off
+while text guidance stays.
+
+Guidance, notice and fallback-board rows are drawn from x `0.2` (`TEXT_X`),
+right of the game’s key help list, with the top row (the notice) at y `0.95`
+(`TEXT_Y + TEXT_STEP`, `TEXT_Y = 0.928`, `TEXT_STEP = 0.022`). Each row is
+drawn first in black at alpha `0.75`, `0.001` right and down, then in its own
+colour; bold and colour go back to plain white after the rows, also when a
+drawing call raises (`lua/fae/FaeMod.lua`).
 
 On the first guided trip on a map, `lua/fae/DriveShell.lua` imports road
 splines from `g_currentMission.aiSystem:getRoadSplines()` through
@@ -196,20 +208,34 @@ lowest-index fill type, and cargo names from `station.supportedFillTypes` (plus
 through `fillTypeManager:getFillTypeByIndex(index).name` and excluding
 `FillType.UNKNOWN`.
 
+`DriveShell` (`lua/fae/DriveShell.lua`) resolves the typed `job.cargo` to an
+engine fill type name with `GameCargo.resolve` at each station scan. Spaces at
+both ends are ignored. The exact engine name wins, then the engine name and
+then the shown title (`fill.title`), both with ASCII case folded, over
+`fillTypeManager:getFillTypes()` (up to `5,000` entries). A folded name or
+title that two fill types share matches nothing. Without `getFillTypes`, only
+the exact engine name resolves (`getFillTypeIndexByName`). Text that does not
+resolve stays as typed, so it matches only a station listing that exact engine
+name. Station matching, the cargo and stock readings, `DriveShell.plan` (and
+with it the helper plan) and new receipts use the resolved name. The board
+keeps and shows the typed text; saved jobs and network data do not change. When
+the job’s older receipts carry the typed text, new receipts keep the typed text,
+because the ledger holds one cargo name per job (`lua/fae/Receipts.lua`).
+
 `JobDrive.place` (`lua/fae/JobDrive.lua`, `MAX_STATIONS = 5000`) matches
-`job.source` and `job.destination` in two steps:
+`job.source` and `job.destination` with the resolved cargo name in two steps:
 
 1. **Exact placeable ID:** compares `item.id == wanted` with no trimming or
    case folding. An exact ID match takes priority over station names even if
-   that station does not support `job.cargo`. Two exact ID matches fail with
+   that station does not support the cargo. Two exact ID matches fail with
    `fae_drive_place_twice`.
 2. **Folded station name:** trims leading and trailing whitespace and folds
-   ASCII uppercase `A-Z` to `a-z` (leaving non-ASCII bytes unchanged). Among
-   stations whose folded name matches, it filters to stations where
-   `item.cargo[job.cargo] == true` (`job.cargo` is compared exact and
-   case-sensitive; up to `10,000` cargo entries per station in `copyStation`).
+   ASCII uppercase `A-Z` to `a-z` (leaving non-ASCII bytes unchanged,
+   `GameCargo.folded`). Among stations whose folded name matches, it filters to
+   stations where `item.cargo[cargo] == true` (the resolved engine name,
+   compared exact; up to `10,000` cargo entries per station in `copyStation`).
    More than one cargo-compatible match fails with `fae_drive_place_twice`;
-   one or more name matches with none supporting `job.cargo` fail with
+   one or more name matches with none supporting the cargo fail with
    `fae_drive_wrong_cargo`; zero matches fail with `fae_drive_no_place`; a
    matched station without finite target coordinates fails with
    `fae_drive_no_position`.
@@ -274,13 +300,17 @@ through `fillTypeManager:getFillTypeByIndex(index).name` and excluding
 
 All `fae_drive_*` texts live in `mod/modDesc.xml` and are produced by
 `lua/fae/DriveShell.lua` and `lua/fae/JobDrive.lua` (drawn while the board is
-closed by `lua/fae/FaeMod.lua`):
+closed by `lua/fae/FaeMod.lua`). `fae_drive_no_place`, `fae_drive_place_twice`
+and `fae_drive_wrong_cargo` are shown as `<typed name>: <text>`, where
+`<typed name>` is the job’s `source` or `destination` as the board shows it,
+whole (the source when both stations fail, `lua/fae/DriveShell.lua`). "The
+cargo" below is the resolved engine name:
 
 | Key | English text | Cause |
 | --- | --- | --- |
 | `fae_drive_no_place` | `Station not found` | `source` or `destination` matched no loading or unloading station by exact placeable ID or folded name, or the station list failed validation. |
-| `fae_drive_place_twice` | `Several stations match` | Two stations shared the exact placeable ID, or no exact ID matched and two or more folded-name matches supported `job.cargo`. |
-| `fae_drive_wrong_cargo` | `Wrong cargo for this station` | An exact-ID station does not support `job.cargo`, one or more folded-name stations matched without supporting `job.cargo`, or a station’s cargo table was invalid. |
+| `fae_drive_place_twice` | `Several stations match` | Two stations shared the exact placeable ID, or no exact ID matched and two or more folded-name matches supported the cargo. |
+| `fae_drive_wrong_cargo` | `Wrong cargo for this station` | An exact-ID station does not support the cargo, one or more folded-name stations matched without supporting the cargo, or a station’s cargo table was invalid. |
 | `fae_drive_no_position` | `Position unknown` | Vehicle or player coordinates could not be read or converted, or the matched station had no finite AI target position. |
 | `fae_drive_no_road` | `No road nearby` | Returned by `JobDrive.goal` when no open road lies within `250.0` m (`REACH`) of the station or driver, or by `JobDrive.start` and `JobDrive.rebase` on an invalid world, road index or vehicle spec. During live `JobDrive.update`, missing nearby roads fall back to `fae_drive_direct` instead. |
 | `fae_drive_no_route` | `No route` | Shown as line 3 under the phase line and `fae_drive_direct` when roads exist near driver and station (or after an off-route or broken-route replan) and no open path fits the vehicle (`3` m wide, `4` m high); also returned by `JobDrive.goal`, `JobDrive.rebase` and `JobDrive.stop`. |
@@ -299,7 +329,8 @@ closed by `lua/fae/FaeMod.lua`):
 Every `0.5` s while a guided job has a tracked vehicle
 (`lua/fae/DriveShell.lua`), `GameCargo.carried` (`lua/fae/GameCargo.lua`) reads
 the root vehicle and every distinct vehicle in `getChildVehicles()`, summing
-fill levels (`byCargo`) and free capacities (`free`) for `job.cargo` and
+fill levels (`byCargo`) and free capacities (`free`) for the resolved cargo
+name and
 checking whether any vehicle in the chain has
 `getDischargeState() == Dischargeable.DISCHARGE_STATE_GROUND`. When horizontal
 distance to the matched `source` or `destination` is at most `60` m
@@ -494,9 +525,10 @@ dialog refuses with `fae_shared_taken` (`lua/fae/SharedBoard.lua`);
 - `DriveShell.plan` (`lua/fae/DriveShell.lua`) has resolved both `source` and
   `destination` with non-empty placeable unique IDs
   (`owningPlaceable:getUniqueId()`), taken at least one cargo reading, and
-  measured total capacity `carried + free > 0` for `job.cargo`. An empty fill
-  unit reports the game's unknown fill type; it adds its free capacity for
-  `job.cargo` only when `getFillUnitSupportsFillType(unit, fillType)` is true
+  measured total capacity `carried + free > 0` for the resolved cargo name. An
+  empty fill unit reports the game's unknown fill type; it adds its free
+  capacity for the cargo only when `getFillUnitSupportsFillType(unit, fillType)`
+  is true
   (a missing function adds nothing), so a fuel tank never counts
   (`lua/fae/GameCargo.lua`). `AutoShell`
   sets `trips = max(1, ceil((quantity - delivered) / totalCapacity))`. The
@@ -814,7 +846,8 @@ any white `fae_auto_*` helper line):
 ### Fallback text board (while open)
 
 Used only when the menu dialog could not be loaded or opened, toggled open and
-closed with `Left Ctrl + J`, and drawn on the left side of the screen:
+closed with `Left Ctrl + J`, and drawn on the left of the screen, right of the
+game’s key help:
 
 1. **Title:** `Job board - <N> jobs` (`Auftragstafel - <N> Aufträge`).
 2. **Job rows (up to 12 around the selection):** selected row prefixed with
@@ -880,7 +913,7 @@ cannot start a forged log line.
 | `FAE: menu board ready` | `gui/FaeProfiles.xml` and `gui/FaeBoardDialog.xml` loaded and the menu dialog is active. |
 | `FAE: menu board unavailable (<part>), the text board is used` | A startup GUI check in `dialogPart()` failed, loading the profiles or dialog XML failed, or `g_gui:showDialog` returned `nil` (`<part>` is `FaeBoardDialog`); the fallback text board is used for the rest of the session. |
 | `FAE: this savegame has no folder yet, starting an empty board` | A newly started career slot has not been saved to disk yet. |
-| `FAE: the key for <ACTION> was not registered; another action may use its key` | The game reported a key binding collision for `<ACTION>`; rebind it in the control settings (logged once per action). |
+| `FAE: the key for <ACTION> was not registered; another action may use its key` | The game answered `false` for `<ACTION>`, which has not registered since the map load; rebind it in the control settings (logged once per action and map load). Once the action registered, a later `false` prints nothing: the game registers again, for example after a change of vehicle, and answers `false` while the earlier event is still there. |
 | `FAE: <path> was not read: <reason>; the board of the save before was loaded from <previous>` | Primary board file was missing, damaged, or matched the `rejected` checksum mark in `faeJobBoardPrevious.xml` (`the file failed the check of the save before`); backup file loaded instead. |
 | `FAE: <previous> was not read: <reason>` | Primary board file failed and the backup file also failed to read. |
 | `FAE: <path> was not read: <reason>; the job board and saving are off; a career save carries the file over unchanged; back it up before you repair or remove it` | Saved board could not be read (including a different format version); the board and saving stay off for the session, and a career save carries unread board files over unchanged. |
