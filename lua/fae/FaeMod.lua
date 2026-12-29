@@ -17,15 +17,21 @@
 -- counts as not saved. Before the board file is written, the board it still holds goes into a second file, which is
 -- loaded when the board file is missing or damaged. A save that fails while the board file stays whole puts the
 -- second file's own board back into it. Every entry point the game calls runs under pcall, so nothing raises into
--- the game. When the menu dialog is in use, only the open key stays visible in the game's key help. A board that
--- was not read, cannot be saved or came from the second file is said in one line on screen while the board is
--- closed (and above the fallback text board), and in the menu dialog's message line when opened, until the toggle
--- key hides it; when no board view is loaded, the toggle key toggles the unread-board notice on and off.
--- Mod.update feeds the player's held job to DriveShell and maintains its map marker. Drawing shows guidance below
--- the notice while the board is closed. A marker failure leaves text guidance available, and a guidance failure
--- leaves the board available.
+-- the game. When the menu dialog is in use, only the open key and the helper key stay visible in the game's key
+-- help. A board that was not read, cannot be saved or came from the second file is said in one line on screen while
+-- the board is closed (and above the fallback text board), and in the menu dialog's message line when opened, until
+-- the toggle key hides it; when no board view is loaded, the toggle key toggles the unread-board notice on and off.
+-- Each loaded board creates AutoShell over HelperDriver to reopen saved helper claims even without guidance; if
+-- either module is unloaded or AutoShell refuses, one line is logged and the board and guidance continue without the
+-- helper. FAE_HELPER refreshes live helper engine fields and hands the guided job in the player's own vehicle to a
+-- hired helper or takes it back while no game menu is open. Mod.update advances helper time, ticks AutoShell (or
+-- DriveShell without AutoShell), keeps polling a running helper even when guidance is unavailable or raises, and
+-- tracks the helper's vehicle before the player's for cargo, position and the map marker. Drawing shows guidance and
+-- any helper status line below the notice while the board is closed. A marker failure leaves text guidance
+-- available, and a guidance failure leaves the board and helper handover available.
 --
--- Load JobLifecycle, JobBoard, Receipts, BoardSave, BoardView, BoardDialog and DriveShell first.
+-- Load JobLifecycle, JobBoard, Handover, HelperDriver, Receipts, BoardSave, BoardView, BoardDialog, GameCargo,
+-- DriveShell and AutoShell first.
 -- `source()` defines the global `FaeMod` and installs its hooks once. `dofile` also returns the table.
 
 if not (FaeJobBoard and FaeBoardSave and FaeBoardView and FaeBoardDialog) then
@@ -35,6 +41,7 @@ end
 
 local JobBoard, BoardSave, BoardView, BoardDialog = FaeJobBoard, FaeBoardSave, FaeBoardView, FaeBoardDialog
 local DriveShell, Receipts = FaeDriveShell, FaeReceipts
+local AutoShell, HelperDriver, GameCargo = FaeAutoShell, FaeHelperDriver, FaeGameCargo
 
 --- The listener table; a second load of this file reuses it, so the hooks stay installed once.
 local Mod = FaeMod or { reported = {} }
@@ -52,7 +59,7 @@ local DIALOG_XML = "gui/FaeBoardDialog.xml"
 local MENU_BOARD = "the menu board"
 --- What `draw` is called in a failure line; it runs every frame.
 local DRAWING = "drawing the job board"
-local UPDATING, MARKER = "updating guidance", "the guidance marker"
+local UPDATING, MARKER, HELPER = "updating guidance", "the guidance marker", "the hired helper"
 --- Most characters the text dialog takes.
 local MAX_CHARACTERS = 64
 --- Left edge, top, line height and size of the board text, in screen fractions from the bottom left.
@@ -207,19 +214,23 @@ local function loadDirectory()
     return directory
 end
 
-local setupDialog
+local setupAuto, setupDialog
 
 local function emptySnapshot()
     return { board = JobBoard.new(), ledger = assert(Receipts.new("fae")) }
 end
 
---- Keep the ledger alongside the board view, print the load line and load the menu dialog.
+--- Build the view, reopen saved helper claims through AutoShell, log ready and set up the menu dialog.
 local function ready(snapshot, canSave, unread)
     local view = assert(BoardView.new(snapshot.board))
-    Mod.state = { view = view, ledger = snapshot.ledger, canSave = canSave, unread = unread, wrote = {}, marked = {} }
+    Mod.state = {
+        view = view, ledger = snapshot.ledger, canSave = canSave, unread = unread,
+        wrote = {}, marked = {}, now = 0,
+    }
     if not canSave or not Mod.saveHooked then
         Mod.state.notice = SAVE_OFF
     end
+    setupAuto(Mod.state, snapshot.board)
     log("FAE: job board ready, " .. #assert(JobBoard.list(snapshot.board)) .. " jobs")
     setupDialog(Mod.state)
 end
@@ -727,7 +738,85 @@ setupDialog = function(state)
     log("FAE: menu board ready")
 end
 
---- What each input action does with the view; each returns a result, or nil and the reason.
+--- Return the vehicle the player currently occupies, never the helper's vehicle.
+local function playerVehicle()
+    local player = g_localPlayer
+    if type(player) == "table" and type(player.getIsInVehicle) == "function"
+        and type(player.getCurrentVehicle) == "function" and player:getIsInVehicle() then
+        return player:getCurrentVehicle()
+    end
+end
+
+--- Refresh the helper engine's live game bindings through present(), leaving missing fields nil.
+local function fillHelper(engine)
+    engine.isServer, engine.limitReached, engine.types, engine.mission = nil, nil, nil, nil
+    engine.farmId, engine.station, engine.fillType = nil, nil, nil
+    engine.system, engine.stopMessage = nil, nil
+    local mission, player, stop = g_currentMission, g_localPlayer, AIMessageSuccessStoppedByUser
+    local ai = mission and mission.aiSystem
+    local types = mission and mission.aiJobTypeManager
+    if not (present(mission, "g_currentMission", HELPER, "table")
+        and present(ai, "g_currentMission.aiSystem", HELPER, "table")
+        and present(ai.startJob, "g_currentMission.aiSystem.startJob", HELPER)
+        and present(ai.stopJob, "g_currentMission.aiSystem.stopJob", HELPER)
+        and present(ai.activeJobs, "g_currentMission.aiSystem.activeJobs", HELPER, "table")
+        and present(stop, "AIMessageSuccessStoppedByUser", HELPER, "table")
+        and present(stop.new, "AIMessageSuccessStoppedByUser.new", HELPER)) then
+        return
+    end
+    engine.system = ai
+    engine.stopMessage = function() return stop.new() end
+    if not (present(mission.getIsServer, "g_currentMission.getIsServer", HELPER)
+        and present(ai.getAILimitedReached, "g_currentMission.aiSystem.getAILimitedReached", HELPER)
+        and present(types, "g_currentMission.aiJobTypeManager", HELPER, "table")
+        and present(types.getJobTypeIndexByName,
+            "g_currentMission.aiJobTypeManager.getJobTypeIndexByName", HELPER)
+        and present(types.createJob, "g_currentMission.aiJobTypeManager.createJob", HELPER)
+        and present(player, "g_localPlayer", HELPER, "table")
+        and present(player.farmId, "g_localPlayer.farmId", HELPER, "number")
+        and present(GameCargo, "FaeGameCargo", HELPER, "table")
+        and present(mission.storageSystem, "g_currentMission.storageSystem", HELPER, "table")
+        and present(g_fillTypeManager, "g_fillTypeManager", HELPER, "table")
+        and present(g_fillTypeManager.getFillTypeIndexByName,
+            "g_fillTypeManager.getFillTypeIndexByName", HELPER)
+        and present(FillType and FillType.UNKNOWN, "FillType.UNKNOWN", HELPER, "number")) then
+        return
+    end
+    local game = { storageSystem = mission.storageSystem, fillTypeManager = g_fillTypeManager,
+        unknownFillType = FillType.UNKNOWN }
+    local ok, isServer = pcall(mission.getIsServer, mission)
+    engine.isServer = ok and isServer or nil
+    engine.limitReached = function() return ai:getAILimitedReached() end
+    engine.types, engine.mission = types, mission
+    engine.farmId = function() return player.farmId end
+    engine.station = function(kind, id) return (GameCargo.find(game, kind, id)) end
+    engine.fillType = function(name) return (GameCargo.fillType(game, name)) end
+end
+
+--- Create the helper engine table once and register HelperDriver with AutoShell, reopening saved helper claims.
+setupAuto = function(state, board)
+    if not AutoShell or not HelperDriver then
+        log("FAE: AutoShell or HelperDriver is not loaded, the hired helper is off")
+        return
+    end
+    local helper = { now = function() return state.now end }
+    local auto, why = AutoShell.new(board, HelperDriver.new(helper), { log = log })
+    if not auto then
+        log("FAE: the hired helper is off: " .. tostring(why))
+        return
+    end
+    state.auto, state.helper = auto, helper
+end
+
+local function toggleHelper(state)
+    if not state or not state.view or not state.auto then
+        return
+    end
+    fillHelper(state.helper)
+    AutoShell.toggle(state.auto, state.drive, state.view.claimant, playerVehicle())
+end
+
+--- Input actions in registration order; view actions return a result, or nil and a reason.
 local ACTIONS = {
     { "FAE_BOARD_TOGGLE", BoardView.toggle },
     { "FAE_BOARD_UP", function(view) return BoardView.move(view, -1) end },
@@ -736,11 +825,19 @@ local ACTIONS = {
     { "FAE_BOARD_RELEASE", BoardView.release },
     { "FAE_BOARD_ADD", addFromBoard },
     { "FAE_BOARD_CLEAR", BoardView.clear },
+    { "FAE_HELPER" },
 }
 
---- Run one input action. All but the toggle do nothing while the board is closed; the toggle hides a pending
--- notice, or toggles `NOT_LOADED` on and off when no board view is loaded.
+--- Run one input action. Open game menus block toggle and helper; helper acts on a loaded view even while closed;
+-- other board actions wait for an open board; toggle dismisses notices or toggles NOT_LOADED without a view.
 local function onAction(name, run)
+    if name == "FAE_HELPER" then
+        if guiBlocksToggle() then
+            return
+        end
+        toggleHelper(Mod.state)
+        return
+    end
     if name == "FAE_BOARD_TOGGLE" and guiBlocksToggle() then
         return
     end
@@ -779,7 +876,7 @@ end
 
 --- Register the board's input actions in whatever context the game has open; opening or closing one here would
 -- move the game's later registrations. `component` is the target, so the game's removal of the component's events
--- takes these too. When the menu dialog is in use, only `FAE_BOARD_TOGGLE` stays visible in the game's key help.
+-- takes these too. When the menu dialog is in use, only `FAE_BOARD_TOGGLE` and `FAE_HELPER` stay visible in key help.
 local function registerActions(component)
     local binding = g_inputBinding
     local what = "the key controls"
@@ -794,7 +891,7 @@ local function registerActions(component)
     local canHide = menu and present(
         binding.setActionEventTextVisibility, "g_inputBinding.setActionEventTextVisibility", "hiding key help"
     )
-    for _, action in ipairs(ACTIONS) do -- bound: seven actions
+    for _, action in ipairs(ACTIONS) do -- bound: eight actions
         local name, run = action[1], action[2]
         local callback = function() guarded(name, onAction, name, run) end
         guarded("registering " .. name, function()
@@ -804,7 +901,7 @@ local function registerActions(component)
             if registered == false then
                 refused(name)
             elseif canHide and eventId ~= nil then
-                binding:setActionEventTextVisibility(eventId, name == "FAE_BOARD_TOGGLE")
+                binding:setActionEventTextVisibility(eventId, name == "FAE_BOARD_TOGGLE" or name == "FAE_HELPER")
             end
         end)
     end
@@ -854,14 +951,14 @@ local function guidanceAvailable()
         and present(FillType and FillType.UNKNOWN, "FillType.UNKNOWN", what, "number")
 end
 
-local function currentVehicle()
-    if g_localPlayer:getIsInVehicle() then
-        return g_localPlayer:getCurrentVehicle()
-    end
+--- Follow the helper's vehicle while a helper trip is active or stopping, otherwise the player's vehicle.
+local function guidedVehicle()
+    local auto = Mod.state and Mod.state.auto
+    return (auto and AutoShell.vehicle(auto)) or playerVehicle()
 end
 
 local function playerPlace()
-    local vehicle = currentVehicle()
+    local vehicle = guidedVehicle()
     if vehicle then
         local x, _, z = getWorldTranslation(vehicle.rootNode)
         local dx, _, dz = localDirectionToWorld(vehicle.rootNode, 0, 0, 1)
@@ -871,8 +968,9 @@ local function playerPlace()
     return { x = x, z = z }
 end
 
+--- Engine adapter for DriveShell: cargo and position follow the helper's vehicle first, else the player's.
 local ENGINE = {
-    log = log, vehicle = currentVehicle, place = playerPlace,
+    log = log, vehicle = guidedVehicle, place = playerPlace,
     cargo = function()
         local groundDischarge = Dischargeable and Dischargeable.DISCHARGE_STATE_GROUND
         if groundDischarge == nil then
@@ -937,20 +1035,30 @@ local function moveMarker(state, target)
     state.target = target
 end
 
+--- Advance helper time, tick AutoShell (or DriveShell without AutoShell), poll without guidance and update markers.
 local function update(dt)
     local state = Mod.state
     if not state or not state.view then
         return
     end
+    local seconds = dt / 1000
+    state.now = state.now + seconds
     if not guidanceAvailable() then
         if state.drive then
             DriveShell.clear(state.drive)
             removeMarker(state)
         end
+        if state.auto then
+            AutoShell.tick(state.auto, nil, state.view.claimant, seconds)
+        end
         return
     end
     state.drive = state.drive or DriveShell.new(ENGINE, { ledger = state.ledger })
-    DriveShell.tick(state.drive, state.view.board, state.view.claimant, dt / 1000)
+    if state.auto then
+        AutoShell.tick(state.auto, state.drive, state.view.claimant, seconds)
+    else
+        DriveShell.tick(state.drive, state.view.board, state.view.claimant, seconds)
+    end
     local target = DriveShell.target(state.drive)
     if not target then
         removeMarker(state)
@@ -974,7 +1082,7 @@ end
 --- Render `rows` at the left side.
 local function renderRows(rows)
     setTextAlignment(RenderText.ALIGN_LEFT)
-    for _, row in ipairs(rows) do -- bound: notice plus board lines or three guidance lines
+    for _, row in ipairs(rows) do -- bound: notice plus board lines or guidance, haul and helper lines
         setTextBold(row.selected)
         setTextColor(1, 1, row.selected and 0.4 or 1, 1)
         renderText(TEXT_X, row.y, TEXT_SIZE, row.text)
@@ -1012,7 +1120,7 @@ local function reopenDialog(state)
     openDialog(state, pending)
 end
 
---- Draw the notice, the open fallback board or closed-board guidance, and open a pending dialog.
+--- Draw the notice, closed-board guidance and helper status or the open fallback board, and open a pending dialog.
 local function draw()
     local state = Mod.state
     if state == nil then
@@ -1032,12 +1140,18 @@ local function draw()
         elseif state.reopen then
             reopenDialog(state)
         end
-        if state.drive and not state.view.open then
-            local lines = DriveShell.lines(state.drive, translate)
+        if not state.view.open then
+            local lines = state.drive and DriveShell.lines(state.drive, translate) or {}
             for i, line in ipairs(lines) do -- bound: three guidance lines and one haul notice
                 rows[#rows + 1] = { y = TEXT_Y - (i - 1) * TEXT_STEP, selected = false, text = line }
             end
-        elseif state.dialog == nil then
+            local helper = state.auto and AutoShell.line(state.auto)
+            if helper then
+                local text = BoardView.text(helper, translate)
+                rows[#rows + 1] = { y = TEXT_Y - #lines * TEXT_STEP, selected = false, text = text }
+            end
+        end
+        if state.dialog == nil then
             boardRows(state, rows)
         end
     end

@@ -58,6 +58,7 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <action name="FAE_BOARD_RELEASE" category="ONFOOT VEHICLE"/>
         <action name="FAE_BOARD_ADD" category="ONFOOT VEHICLE"/>
         <action name="FAE_BOARD_CLEAR" category="ONFOOT VEHICLE"/>
+        <action name="FAE_HELPER" category="ONFOOT VEHICLE"/>
     </actions>
 
     <inputBinding>
@@ -81,6 +82,9 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         </actionBinding>
         <actionBinding action="FAE_BOARD_CLEAR">
             <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_delete"/>
+        </actionBinding>
+        <actionBinding action="FAE_HELPER">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_k"/>
         </actionBinding>
     </inputBinding>
 
@@ -185,6 +189,10 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
             <en>Job board: remove finished jobs</en>
             <de>Auftragstafel: erledigte Aufträge entfernen</de>
         </text>
+        <text name="input_FAE_HELPER">
+            <en>Helper: hand over or take back the job</en>
+            <de>Helfer: Auftrag übergeben oder übernehmen</de>
+        </text>
         <text name="fae_title">
             <en>Job board</en>
             <de>Auftragstafel</de>
@@ -284,6 +292,74 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <text name="fae_claimant_player">
             <en>you</en>
             <de>du</de>
+        </text>
+        <text name="fae_claimant_helper">
+            <en>helper</en>
+            <de>Helfer</de>
+        </text>
+        <text name="fae_auto_board">
+            <en>Board refused the handover, check the job on the board</en>
+            <de>Tafel hat die Übergabe abgelehnt, Auftrag prüfen</de>
+        </text>
+        <text name="fae_auto_driver">
+            <en>Helper is unavailable, drive the job yourself</en>
+            <de>Helfer nicht verfügbar, Auftrag selbst fahren</de>
+        </text>
+        <text name="fae_auto_busy">
+            <en>Helper is still stopping, wait a moment</en>
+            <de>Helfer hält noch an, kurz warten</de>
+        </text>
+        <text name="fae_auto_check">
+            <en>Helper cannot take this vehicle or route</en>
+            <de>Helfer kann Fahrzeug oder Strecke nicht fahren</de>
+        </text>
+        <text name="fae_auto_start">
+            <en>Helper could not start, try again on a clear road</en>
+            <de>Helfer konnte nicht starten, auf freier Straße erneut versuchen</de>
+        </text>
+        <text name="fae_auto_idle">
+            <en>No helper is driving right now</en>
+            <de>Gerade fährt kein Helfer</de>
+        </text>
+        <text name="fae_auto_stale">
+            <en>Job changed on the board, check the board</en>
+            <de>Auftrag auf der Tafel geändert, Tafel prüfen</de>
+        </text>
+        <text name="fae_auto_manual">
+            <en>You have the job again</en>
+            <de>Du hast den Auftrag wieder</de>
+        </text>
+        <text name="fae_auto_returned">
+            <en>Helper handed the job back, claim it on the board</en>
+            <de>Helfer hat den Auftrag zurückgegeben, auf der Tafel übernehmen</de>
+        </text>
+        <text name="fae_auto_ended">
+            <en>Helper stopped early, claim the job again</en>
+            <de>Helfer hat vorzeitig gehalten, Auftrag erneut übernehmen</de>
+        </text>
+        <text name="fae_auto_blocked">
+            <en>Helper is blocked, clear the way and claim the job again</en>
+            <de>Helfer ist blockiert, Weg räumen und Auftrag erneut übernehmen</de>
+        </text>
+        <text name="fae_auto_gone">
+            <en>Helper left the job, claim it again</en>
+            <de>Helfer hat den Auftrag verlassen, erneut übernehmen</de>
+        </text>
+        <text name="fae_auto_poll">
+            <en>Lost track of the helper, claim the job again</en>
+            <de>Helferstatus verloren, Auftrag erneut übernehmen</de>
+        </text>
+        <text name="fae_auto_job">
+            <en>Claim a job on the board first</en>
+            <de>Übernimm zuerst einen Auftrag auf der Tafel</de>
+        </text>
+        <text name="fae_auto_vehicle">
+            <en>Get into the vehicle first</en>
+            <de>Steige zuerst in das Fahrzeug</de>
+        </text>
+        <text name="fae_auto_driving">
+            <en>Helper is driving the job</en>
+            <de>Helfer fährt den Auftrag</de>
         </text>
         <text name="fae_field_cargo">
             <en>Cargo</en>

@@ -361,6 +361,7 @@ local function stubGame(world)
             world.dialog = { callback = callback, target = target, prompt = prompt }
         end,
     }
+    AIMessageSuccessStoppedByUser = nil
     g_i18n = { getText = function(_, key) return "<" .. key .. ">" end }
 end
 
@@ -573,7 +574,7 @@ case("hooks are installed once when the file is loaded twice", function()
     local registered = 0
     g_inputBinding.registerActionEvent = function() registered = registered + 1 end
     start(world)
-    expectEqual(registered, 7, "one registration per action")
+    expectEqual(registered, 8, "one registration per action")
     save(world)
     expectEqual(world.opened, 2, "one document written and one read back per save")
 end)
@@ -582,8 +583,8 @@ case("key events go into the context the game has open", function()
     local world = newWorld()
     start(world)
     local inContext, total = faeEvents(world, "PLAYER")
-    expectEqual(total, 7, "fae events")
-    expectEqual(inContext, 7, "fae events in PLAYER")
+    expectEqual(total, 8, "fae events")
+    expectEqual(inContext, 8, "fae events in PLAYER")
     local last = world.events[#world.events]
     expectEqual(last.action, "BASE_GAME", "the game's later registration")
     expectEqual(last.context, "PLAYER", "context of the game's later registration")
@@ -597,7 +598,7 @@ case("the game's removal takes the key events, so none doubles", function()
         expectEqual(select(2, faeEvents(world, "PLAYER")), 0, "fae events left after removal")
         world.gameRegister(world.component)
     end
-    expectEqual(select(2, faeEvents(world, "PLAYER")), 7, "fae events after two rounds")
+    expectEqual(select(2, faeEvents(world, "PLAYER")), 8, "fae events after two rounds")
     press(world, "FAE_BOARD_TOGGLE")
     expectEqual(world.mod.state.view.open, true, "keys still act")
 end)
@@ -608,7 +609,7 @@ case("a caller with another open context and an argument gets the events there",
     g_inputBinding:beginActionEventsModification("VEHICLE")
     newComponent():registerGlobalPlayerActionEvents("OTHER")
     g_inputBinding:endActionEventsModification()
-    expectEqual(faeEvents(world, "VEHICLE"), 7, "fae events in VEHICLE")
+    expectEqual(faeEvents(world, "VEHICLE"), 8, "fae events in VEHICLE")
 end)
 
 case("every key triggers on key down only and starts active", function()
@@ -625,7 +626,7 @@ case("every key triggers on key down only and starts active", function()
             expectEqual(active, true, event.action .. " startActive")
         end
     end
-    expectEqual(checked, 7, "events checked")
+    expectEqual(checked, 8, "events checked")
 end)
 
 local REFUSED = "FAE: the key for FAE_BOARD_ADD was not registered; another action may use its key"
@@ -2022,12 +2023,12 @@ case("damaged board file notice visible in the dialog", function()
     expectEqual(frame(world), "", "dismissed after opening")
 end)
 
---- Use the shipped guidance modules with the same board the dialog cases loaded.
+--- Use the shipped guidance and helper modules with the same board the dialog cases loaded.
 local function loadDrive()
-    if not FaeDriveShell then
+    if not FaeAutoShell then
         local names = { "Units", "RoadGraph", "RoadImport", "Guidance", "GameCargo", "JobDrive",
-            "Haul", "DriveShell" }
-        for _, name in ipairs(names) do -- bound: eight guidance modules
+            "Haul", "DriveShell", "Handover", "HelperDriver", "AutoShell" }
+        for _, name in ipairs(names) do -- bound: eleven guidance and helper modules
             dofile(specDir .. "/../../lua/fae/" .. name .. ".lua")
         end
     end
@@ -2524,30 +2525,32 @@ end)
 
 local ACTION_ORDER = {
     "FAE_BOARD_TOGGLE", "FAE_BOARD_UP", "FAE_BOARD_DOWN",
-    "FAE_BOARD_ACT", "FAE_BOARD_RELEASE", "FAE_BOARD_ADD", "FAE_BOARD_CLEAR",
+    "FAE_BOARD_ACT", "FAE_BOARD_RELEASE", "FAE_BOARD_ADD", "FAE_BOARD_CLEAR", "FAE_HELPER",
 }
 
 case("key help shows only the open key when the menu dialog is in use", function()
     local ids, allTrue = {}, {}
-    for index, action in ipairs(ACTION_ORDER) do -- bound: seven actions
+    for index, action in ipairs(ACTION_ORDER) do -- bound: eight actions
         ids[action] = "id-" .. index
         allTrue[action] = true
     end
     local world = newWorld(nil, function(w) w.eventIds, w.registered = copy(ids), copy(allTrue) end)
     start(world)
-    expectEqual(#world.visibility, 7, "seven visibility calls")
-    for index, action in ipairs(ACTION_ORDER) do -- bound: seven actions
+    expectEqual(#world.visibility, 8, "eight visibility calls")
+    for index, action in ipairs(ACTION_ORDER) do -- bound: eight actions
+        local shown = action == "FAE_BOARD_TOGGLE" or action == "FAE_HELPER"
         expectEqual(world.visibility[index].id, "id-" .. index, action .. " id")
-        expectEqual(world.visibility[index].visible, action == "FAE_BOARD_TOGGLE", action .. " visible")
+        expectEqual(world.visibility[index].visible, shown, action .. " visible")
     end
     dofile(modPath)
     world.mod:deleteMap()
     world.visibility = {}
     world.mod:loadMap("map")
     world.gameRegister(newComponent())
-    expectEqual(#world.visibility, 7, "second load visibility calls")
+    expectEqual(#world.visibility, 8, "second load visibility calls")
     expectEqual(world.visibility[1].visible, true, "second load toggle visible")
     expectEqual(world.visibility[7].visible, false, "second load clear hidden")
+    expectEqual(world.visibility[8].visible, true, "second load helper visible")
     local noMethod = newWorld(nil, function() g_inputBinding.setActionEventTextVisibility = nil end)
     start(noMethod)
     noMethod.gameRegister(newComponent())
@@ -2562,7 +2565,7 @@ case("key help shows only the open key when the menu dialog is in use", function
     end)
     start(badKey)
     expectEqual(printed(badKey, REFUSED), 1, "first value false logged")
-    expectEqual(#badKey.visibility, 5, "false and nil id skipped")
+    expectEqual(#badKey.visibility, 6, "false and nil id skipped")
     local textWorld = newWorld(nil, noGui)
     start(textWorld)
     expectEqual(#textWorld.visibility, 0, "text board makes no visibility call")
@@ -2599,6 +2602,422 @@ case("unread board toggle hides and shows the notice again while keeping the boa
     press(other, "FAE_BOARD_TOGGLE")
     press(other, "FAE_BOARD_TOGGLE")
     expectEqual(frame(other), "", "other notice stays hidden")
+end)
+
+local function makeAiJob(w, vehicle)
+    local job = {}
+    job.vehicleParameter = { setVehicle = function(self, v)
+        assert(self == job.vehicleParameter)
+        w.startedPlan.vehicle = v
+    end }
+    job.loadingStationParameter = { setLoadingStation = function(self, s)
+        assert(self == job.loadingStationParameter)
+        w.startedPlan.loading = s
+    end }
+    job.unloadingStationParameter = { setUnloadingStation = function(self, s)
+        assert(self == job.unloadingStationParameter)
+        w.startedPlan.unloading = s
+    end }
+    job.fillTypeParameter = { setFillTypeIndex = function(self, idx)
+        assert(self == job.fillTypeParameter)
+        w.startedPlan.fillType = idx
+    end }
+    job.loopingParameter = { setIsLooping = function(self, flag)
+        assert(self == job.loopingParameter)
+        w.startedPlan.looping = flag
+    end }
+    function job:getIsAvailableForVehicle(v) assert(self == job) return v == vehicle end
+    function job:applyCurrentState(v, m, f, direct)
+        assert(self == job and direct == false)
+        w.startedPlan.applied = { vehicle = v, mission = m, farm = f }
+    end
+    function job:setValues() assert(self == job) w.startedPlan.valuesSet = true end
+    function job:validate(f)
+        assert(self == job and w.startedPlan.valuesSet)
+        w.startedPlan.validatedFarm = f
+        return true
+    end
+    return job
+end
+
+local function attachHelperStationsAndVehicles(w)
+    local vehicle = g_localPlayer:getCurrentVehicle()
+    w.vehicle, w.currentVehicle = vehicle, vehicle
+    w.helperZ, w.lastNode = 0, nil
+    w.otherVehicle = {
+        rootNode = 99, getUniqueId = function() return "pickup" end,
+        getChildVehicles = function(self) return { self } end,
+        getFillUnits = function() return { {} } end,
+        getFillUnitFillType = function() return 1 end,
+        getFillUnitFreeCapacity = function() return 100 end,
+        getFillUnitFillLevel = function() return 0 end,
+    }
+    g_localPlayer.getCurrentVehicle = function() return w.currentVehicle end
+    g_localPlayer.farmId = 7
+    vehicle.getIsAIActive = function(self) assert(self == vehicle) return w.aiActive == true end
+    vehicle.getCanStartAIVehicle = function(self) assert(self == vehicle) return w.canStartAI ~= false end
+    getWorldTranslation = function(node)
+        w.lastNode = node
+        if node == 17 then return 30, 400, w.helperZ end
+        assert(node == 99)
+        return 900, 400, 900
+    end
+    localDirectionToWorld = function(node, x, y, z)
+        assert((node == 17 or node == 99) and x == 0 and y == 0 and z == 1)
+        return 0, 0, -1
+    end
+    w.northStation = { supportedFillTypes = { true }, getName = function() return "North" end,
+        getAITargetPositionAndDirection = function() return 30, -200 end,
+        owningPlaceable = { getUniqueId = function() return "north-id" end } }
+    w.southStation = { supportedFillTypes = { true }, getName = function() return "South" end,
+        getAITargetPositionAndDirection = function() return 30, 250 end,
+        owningPlaceable = { getUniqueId = function() return "south-id" end } }
+    g_currentMission.storageSystem.getLoadingStations = function() return { w.northStation } end
+    g_currentMission.storageSystem.getUnloadingStations = function() return { w.southStation } end
+    g_fillTypeManager.getFillTypeIndexByName = function(self, name)
+        assert(self == g_fillTypeManager)
+        return name == "Wheat" and 1 or FillType.UNKNOWN
+    end
+end
+
+local function attachHelper(w)
+    attachHelperStationsAndVehicles(w)
+    w.helperStarts, w.helperStops, w.startedPlan = 0, 0, {}
+    w.stopMessage = { kind = "stopped_by_user" }
+    AIMessageSuccessStoppedByUser = { new = function() return w.stopMessage end }
+    g_currentMission.getIsServer = function(self)
+        assert(self == g_currentMission)
+        return not w.clientOnly
+    end
+    local ai = g_currentMission.aiSystem
+    ai.activeJobs = {}
+    function ai:getAILimitedReached() assert(self == ai) return w.limitReached == true end
+    function ai:startJob(job, farm)
+        assert(self == ai)
+        w.helperStarts, w.startedJob, w.startedFarm = w.helperStarts + 1, job, farm
+        self.activeJobs, w.aiActive = { job }, true
+        return true
+    end
+    function ai:stopJob(job, message)
+        assert(self == ai)
+        w.helperStops, w.stoppedJob, w.stoppedMessage = w.helperStops + 1, job, message
+        self.activeJobs, w.aiActive = {}, false
+    end
+    g_currentMission.aiJobTypeManager = {
+        getJobTypeIndexByName = function(self, name)
+            assert(self == g_currentMission.aiJobTypeManager and name == "LOAD_AND_DELIVER")
+            return 3
+        end,
+        createJob = function(self, index)
+            assert(self == g_currentMission.aiJobTypeManager and index == 3)
+            w.startedPlan = {}
+            return makeAiJob(w, w.vehicle)
+        end,
+    }
+end
+
+local function helperWorld(after)
+    local w = driveWorld()
+    attachHelper(w)
+    if after then after(w) end
+    return w
+end
+
+local function helperSample(w, z, litres, settle)
+    w.helperZ, w.litres = z, litres
+    w.mod:update(500)
+    if settle then
+        w.mod:update(2000)
+    end
+end
+
+case("hand over in the vehicle", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    expectEqual(w.helperStarts, 1, "helper job started")
+    expectEqual(w.startedPlan.vehicle, w.vehicle, "vehicle")
+    expectEqual(w.startedPlan.loading, w.northStation, "loading station")
+    expectEqual(w.startedPlan.unloading, w.southStation, "unloading station")
+    expectEqual(w.startedPlan.fillType, 1, "fill type")
+    expectEqual(w.startedPlan.looping, false, "single trip")
+    expectEqual(w.startedPlan.applied.mission, g_currentMission, "mission")
+    expectEqual(w.startedPlan.applied.farm, 7, "applied farm")
+    expectEqual(w.startedPlan.validatedFarm, 7, "validated farm")
+    expectEqual(w.startedFarm, 7, "started farm")
+    w.mod.state.notice = "fae_notice_save_off"
+    local drawn = frame(w)
+    assert(drawn:find("<fae_drive_to_source>", 1, true), "guidance line")
+    expectEqual(w.drawn[1].text, "<fae_notice_save_off>", "notice line")
+    expectEqual(w.drawn[#w.drawn].text, "<fae_auto_driving>", "helper line below guidance")
+    for i = 1, #w.drawn - 1 do -- bound: notice, guidance and helper lines
+        expectEqual(w.drawn[i].y > w.drawn[i + 1].y, true, "non-overlapping row " .. i)
+    end
+    expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "helper:native", "claimant")
+    press(w, "FAE_BOARD_TOGGLE")
+    expectEqual(frame(w), "", "hidden while dialog open")
+    local cell = assert(w.gui.current.jobList.cells[1]).attributes
+    expectEqual(cell.claimant.text, "<fae_claimant_helper>", "dialog helper claimant")
+    w.gui.current:onClickBack()
+    w.mod.state.dialog = nil
+    press(w, "FAE_BOARD_TOGGLE")
+    assert(frame(w):find("<fae_claimant_helper>", 1, true), "text board helper claimant")
+end)
+
+case("player leaves the vehicle, helper keeps driving", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    w.walking = true
+    helperSample(w, -200, 0)
+    helperSample(w, -200, 50, true)
+    expectEqual(w.lastNode, 17, "helper vehicle tracked on foot")
+    expectEqual(w.onMap.name, "South", "marker moved to destination")
+    expectEqual(Board.get(w.mod.state.view.board, "j").state, "active", "active after load")
+    w.walking, w.currentVehicle = false, w.otherVehicle
+    helperSample(w, 250, 50)
+    expectEqual(w.lastNode, 17, "helper vehicle tracked while player drives another")
+    helperSample(w, 250, 0, true)
+    expectHaul(w, 50, 50, 2)
+    expectEqual(Board.get(w.mod.state.view.board, "j").state, "finished", "delivery finished job")
+    expectEqual(w.helperStops, 1, "stopped on completion")
+end)
+
+case("take back", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    helperSample(w, -200, 0)
+    helperSample(w, -200, 50, true)
+    helperSample(w, 250, 50)
+    helperSample(w, 250, 25)
+    w.walking = true
+    press(w, "FAE_HELPER")
+    expectEqual(w.helperStops, 1, "stopJob called once")
+    expectEqual(w.stoppedJob, w.startedJob, "stopped active job")
+    expectEqual(w.stoppedMessage, w.stopMessage, "stop message passed")
+    local job = assert(Board.get(w.mod.state.view.board, "j"))
+    expectEqual(job.claimant, "player", "held by player again")
+    expectEqual(job.state, "active", "active state kept")
+    expectHaul(w, 50, 25, 2)
+    assert(frame(w):find("<fae_auto_manual>", 1, true), "manual takeover line")
+    w.mod:update(500)
+    expectEqual(w.helperStops, 1, "not stopped twice")
+end)
+
+case("game ends the helper job", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    w.mod:update(16)
+    g_currentMission.aiSystem.activeJobs, w.aiActive = {}, false
+    w.mod:update(16)
+    w.mod:update(2900)
+    local job = assert(Board.get(w.mod.state.view.board, "j"))
+    expectEqual(job.claimant, "helper:native", "settling before 3 seconds")
+    assert(frame(w):find("<fae_auto_driving>", 1, true), "still driving during settle")
+    w.mod:update(100)
+    expectEqual(job.state, "open", "handed back after settle")
+    expectEqual(job.claimant, nil, "open on board")
+    assert(frame(w):find("<fae_auto_ended>", 1, true), "ended reason shown on exit frame")
+    w.mod:update(10)
+    expectEqual(frame(w), "<fae_auto_ended>", "ended reason stays after guidance clears")
+    w.mod:update(9980)
+    expectEqual(frame(w), "<fae_auto_ended>", "reason still shown before 10 seconds")
+    w.mod:update(10)
+    expectEqual(frame(w), "", "reason gone after 10 seconds")
+end)
+
+case("key on foot, without a job, with a menu open, with no view", function()
+    local noJob = newWorld(nil, stubDrive)
+    start(noJob)
+    attachHelper(noJob)
+    press(noJob, "FAE_HELPER")
+    expectEqual(noJob.helperStarts, 0, "no job started")
+    expectEqual(frame(noJob), "<fae_auto_job>", "shown without drive shell")
+    local onFoot = helperWorld()
+    onFoot.mod:update(500)
+    onFoot.walking = true
+    press(onFoot, "FAE_HELPER")
+    expectEqual(onFoot.helperStarts, 0, "on foot refused")
+    assert(frame(onFoot):find("<fae_auto_vehicle>", 1, true), "vehicle prompt")
+    local menuOpen = helperWorld()
+    menuOpen.mod:update(500)
+    menuOpen.gui.otherVisible = true
+    press(menuOpen, "FAE_HELPER")
+    expectEqual(menuOpen.helperStarts, 0, "blocked by open menu")
+    expectEqual(Board.get(menuOpen.mod.state.view.board, "j").claimant, "player", "claimant unchanged")
+    expectEqual(FaeAutoShell.line(menuOpen.mod.state.auto), nil, "no helper line while menu open")
+    local files = savedFiles()
+    files[PATH]["faeJobBoard#formatVersion"] = 3
+    local noView = newWorld(files)
+    start(noView)
+    press(noView, "FAE_HELPER")
+    expectEqual(printed(noView, " failed: "), 0, "no error without view")
+    expectEqual(frame(noView), NOT_LOADED, "unread notice untouched")
+end)
+
+local HELPER_MISSING = {
+    { "g_currentMission.getIsServer", function() g_currentMission.getIsServer = nil end },
+    { "g_currentMission.aiSystem.getAILimitedReached",
+        function() g_currentMission.aiSystem.getAILimitedReached = nil end },
+    { "g_currentMission.aiSystem.startJob", function() g_currentMission.aiSystem.startJob = nil end },
+    { "g_currentMission.aiSystem.stopJob", function() g_currentMission.aiSystem.stopJob = nil end },
+    { "g_currentMission.aiSystem.activeJobs", function() g_currentMission.aiSystem.activeJobs = nil end },
+    { "g_currentMission.aiJobTypeManager", function() g_currentMission.aiJobTypeManager = nil end },
+    { "g_currentMission.aiJobTypeManager.getJobTypeIndexByName",
+        function() g_currentMission.aiJobTypeManager.getJobTypeIndexByName = nil end },
+    { "g_currentMission.aiJobTypeManager.createJob",
+        function() g_currentMission.aiJobTypeManager.createJob = nil end },
+    { "AIMessageSuccessStoppedByUser", function() AIMessageSuccessStoppedByUser = nil end },
+    { "AIMessageSuccessStoppedByUser.new", function() AIMessageSuccessStoppedByUser.new = nil end },
+    { "g_localPlayer.farmId", function() g_localPlayer.farmId = nil end },
+    { "g_fillTypeManager.getFillTypeIndexByName",
+        function() g_fillTypeManager.getFillTypeIndexByName = nil end },
+}
+
+case("helper limit reached; not the server; each engine name missing", function()
+    for _, flag in ipairs({ "limitReached", "clientOnly" }) do -- bound: two refusal flags
+        local w = helperWorld()
+        w[flag] = true
+        w.mod:update(500)
+        press(w, "FAE_HELPER")
+        expectEqual(w.helperStarts, 0, flag .. " refused")
+        expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "player", flag .. " claimant")
+        local drawn = frame(w)
+        assert(drawn:find("<fae_drive_to_source>", 1, true), flag .. " guidance")
+        assert(drawn:find("<fae_auto_check>", 1, true), flag .. " reason")
+        boardStillWorks(w)
+    end
+    for _, entry in ipairs(HELPER_MISSING) do -- bound: twelve helper engine names
+        local name = entry[1]
+        local w = helperWorld()
+        w.mod:update(500)
+        entry[2]()
+        local before = #w.printed
+        press(w, "FAE_HELPER")
+        press(w, "FAE_HELPER")
+        expectEqual(w.helperStarts, 0, name .. " refused")
+        expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "player", name .. " claimant")
+        expectEqual(printed(w, "FAE: " .. name .. " is missing in this game version, "), 1, name .. " line")
+        expectEqual(#w.printed, before + 1, name .. " once")
+        w.mod:update(16)
+        local drawn = frame(w)
+        assert(drawn:find("<fae_drive_to_source>", 1, true), name .. " guidance")
+        assert(drawn:find("<fae_auto_check>", 1, true), name .. " reason")
+        boardStillWorks(w)
+    end
+end)
+
+case("save while the helper drives, load again", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    helperSample(w, -200, 0)
+    helperSample(w, -200, 50, true)
+    helperSample(w, 250, 50)
+    helperSample(w, 250, 25, true)
+    expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "helper:native", "driving before save")
+    save(w)
+    expectEqual(w.files[PATH]["faeJobBoard.jobs.job(0)#claimant"], "helper:native", "saved helper claim")
+    for _, withGuidance in ipairs({ true, false }) do -- bound: reload with and without guidance
+        local again = withGuidance and resume(w.files) or newWorld(w.files, function() g_localPlayer = nil end)
+        if not withGuidance then start(again) end
+        local job = assert(Board.get(again.mod.state.view.board, "j"))
+        expectEqual(job.state, "open", "job reopened")
+        expectEqual(job.claimant, nil, "nobody holds it")
+        expectHaul(again, 50, 25, 2)
+    end
+end)
+
+case("guidance becomes unavailable during a trip", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    w.mod:update(16)
+    expectEqual(w.onMap, w.hotspot, "marker active")
+    getSplineLength = nil
+    w.mod:update(16)
+    expectEqual(w.onMap, nil, "marker cleaned up")
+    expectEqual(frame(w), "<fae_auto_driving>", "helper line stays without guidance")
+    g_currentMission.aiSystem.activeJobs, w.aiActive = {}, false
+    w.mod:update(16)
+    w.mod:update(3000)
+    local job = assert(Board.get(w.mod.state.view.board, "j"))
+    expectEqual(job.state, "open", "handed back without guidance")
+    expectEqual(job.claimant, nil, "unclaimed")
+    expectEqual(frame(w), "<fae_auto_ended>", "exit reason shown")
+end)
+
+case("guidance raises during a trip", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    w.mod:update(16)
+    local realTick = FaeDriveShell.tick
+    FaeDriveShell.tick = function() error("guidance broke mid-trip") end
+    local ok, problem = pcall(function()
+        g_currentMission.aiSystem.activeJobs, w.aiActive = {}, false
+        for _ = 1, 4 do w.mod:update(1000) end -- bound: four one-second frames
+    end)
+    FaeDriveShell.tick = realTick
+    assert(ok, problem)
+    expectEqual(printed(w, "guidance broke mid-trip"), 1, "logged once")
+    local job = assert(Board.get(w.mod.state.view.board, "j"))
+    expectEqual(job.state, "open", "still polled and handed back")
+    expectEqual(job.claimant, nil, "unclaimed")
+    assert(frame(w):find("<fae_auto_ended>", 1, true), "exit line shown")
+end)
+
+case("AutoShell or HelperDriver not loaded", function()
+    for _, globalName in ipairs({ "FaeAutoShell", "FaeHelperDriver" }) do -- bound: two helper modules
+        loadDrive()
+        local saved = _G[globalName]
+        local w = newWorld(nil, function(world)
+            stubDrive(world)
+            _G[globalName] = nil
+        end)
+        _G[globalName] = saved
+        start(w)
+        expectEqual(printed(w, "AutoShell or HelperDriver is not loaded"), 1, globalName .. " line")
+        expectEqual(w.mod.state.auto, nil, globalName .. " auto nil")
+        local view = w.mod.state.view
+        assert(Board.add(view.board,
+            { id = "j", source = "North", destination = "South", cargo = "Wheat", quantity = 50 }))
+        assert(View.act(view))
+        press(w, "FAE_HELPER")
+        w.mod:update(500)
+        assert(frame(w):find("<fae_drive_to_source>", 1, true), globalName .. " guidance works")
+        expectEqual(w.onMap.name, "North", globalName .. " marker works")
+        boardStillWorks(w)
+    end
+    local realNew = FaeAutoShell.new
+    FaeAutoShell.new = function() return nil, "fae_auto_driver" end
+    local ok, w = pcall(driveWorld)
+    FaeAutoShell.new = realNew
+    assert(ok, w)
+    expectEqual(printed(w, "fae_auto_driver"), 1, "nil reason logged")
+    expectEqual(w.mod.state.auto, nil, "helper off for session")
+    w.mod:update(500)
+    assert(frame(w):find("<fae_drive_to_source>", 1, true), "guidance works on nil auto")
+    boardStillWorks(w)
+end)
+
+case("map closes during a trip", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    w.mod:update(16)
+    expectEqual(w.onMap, w.hotspot, "marker live")
+    w.mod:deleteMap()
+    expectEqual(w.mod.state, nil, "no state left")
+    expectEqual(w.onMap, nil, "marker removed")
+    expectEqual(w.removes, 1, "hotspot removed")
+    expectEqual(w.deletes, 1, "hotspot deleted")
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    expectEqual(frame(w), "", "nothing drawn after close")
+    expectEqual(printed(w, " failed: "), 0, "nothing raised")
 end)
 
 Spec.run()

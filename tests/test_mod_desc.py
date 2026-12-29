@@ -14,6 +14,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 MOD_DESC = ROOT / "mod" / "modDesc.xml"
 SOURCE = ROOT / "lua" / "fae"
 LANGUAGES = ("en", "de")
+LUA_KEYWORDS = frozenset({"and", "or", "not", "true", "false", "nil"})
 
 
 def parse() -> ET.Element:
@@ -29,6 +30,66 @@ def source_files(root: ET.Element) -> list[str]:
 def code_of(path: pathlib.Path) -> str:
     """Return a Lua file without its line comments."""
     return re.sub(r"(?m)--.*$", "", path.read_text(encoding="utf-8"))
+
+
+def prefix_bindings(code: str) -> dict[str, str]:
+    """Return local constant names bound to a fae_*_ key prefix literal."""
+    prefixes: dict[str, str] = {}
+    declarations = re.findall(r"(?m)^\s*local\s+(?!function\b)([A-Za-z_][\w,\s]*)=\s*(.+)$", code)
+    for lhs, rhs in declarations:  # bound: local declarations in file
+        names = [part.strip() for part in lhs.split(",")]
+        values = [part.strip() for part in rhs.split(",")]
+        for name, value in zip(names, values):  # bound: bindings in declaration
+            match = re.fullmatch(r'"(fae_[a-z_]+_)"', value)
+            if match:
+                prefixes[name] = match.group(1)
+    return prefixes
+
+
+def expr_suffixes(expr: str, scope: str) -> set[str]:
+    """Return key suffixes produced by a Lua concatenation or fallback expression in scope."""
+    cleaned = re.sub(r'[~=]=\s*"[^"]*"', "", expr)
+    suffixes = set(re.findall(r'"([a-z_]*[a-z])"', cleaned))
+    unquoted = re.sub(r'"[^"]*"', "", cleaned)
+    idents: list[str] = []
+    for ident in re.findall(r"(?<![.\w])([A-Za-z_]\w*)(?!\w)(?!\s*[.(])", unquoted):  # bound: identifiers in expr
+        if ident not in LUA_KEYWORDS:
+            idents.append(ident)
+    guard_lines: list[str] = []
+    for name in idents:  # bound: non-keyword identifiers in expr
+        guard_lines.extend(re.findall(rf"(?m)^\s*local\s+{re.escape(name)}\s*=[^\n]*", scope))
+    guards = "\n".join(guard_lines)
+    for ident in idents:  # bound: non-keyword identifiers in expr
+        suffixes.update(re.findall(rf'(?<!\.)\b{re.escape(ident)}\s*==\s*"([a-z_]*[a-z])"', guards))
+    return suffixes
+
+
+def lua_keys_in(code: str) -> set[str]:
+    """Return literal and prefix-concatenated fae_ l10n keys referenced by uncommented Lua code."""
+    keys = set(re.findall(r'"(fae_[a-z_]*[a-z])"', code))
+    prefixes = prefix_bindings(code)
+    if not prefixes:
+        return keys
+    scopes = re.findall(r"(?ms)^(?:local\s+)?function\b.*?^end\b", code) or [code]
+    helpers: list[tuple[str, int, str]] = []
+    for block in scopes:  # bound: top-level function scopes
+        header = re.match(r"(?:local\s+)?function\s+([A-Za-z_]\w*)\s*\(([^)]*)\)", block)
+        params = [p.strip() for p in header.group(2).split(",") if p.strip()] if header else []
+        for ident, prefix in prefixes.items():  # bound: prefix bindings in file
+            pattern = rf'\b{re.escape(ident)}\s*\.\.\s*(\([^)]*\)|"[^"]*"|[A-Za-z_]\w*)'
+            for expr in re.findall(pattern, block):  # bound: concatenations in scope
+                if header and expr in params:
+                    helpers.append((header.group(1), params.index(expr), prefix))
+                else:
+                    keys.update(prefix + suffix for suffix in expr_suffixes(expr, block))
+    for block in scopes:  # bound: top-level function scopes
+        body = re.sub(r"^(?:local\s+)?function\s+[^(]*\([^)]*\)", "", block, count=1)
+        for fn_name, index, prefix in helpers:  # bound: prefix helper functions
+            for raw_args in re.findall(rf"\b{re.escape(fn_name)}\s*\(([^()]*)\)", body):  # bound: calls in scope
+                parts = [part.strip() for part in raw_args.split(",")]
+                if index < len(parts):
+                    keys.update(prefix + suffix for suffix in expr_suffixes(parts[index], body))
+    return keys
 
 
 def l10n_names(root: ET.Element) -> list[str]:
@@ -126,23 +187,35 @@ class ModDescTest(unittest.TestCase):
                 self.assertTrue((node.findtext(language) or "").strip(), f"{name} {language}")
 
     def test_every_key_the_lua_asks_for_exists(self) -> None:
-        """Each "fae_..." literal of the Lua files is an l10n entry, without duplicates or unused entries."""
+        """Each literal or concatenated fae_ key of the Lua files is an l10n entry, without duplicates or unused."""
         asked: set[str] = set()
         for path in SOURCE.glob("*.lua"):  # bound: Lua files
-            asked.update(re.findall(r'"(fae_[a-z_]*[a-z])"', code_of(path)))
+            asked.update(lua_keys_in(code_of(path)))
         self.assertIn("fae_title", asked)
         self.assertIn("fae_dialog_title", asked)
         self.assertIn("fae_job", asked)
+        self.assertIn("fae_auto_driving", asked)
+        self.assertIn("fae_auto_ended", asked)
         root = parse()
         texts = l10n_texts(root)
         self.assertEqual(sorted(asked - set(texts)), [])
         self.assertEqual(check_l10n_entries(root, asked), [])
         self.assertEqual(texts["fae_job"].findtext("en"), "job")
         self.assertEqual(texts["fae_job"].findtext("de"), "Auftrag")
+        snippet = (
+            'local AUTO = "fae_auto_"\n'
+            "local function reason(d, fb)\n    return AUTO .. fb\nend\n"
+            'local function run(s)\n    local ok = s == "ended"\n'
+            '    return AUTO .. (s == "skip" and "idle" or "busy"), reason(s, ok and s or "poll")\nend\n'
+        )
+        collected = lua_keys_in(snippet)
+        self.assertEqual(collected, {"fae_auto_idle", "fae_auto_busy", "fae_auto_ended", "fae_auto_poll"})
         duplicate = ET.fromstring('<modDesc><l10n><text name="fae_a"/><text name="fae_a"/></l10n></modDesc>')
         self.assertIn("duplicate l10n entry: fae_a", check_l10n_entries(duplicate, {"fae_a"}))
         unused = ET.fromstring('<modDesc><l10n><text name="fae_unused"/></l10n></modDesc>')
         self.assertIn("unused l10n entry: fae_unused", check_l10n_entries(unused, set()))
+        unused_auto = ET.fromstring('<modDesc><l10n><text name="fae_auto_unused"/></l10n></modDesc>')
+        self.assertIn("unused l10n entry: fae_auto_unused", check_l10n_entries(unused_auto, collected))
 
     def test_board_dialog_loads_between_board_view_and_fae_mod(self) -> None:
         """BoardDialog.lua loads after BoardView.lua and before FaeMod.lua, and names no game globals."""

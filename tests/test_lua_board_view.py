@@ -50,6 +50,9 @@ VIEW_MUTANTS = (
      'if removed == nil then\n        return nil, "fae_reason_view"'),
     ("singular used for 0", '#jobs == 1 and "fae_job"', '#jobs <= 1 and "fae_job"'),
     ("plural used for 1", '#jobs == 1 and "fae_job"', 'false and "fae_job"'),
+    ("helper claimant untranslated", 'elseif string.sub(claimant, 1, #HELPER) == HELPER then', "elseif false then"),
+    ("helper matched past prefix", "string.sub(claimant, 1, #HELPER) == HELPER",
+     "string.find(claimant, HELPER, 1, true) ~= nil"),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -81,6 +84,8 @@ VIEW_CASES = {
     "refusal of clear replaced": "clear passes a refusal of the board on as its own text",
     "singular used for 0": "title uses singular for one job and plural for zero and two",
     "plural used for 1": "title uses singular for one job and plural for zero and two",
+    "helper claimant untranslated": "board row and text line translate a helper claimant prefix only",
+    "helper matched past prefix": "board row and text line translate a helper claimant prefix only",
 }
 
 

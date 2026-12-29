@@ -44,6 +44,7 @@ local STEP_KEYS = {
 local MAX_NUMBER = JobBoard.MAX_NUMBER
 --- Private key that marks a table as a view made by this module.
 local VIEW = {}
+local HELPER = "helper:"
 
 --- Return nil when `view` is a view made by `new`, else the reason key.
 local function viewProblem(view)
@@ -376,11 +377,13 @@ function BoardView.text(reason, translate)
     return reason
 end
 
---- Return one job's fields as strings: cargo, quantity, source, destination, state and claimant.
+--- Return one job's fields as strings, translating the player and any helper: claimant.
 local function jobRow(view, job, translate)
     local claimant = job.claimant or "-"
     if job.claimant == view.claimant then
         claimant = BoardView.text("fae_claimant_player", translate)
+    elseif string.sub(claimant, 1, #HELPER) == HELPER then
+        claimant = BoardView.text("fae_claimant_helper", translate)
     end
     return {
         cargo = job.cargo,

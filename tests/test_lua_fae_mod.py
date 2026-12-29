@@ -33,7 +33,8 @@ MOD_MUTANTS = (
     ("marker left on deleteMap", "        guarded(MARKER, removeMarker, state)\n", ""),
     ("milliseconds taken as seconds", "dt / 1000", "dt"),
     ("marker never moved", "target ~= state.target", "state.target == nil"),
-    ("guidance over board", "state.drive and not state.view.open", "state.drive"),
+    ("guidance over board", "        if not state.view.open then\n            local lines",
+     "        if true then\n            local lines"),
     ("update flood", " or what == UPDATING", ""),
     ("missing spline name ignored", '        and present(getSplineLength, "getSplineLength", what)\n', ""),
     ("marker failure retried", "not state.markerOff and target ~= state.target", "target ~= state.target"),
@@ -48,12 +49,12 @@ MOD_MUTANTS = (
     ("refused key unreported", "if registered == false then", "if false then"),
     ("unknown result reported as refusal", "if registered == false then", "if registered ~= true then"),
     ("refused key reported every time", "        Mod.reported[seen] = true\n", ""),
-    ("own context opened", "    for _, action in ipairs(ACTIONS) do -- bound: seven actions\n",
+    ("own context opened", "    for _, action in ipairs(ACTIONS) do -- bound: eight actions\n",
      "    binding:beginActionEventsModification(nil)\n"
-     "    for _, action in ipairs(ACTIONS) do -- bound: seven actions\n"),
-    ("registration context closed", '    for _, action in ipairs(ACTIONS) do -- bound: seven actions\n',
+     "    for _, action in ipairs(ACTIONS) do -- bound: eight actions\n"),
+    ("registration context closed", '    for _, action in ipairs(ACTIONS) do -- bound: eight actions\n',
      '    binding:endActionEventsModification()\n'
-     '    for _, action in ipairs(ACTIONS) do -- bound: seven actions\n'),
+     '    for _, action in ipairs(ACTIONS) do -- bound: eight actions\n'),
     ("events outlive the game's removal", "registerActionEvent(name, component,", "registerActionEvent(name, Mod,"),
     ("absent input binding raises", "    if binding == nil then\n", "    if false then\n"),
     ("absent registration call unguarded",
@@ -165,12 +166,52 @@ MOD_MUTANTS = (
     ("pending notice omitted from dialog", "openDialog(Mod.state, notice)", "openDialog(Mod.state, nil)"),
     ("dialog title keeps plural", 'word or BoardView.text("fae_jobs", translate)',
      'BoardView.text("fae_jobs", translate)'),
-    ("visibility swapped", 'binding:setActionEventTextVisibility(eventId, name == "FAE_BOARD_TOGGLE")',
-     'binding:setActionEventTextVisibility(eventId, name ~= "FAE_BOARD_TOGGLE")'),
+    ("visibility swapped",
+     'binding:setActionEventTextVisibility(eventId, name == "FAE_BOARD_TOGGLE" or name == "FAE_HELPER")',
+     'binding:setActionEventTextVisibility(eventId, name ~= "FAE_BOARD_TOGGLE" and name ~= "FAE_HELPER")'),
     ("refused key still sets visibility", "elseif canHide and eventId ~= nil then",
      "end\n            if canHide and eventId ~= nil then"),
     ("text board hides key help", "local menu = Mod.state ~= nil and Mod.state.dialog ~= nil", "local menu = true"),
     ("notice dropped on first press", "            Mod.state.unreadNotice = true\n", ""),
+    ("restore skipped", "if not AutoShell or not HelperDriver then",
+     "if not guidanceAvailable() or not AutoShell or not HelperDriver then"),
+    ("polling skipped without guidance",
+     "        if state.auto then\n            AutoShell.tick(state.auto, nil, state.view.claimant, seconds)\n"
+     "        end\n", ""),
+    ("player's vehicle used during a trip", "return (auto and AutoShell.vehicle(auto)) or playerVehicle()",
+     "return playerVehicle()"),
+    ("helper's vehicle offered at toggle",
+     "AutoShell.toggle(state.auto, state.drive, state.view.claimant, playerVehicle())",
+     "AutoShell.toggle(state.auto, state.drive, state.view.claimant, AutoShell.vehicle(state.auto))"),
+    ("menu check removed",
+     '    if name == "FAE_HELPER" then\n        if guiBlocksToggle() then\n            return\n        end\n',
+     '    if name == "FAE_HELPER" then\n'),
+    ("direct DriveShell.tick kept besides AutoShell.tick",
+     "    if state.auto then\n"
+     "        AutoShell.tick(state.auto, state.drive, state.view.claimant, seconds)\n"
+     "    else\n"
+     "        DriveShell.tick(state.drive, state.view.board, state.view.claimant, seconds)\n"
+     "    end",
+     "    if state.auto then\n"
+     "        AutoShell.tick(state.auto, state.drive, state.view.claimant, seconds)\n"
+     "    end\n"
+     "    DriveShell.tick(state.drive, state.view.board, state.view.claimant, seconds)"),
+    ("live fields filled only at load",
+     "    state.auto, state.helper = auto, helper\n"
+     "end\n\n"
+     "local function toggleHelper(state)\n"
+     "    if not state or not state.view or not state.auto then\n"
+     "        return\n"
+     "    end\n"
+     "    fillHelper(state.helper)",
+     "    fillHelper(helper)\n"
+     "    state.auto, state.helper = auto, helper\n"
+     "end\n\n"
+     "local function toggleHelper(state)\n"
+     "    if not state or not state.view or not state.auto then\n"
+     "        return\n"
+     "    end"),
+    ("line drawn over the first guidance line", "y = TEXT_Y - #lines * TEXT_STEP,", "y = TEXT_Y,"),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -295,6 +336,14 @@ MOD_CASES = {
     "text board hides key help": "key help shows only the open key when the menu dialog is in use",
     "notice dropped on first press":
         "unread board toggle hides and shows the notice again while keeping the board off",
+    "restore skipped": "save while the helper drives, load again",
+    "polling skipped without guidance": "guidance becomes unavailable during a trip",
+    "player's vehicle used during a trip": "player leaves the vehicle, helper keeps driving",
+    "helper's vehicle offered at toggle": "hand over in the vehicle",
+    "menu check removed": "key on foot, without a job, with a menu open, with no view",
+    "direct DriveShell.tick kept besides AutoShell.tick": "player leaves the vehicle, helper keeps driving",
+    "live fields filled only at load": "hand over in the vehicle",
+    "line drawn over the first guidance line": "hand over in the vehicle",
 }
 
 # Each mutant plants one defect in BoardDialog.lua the spec must catch: (name, original text, replacement).
