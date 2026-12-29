@@ -159,10 +159,30 @@ ROAD_MUTANTS = (
         "shown(missing)",
         "tostring(missing)",
     ),
+    ("hidden route keys ignored", "for _ in pairs(route.edges) do", "for _ = 1, #route.edges do"),
+    ("negative remainder allowed", "if travelled > route.length then", "if false then"),
+    ("equal parallel edge replaces the first", "cost < best[edge.to]", "cost <= best[edge.to]"),
+    ("closed roads allowed in search", "if usable(edge, vehicle) and not done",
+     "if vehicle.width <= edge.width and vehicle.height <= edge.height and not done"),
+    ("earlier revision accepted after an edit", "edge.revision ~= route.revisions[id]",
+     "edge.revision ~= route.revisions[id] and not usable(edge, route)"),
+    ("replan keeps the old start", "from = edge.from, to = route.to", "from = route.from, to = route.to"),
+    ("loop back to the start loses its tail", "ipairs(rest.edges)",
+     "ipairs(edge.from == route.to and {} or rest.edges)"),
+    ("progress stops at the graph edge count", "for index = 1, #route.edges do",
+     "for index = 1, math.min(graph.edgeCount, #route.edges) do"),
+    ("progress rounds down partial metres", "travelled = travelled + metres",
+     "travelled = travelled + math.floor(metres)"),
+    ("width admits the next double", "vehicle.width <= edge.width", "vehicle.width <= edge.width + 1e-15"),
+    ("height admits the next double", "vehicle.height <= edge.height", "vehicle.height <= edge.height + 1e-15"),
+    ("node retains caller position", "graph.nodes[id] = { east = position.east, north = position.north }",
+     "graph.nodes[id] = position"),
 )
 
 # Defects only a runtime with an integer subtype shows.
 ROAD_LUA54_MUTANTS = (
+    ("integer search cost wraps", "local cost = entry.cost + edge.length",
+     "local cost = entry.cost + (math.tointeger(edge.length) or edge.length)"),
     ("integer edge length", "length = spec.length + 0.0,", "length = spec.length,"),
     ("integer changed length", "= fields.length + 0.0, fields.width", "= fields.length, fields.width"),
     ("integer travelled metres", "local travelled = 0.0", "local travelled = 0"),
@@ -170,6 +190,32 @@ ROAD_LUA54_MUTANTS = (
 
 # The spec case each planted defect must fail.
 ROAD_CASES = {
+    "hidden route keys ignored":
+        "checkRoute and progress refuse edge ids hidden outside a dense list",
+    "negative remainder allowed":
+        "progress refuses travel beyond the recorded length on a rebuilt map",
+    "equal parallel edge replaces the first":
+        "route improves the goal past stale parallel roads, a dead end and a cycle",
+    "closed roads allowed in search":
+        "route matches exhaustive walks with closures and vehicle limits",
+    "earlier revision accepted after an edit":
+        "only routes using an old revision fail after closing, reopening and editing a road",
+    "replan keeps the old start":
+        "a second closure behind allows replanning and one ahead can require manual guidance",
+    "loop back to the start loses its tail":
+        "replan can return through the start but cannot drive its first edge twice",
+    "progress stops at the graph edge count":
+        "progress uses the first occurrence in a long caller-supplied walk and checks the tail",
+    "integer search cost wraps":
+        "integer and float roads choose the same path and revisions across a large sum",
+    "progress rounds down partial metres":
+        "progress conserves rounded lengths at every joint and through the last metre",
+    "width admits the next double":
+        "one double above either clearance excludes the bridge from planning and replanning",
+    "height admits the next double":
+        "one double above either clearance excludes the bridge from planning and replanning",
+    "node retains caller position":
+        "caller edits to inputs, copies and plans leave the graph and other plans intact",
     "heap never sifts down":
         "route finds the shortest road in graphs with many branches of different lengths",
     "heap compares the left child only":

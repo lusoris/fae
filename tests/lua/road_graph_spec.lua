@@ -734,4 +734,302 @@ case("roads of the largest integer length do not wrap", function()
     end
 end)
 
+--- Return the minimum length of all fitting walks from A to first arrival at E, or nil if unreachable.
+-- Four edges suffice for a shortest path on these five nodes.
+local function shortestWalk(edges, vehicle)
+    local walks, best = { { node = "A", length = 0 } }, nil
+    for _ = 1, 4 do -- bound: four edges per walk
+        local longer = {}
+        for _, walk in ipairs(walks) do -- bound: at most 3^3 prefixes
+            for _, edge in pairs(edges) do -- bound: fifteen edges, three from each node
+                if edge.from == walk.node and not edge.closed and edge.width >= vehicle.width
+                    and edge.height >= vehicle.height then
+                    local length = walk.length + edge.length
+                    if edge.to == "E" then
+                        best = math.min(best or length, length)
+                    else
+                        longer[#longer + 1] = { node = edge.to, length = length }
+                    end
+                end
+            end
+        end
+        walks = longer
+    end
+    return best
+end
+
+--- Check the returned chain against the input roads, independently of checkRoute and the graph's edge copies.
+local function checkWalk(route, edges, vehicle, best)
+    local node, length = "A", 0
+    for _, id in ipairs(route.edges) do -- bound: edges of the returned path
+        local edge = assert(edges[id])
+        expectEqual(edge.from, node, id .. " joins")
+        expectEqual(not edge.closed and edge.width >= vehicle.width and edge.height >= vehicle.height, true, id)
+        expectEqual(route.revisions[id], edge.revision, id .. " revision")
+        node, length = edge.to, length + edge.length
+    end
+    expectEqual(node, "E", "goal")
+    expectEqual(length, best, "shortest fitting walk")
+    expectEqual(route.length, length, "recorded length")
+end
+
+case("route matches exhaustive walks with closures and vehicle limits", function()
+    local seed, found = 157, 0
+    local function draw(max)
+        seed = (seed * 16807) % 2147483647
+        return math.floor(seed * max / 2147483647) + 1
+    end
+    local nodes = { "A", "B", "C", "D", "E" }
+    for number = 1, 48 do -- bound: 48 seeded graphs
+        local graph, edges = lengthGraph(nodes, {}), {}
+        for index, from in ipairs(nodes) do -- bound: five nodes
+            for slot = 1, 3 do -- bound: three outgoing roads
+                local id, to = from .. slot, nodes[(index - 1 + draw(4)) % 5 + 1]
+                local edge = { id = id, from = from, to = to, length = draw(12), width = draw(4), height = draw(4) }
+                edge.revision = assert(Roads.addEdge(graph, edge))
+                edge.closed = draw(4) == 1
+                if edge.closed then
+                    edge.revision = assert(Roads.closeEdge(graph, id))
+                end
+                edges[id] = edge
+            end
+        end
+        local vehicle = { width = draw(3), height = draw(3) }
+        local best = shortestWalk(edges, vehicle)
+        local route, reason = Roads.route(graph, "A", "E", vehicle)
+        if best then
+            checkWalk(assert(route, reason), edges, vehicle, best)
+            expectEqual(path(assert(Roads.route(graph, "A", "E", vehicle))), path(route), "repeat " .. number)
+            found = found + 1
+        else
+            expectRefused("no route from A to E", route, reason)
+        end
+    end
+    expectEqual(found > 0 and found < 48, true, "both reachable and unreachable goals")
+end)
+
+case("route improves the goal past stale parallel roads, a dead end and a cycle", function()
+    local graph = lengthGraph({ "A", "B", "C", "D" }, {
+        { "direct", "A", "C", 20 }, { "slow", "A", "B", 4 }, { "fast", "A", "B", 2 },
+        { "tie", "A", "B", 2 }, { "dead", "A", "D", 1 }, { "back", "B", "A", 1 },
+        { "reverse", "B", "A", 3 }, { "finish", "B", "C", 5 },
+    })
+    local route = assert(Roads.route(graph, "A", "C", CAR))
+    expectEqual(path(route), "fast,finish", "first minimum wins")
+    expectEqual(route.length, 7, "improved cost")
+    expectEqual(path(assert(Roads.route(graph, "B", "A", CAR))), "back", "reverse direction")
+    assert(Roads.closeEdge(graph, "fast"))
+    expectEqual(path(assert(Roads.route(graph, "A", "C", CAR))), "tie,finish", "parallel road still open")
+end)
+
+case("only routes using an old revision fail after closing, reopening and editing a road", function()
+    local graph, old = plannedRoute()
+    assert(Roads.closeEdge(graph, "e2"))
+    local detour = assert(Roads.route(graph, "A", "C", CAR))
+    assert(Roads.reopenEdge(graph, "e2"))
+    local middle = assert(Roads.route(graph, "A", "C", CAR))
+    assert(Roads.changeEdge(graph, "e2", { length = 105 }))
+    local new = assert(Roads.route(graph, "A", "C", CAR))
+    expectRefused("edge e2 changed since the route was planned (revision 7, route has 2)", Roads.checkRoute(graph, old))
+    expectRefused("edge e2 changed since the route was planned (revision 7, route has 6)",
+        Roads.checkRoute(graph, middle))
+    expectEqual(Roads.checkRoute(graph, detour), true, "unused road")
+    expectEqual(Roads.checkRoute(graph, new), true, "current revision")
+    expectEqual(new.length, 205, "edited road")
+    expectRefused("finite numbers", Roads.changeEdge(graph, "e2", { width = 1, height = false, length = 110 }))
+    expectEqual(graph.revision, 7, "failed edit costs no revision")
+    expectEqual(Roads.checkRoute(graph, new), true, "no partial width change")
+    expectEqual(assert(Roads.edge(graph, "e2")).length, 105, "no partial length change")
+end)
+
+case("a second closure behind allows replanning and one ahead can require manual guidance", function()
+    for _, closed in ipairs({ "e1", "e4" }) do -- bound: behind and ahead of e5
+        local graph = turnOffGraph()
+        local route = assert(Roads.route(graph, "A", "C", CAR))
+        assert(Roads.closeEdge(graph, "e2"))
+        local first = assert(Roads.replan(graph, route, "e1", 100))
+        assert(Roads.closeEdge(graph, closed))
+        expectRefused("edge " .. closed .. " changed", Roads.checkRoute(graph, first))
+        if closed == "e1" then
+            local second = assert(Roads.replan(graph, first, "e5", 0))
+            expectEqual(path(second), "e5,e4", "drop the closed road behind")
+            expectEqual(second.length, 180, "start at the current edge")
+            expectEqual(Roads.checkRoute(graph, second), true, "second plan holds")
+        else
+            expectRefused("manual guidance: no route from D to C", Roads.replan(graph, first, "e5", 60))
+        end
+    end
+end)
+
+--- Return a graph with a two-edge loop through A and a single exit from A to C.
+local function loopGraph()
+    return lengthGraph({ "A", "B", "C" },
+        { { "ab", "A", "B", 2 }, { "ba", "B", "A", 3 }, { "ac", "A", "C", 4 } })
+end
+
+case("replan can return through the start but cannot drive its first edge twice", function()
+    local graph = loopGraph()
+    local goal = assert(Roads.route(graph, "A", "C", CAR))
+    local home = assert(Roads.route(graph, "B", "A", CAR))
+    for _, driven in ipairs({ 0, 2 }) do -- bound: both ends of ab
+        local fresh = assert(Roads.replan(graph, goal, "ab", driven))
+        expectEqual(path(fresh), "ab,ba,ac", "return to A without repeating ab")
+        expectEqual(fresh.length, 9, "each leg once")
+        expectEqual(fresh.revisions.ab, 1, "current edge revision")
+        expectEqual(Roads.checkRoute(graph, fresh), true, "all legs hold")
+        expectEqual(assert(Roads.progress(graph, fresh, "ab", driven)).remaining, 9 - driven, "on ab")
+        expectEqual(assert(Roads.progress(graph, fresh, "ac", 0)).travelled, 5, "back at A")
+        local loop = assert(Roads.replan(graph, home, "ab", driven))
+        expectEqual(path(loop), "ab,ba", "goal is the start of ab")
+        expectEqual(loop.from, loop.to, "same endpoints with edges")
+        expectEqual(Roads.checkRoute(graph, loop), true, "closed walk holds")
+        expectEqual(assert(Roads.progress(graph, loop, "ba", 3)).remaining, 0, "back home")
+        local last = assert(Roads.replan(graph, loop, "ba", 0))
+        expectEqual(path(last), "ba", "on the road ending at the goal")
+    end
+end)
+
+case("progress uses the first occurrence in a long caller-supplied walk and checks the tail", function()
+    local graph, laps = loopGraph(), 4096
+    local goal = assert(Roads.route(graph, "A", "C", CAR))
+    local route = assert(Roads.replan(graph, goal, "ab", 0))
+    for i = 1, laps do -- bound: 4096 laps supplied by the caller
+        route.edges[2 * i - 1], route.edges[2 * i] = "ab", "ba"
+    end
+    route.edges[2 * laps + 1], route.length = "ac", laps * 5 + 4
+    expectEqual(Roads.checkRoute(graph, route), true, "repeated joined edges")
+    expectEqual(assert(Roads.progress(graph, route, "ab", 1)).travelled, 1, "first occurrence")
+    expectEqual(assert(Roads.progress(graph, route, "ac", 4)).remaining, 0, "all occurrences counted")
+    assert(Roads.changeEdge(graph, "ac", { length = 5 }))
+    expectRefused("edge ac changed", Roads.progress(graph, route, "ab", 0))
+    assert(Roads.closeEdge(graph, "ab"))
+    expectRefused("edge ab changed", Roads.checkRoute(graph, route))
+end)
+
+case("checkRoute and progress refuse edge ids hidden outside a dense list", function()
+    local graph, route = plannedRoute()
+    for _, key in ipairs({ 10000, 0, -1, 1.5, "extra", hostileTables()[1] }) do -- bound: six invalid indices
+        route.edges[key] = "e3"
+        expectRefused("route edges must be a dense list", Roads.checkRoute(graph, route))
+        expectRefused("route edges must be a dense list", Roads.progress(graph, route, "e1", 0))
+        route.edges[key] = nil
+    end
+    route.edges = { [1] = "e1", [3] = "e2" }
+    expectRefused("route edges must be a dense list", Roads.checkRoute(graph, route))
+    expectRefused("route edges must be a dense list", Roads.progress(graph, route, "e1", 0))
+    route.edges = { "e1", "e2", "e1" }
+    expectRefused("edge e1 does not start", Roads.checkRoute(graph, route))
+end)
+
+case("progress refuses travel beyond the recorded length on a rebuilt map", function()
+    local graph = assert(straightRoad(10))
+    local route = assert(Roads.route(graph, "A", "C", CAR))
+    local fresh = assert(Roads.replan(graph, route, "e1", 0))
+    for _, length in ipairs({ 20, 1e308 }) do -- bound: a longer road and a sum that overflows
+        local rebuilt = assert(straightRoad(length))
+        for _, plan in ipairs({ route, fresh }) do -- bound: two plans with matching ids and revisions
+            expectEqual(Roads.checkRoute(rebuilt, plan), true, "same map and revisions")
+            expectRefused("travelled metres exceed route length", Roads.progress(rebuilt, plan, "e2", length))
+            expectEqual(assert(Roads.progress(graph, plan, "e2", 10)).remaining, 0, "original plan holds")
+        end
+    end
+end)
+
+case("progress conserves rounded lengths at every joint and through the last metre", function()
+    local graph = lengthGraph({ "A", "B", "C", "D", "E" }, {
+        { "ab", "A", "B", 0.1 }, { "bc", "B", "C", 0.2 }, { "cd", "C", "D", 0.3 }, { "de", "D", "E", 1.1 },
+    })
+    local route = assert(Roads.route(graph, "A", "E", CAR))
+    local fresh = assert(Roads.replan(graph, route, "ab", 0.1))
+    for _, plan in ipairs({ route, fresh }) do -- bound: planned and replanned
+        local function check(id, offset, expected)
+            local place = assert(Roads.progress(graph, plan, id, offset))
+            expectEqual(place.travelled, expected, "travelled on " .. id)
+            expectEqual(place.remaining >= 0, true, "nonnegative remainder")
+            local errorMetres = math.abs(place.travelled + place.remaining - plan.length)
+            expectEqual(errorMetres <= plan.length * 1e-9, true, "length conserved")
+        end
+        local sum = 0
+        for _, id in ipairs(plan.edges) do -- bound: four edges
+            local length = assert(Roads.edge(graph, id)).length
+            check(id, 0, sum)
+            if id == "de" then
+                check(id, length - 1, sum + (length - 1))
+                check(id, 1, sum + 1)
+            end
+            sum = sum + length
+            check(id, length, sum)
+        end
+        expectEqual(sum, plan.length, "whole road")
+        expectEqual(assert(Roads.progress(graph, plan, "de", 1.1)).remaining, 0, "finish")
+    end
+end)
+
+case("one double above either clearance excludes the bridge from planning and replanning", function()
+    local graph = bridgeGraph()
+    local exact = assert(Roads.route(graph, "A", "C", { width = 3.5, height = 4 }))
+    expectEqual(path(assert(Roads.replan(graph, exact, "e2", 0))), "e2", "equal limits")
+    local over = { { width = 3.5 + 2 ^ -51, height = 4 }, { width = 3.5, height = 4 + 2 ^ -50 } }
+    for _, vehicle in ipairs(over) do -- bound: next double above each limit
+        local detour = assert(Roads.route(graph, "A", "C", vehicle))
+        expectEqual(path(detour), "e3,e4", "bridge excluded")
+        expectRefused("manual guidance: edge e2 is closed or does not fit", Roads.replan(graph, detour, "e2", 0))
+        exact.width, exact.height = vehicle.width, vehicle.height
+        expectRefused("edge e2 is closed or does not fit", Roads.checkRoute(graph, exact))
+    end
+end)
+
+case("caller edits to inputs, copies and plans leave the graph and other plans intact", function()
+    local graph, position = assert(Roads.new("map-1")), at(0, 0)
+    assert(Roads.addNode(graph, "A", position))
+    position.east = 100
+    assert(Roads.addNode(graph, "B", at(10, 0)))
+    local spec = { id = "ab", from = "A", to = "B", length = 10, width = 3, height = 4 }
+    assert(Roads.addEdge(graph, spec))
+    spec.length, spec.from, spec.width = 100, "B", 1
+    local changes = { length = 11, height = 3 }
+    assert(Roads.changeEdge(graph, "ab", changes))
+    changes.length, changes.height = 30, 1
+    local vehicle = { width = 2, height = 3 }
+    local route = assert(Roads.route(graph, "A", "B", vehicle))
+    local other = assert(Roads.route(graph, "A", "B", vehicle))
+    local fresh = assert(Roads.replan(graph, route, "ab", 1))
+    local copy = assert(Roads.edge(graph, "ab"))
+    copy.closed, copy.revision, copy.length = true, 99, 1
+    vehicle.height, route.edges[1], route.revisions.ab, route.width = 9, "bad", 0, 10
+    expectEqual(path(fresh), "ab", "replan owns its edges")
+    expectEqual(Roads.checkRoute(graph, fresh), true, "replan owns its revisions")
+    fresh.edges[1], fresh.revisions.ab = "bad", 0
+    expectEqual(Roads.checkRoute(graph, other), true, "independent route")
+    expectEqual(other.height, 3, "vehicle copied")
+    expectEqual(other.length, 11, "edit copied")
+    expectEqual(assert(Roads.route(graph, "A", "B", CAR)).length, 11, "graph unchanged")
+end)
+
+case("integer and float roads choose the same path and revisions across a large sum", function()
+    if not math.type then
+        return -- Lua 5.1 and LuaJIT have no integer subtype.
+    end
+    local function plan(unit)
+        local leg = 5000000000000000000 * unit
+        local graph = lengthGraph({ "A", "B", "C" },
+            { { "ab", "A", "B", leg }, { "bc", "B", "C", leg }, { "ac", "A", "C", leg } })
+        assert(Roads.changeEdge(graph, "ac", { length = leg + 1024 * unit }))
+        local vehicle = { width = 3 * unit, height = 5 * unit }
+        local route = assert(Roads.route(graph, "A", "C", vehicle))
+        return route, assert(Roads.replan(graph, route, "ab", leg))
+    end
+    local integer, via = plan(1)
+    local float, other = plan(1.0)
+    expectEqual(path(integer), "ac", "no overflowing shortcut")
+    expectEqual(path(via), "ab,bc", "forced first edge")
+    for _, pair in ipairs({ { integer, float }, { via, other } }) do -- bound: two route pairs
+        expectEqual(path(pair[1]), path(pair[2]), "same edges")
+        expectEqual(pair[1].length, pair[2].length, "same length")
+        for _, id in ipairs(pair[1].edges) do -- bound: at most two edges
+            expectEqual(pair[1].revisions[id], pair[2].revisions[id], id .. " revision")
+        end
+    end
+end)
+
 Spec.run()
