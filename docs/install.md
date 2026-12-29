@@ -3,10 +3,11 @@
 FAE adds a job board to Farming Simulator 25. You write down a transport job,
 claim it, do it yourself and tick it off. The board is saved with your game.
 
-**Not proven yet:** no one has loaded the packaged mod in the game so far, so it
-is not proven on version 1.26, the one it is written for. The open check is
-[issue 237](https://github.com/lusoris/fae/issues/237). Make a copy of your
-savegame before you try it.
+In a new
+single-player career on FS25 1.26.0.0, the game loaded the packaged mod
+and restored a job after saving and reloading. Back up your save before trying it.
+[Issue 237](https://github.com/lusoris/fae/issues/237) records the test results.
+[Issue 253](https://github.com/lusoris/fae/issues/253) tracks further input and recovery checks.
 
 ## What you need
 
@@ -18,68 +19,42 @@ Consoles are not supported: they take mods only from the publisher's ModHub.
 
 ## Install
 
-1. Download `FS25_FAE.zip` from the
-   [releases page](https://github.com/lusoris/fae/releases). Do not unpack it
-   and do not rename it: the game takes the mod's name from the file name.
-2. Put the file in the game's `mods` folder. On Windows that is
-   `Documents\My Games\FarmingSimulator2025\mods`. On Linux with Steam and
-   Proton the same path lies inside the game's Proton prefix.
-3. Start the game, open your savegame and tick **FAE Job Board** in the list
-   of mods.
+1. [Download `FS25_FAE.zip` for version 0.1.0](https://github.com/lusoris/fae/releases/download/v0.1.0/FS25_FAE.zip)
+   or [build from source](#build-from-source).
+2. Copy `FS25_FAE.zip` into the game's `mods` folder. Keep the name and leave
+   the ZIP packed. On Windows, use `Documents\My Games\FarmingSimulator2025\mods`.
+   On Linux with Steam and Proton, use the same path inside the game's Proton
+   prefix.
+3. Start the game, open a copy of your savegame and tick **FAE Job Board**
+   (**FAE Auftragstafel** in German) in the list of mods.
 
-To check that the download is complete, compare its SHA-256 with the line for
-`FS25_FAE.zip` in `SHA256SUMS` on the same release.
+To verify a download, compare the SHA-256 of `FS25_FAE.zip` with its entry
+in `SHA256SUMS` on the same release.
 
-## Use the board
+## Build from source
 
-| Key | What it does |
-| --- | --- |
-| Left Ctrl + J | Open or close the board |
-| Left Ctrl + Up / Down | Choose a job |
-| Left Ctrl + N | Add a job: cargo, quantity, source, destination |
-| Left Ctrl + Enter | Next step for the chosen job: claim, start, finish |
-| Left Ctrl + Backspace | Hand the job back, so it is open again |
-| Left Ctrl + Delete | Remove all finished jobs |
+To build the mod yourself, use Git and Python 3.10 or later in a clean checkout.
 
-You can change the keys, or put them on a gamepad or wheel, in the game's
-control settings.
+```bash
+git clone --depth 1 https://github.com/lusoris/fae.git
+cd fae
+python3 tools/release_pack/pack.py --out dist
+```
 
-Type quantities without a thousands separator: `18000`, not `18.000`, which is
-read as 18. The first job step after adding is to claim it; all keys except
-Left Ctrl + J work only while the board is open.
+This build has been run on Linux only so far, not yet on Windows.
 
-The board is a list you keep by hand. It does not drive, does not check what
-you loaded and does not pay you.
+If you build a second time in the same checkout, delete the `dist` folder
+first: the packer refuses a non-empty output folder or extra untracked files in
+the checkout.
 
-## Save and load
+The command creates `dist/FS25_FAE.zip` (alongside a source archive, a manifest
+copy and `SHA256SUMS`). Continue with [installation step 2](#install).
 
-The board is stored as `faeJobBoard.xml` in the savegame folder when you save
-the game. A second file beside it, `faeJobBoardPrevious.xml`, keeps the board
-of the save before.
+## Next steps
 
-If `faeJobBoard.xml` is missing or damaged, the mod loads the board from the
-second file, if that one can be read. Check the jobs: the last changes may be
-gone.
-
-A board file whose content does not match the checksum stored in it counts as
-damaged. So a file you edit by hand is refused, or replaced by the second one.
-
-If a saved board is there and neither file can be read, or if
-`faeJobBoard.xml` comes from a newer version of the mod, the board stays closed
-for that session and the mod writes over neither file. The game itself may
-remove them when it saves. So copy `faeJobBoard.xml` and
-`faeJobBoardPrevious.xml` out of the savegame folder before the game saves
-again, then leave without saving; `log.txt` names the reason.
-
-The mod also says this in one line on the screen, above the place of the board,
-also while the board is closed. There are four such lines: the board was not
-saved with this game, the board cannot be saved in this session, the saved
-board was not read, or the board of the save before was loaded. Left Ctrl + J
-hides the line. You may only see it after the menu closes, so save, return to
-the game, look, and only then leave.
-
-The board holds 256 jobs at once; finished jobs can be cleared as often as you
-like.
+- Step-by-step walkthrough and default keys: [Guide](guide.md).
+- Full key rules, job states, limits, save files, on-screen notices and log
+  lines: [Reference](reference.md).
 
 ## Update
 
@@ -94,7 +69,9 @@ drop the jobs on the board, so copy your savegame first if you want to keep them
 ## When something goes wrong
 
 Open `log.txt` in the folder that holds the `mods` folder and look for lines
-that start with `FAE:`. `FAE: job board ready` means the mod is running. A
-`FAE: the key for ...` line means that key is probably taken; change it in the game's
-control settings. Report problems in the
-[issue list](https://github.com/lusoris/fae/issues) with those lines.
+that start with `FAE:`. `FAE: job board ready, 0 jobs` (with your job count)
+means the mod is running. A `FAE: the key for ...` line means that key is
+probably taken; change it in the game's control settings. Every screen notice
+and log message is listed in the [Reference](reference.md#log-lines). Report
+problems in the [issue list](https://github.com/lusoris/fae/issues) with those
+lines.

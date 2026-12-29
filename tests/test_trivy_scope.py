@@ -163,13 +163,20 @@ class TrivyScopeTests(unittest.TestCase):
         self.assertEqual(scan.lock_faults(tracked | {extra}, tracked | {extra}), [extra])
 
     def test_consumed_repository_locks_pass(self) -> None:
-        """Check the two repository pip locks and skip the Trivy step with no pip install."""
-        locks = {".config/semgrep/requirements.txt", ".config/reuse/requirements.txt"}
+        """Check the three repository workflow pip locks and skip the Trivy step with no pip install."""
+        locks = {
+            ".config/docs/requirements.txt",
+            ".config/reuse/requirements.txt",
+            ".config/semgrep/requirements.txt",
+        }
         tracked = locks | {
-            ".github/workflows/semgrep.yml", ".github/workflows/reuse.yml", ".github/workflows/trivy.yml",
+            ".github/workflows/pages.yml",
+            ".github/workflows/reuse.yml",
+            ".github/workflows/semgrep.yml",
+            ".github/workflows/trivy.yml",
         }
         self.assertTrue(scan.consumer_locks_ok(ROOT, tracked, locks))
-        # Neither of the two workflow locks may be absent from the pip report.
+        # None of the three workflow locks may be absent from the pip report.
         for path in sorted(locks):
             output = io.StringIO()
             with self.subTest(path=path), contextlib.redirect_stdout(output):
@@ -674,6 +681,12 @@ class TrivyScopeTests(unittest.TestCase):
                     self.assertNotIn("info-token", annotation)
                     self.assertNotIn("outside-cap", annotation)
 
+    def test_secret_scans_include_svg_and_other_default_skips(self):
+        """Use identical path coverage for inventory and findings."""
+        for coverage in (True, False):
+            with self.subTest(coverage=coverage):
+                self.assertIn("skip-patterns: []", scan.secret_config(coverage=coverage).splitlines())
+
     def test_findings_must_agree_with_exit_status(self):
         finding = ("requirements-test.txt", "CVE-2019-10906", "HIGH", "Vulnerabilities")
         scan.validate_finding_status(0, [])
@@ -879,11 +892,17 @@ class TrivyLiveTests(unittest.TestCase):
         self.assertEqual(status, 0, lines)
         self.assertEqual(lines, ["Trivy scope: 4 tracked paths, 2 coverage targets, 2 exempt paths"])
 
+    def test_default_skips_are_scanned_for_real_findings(self):
+        """Prove that Trivy reports planted secrets in normally skipped paths."""
+        paths = ("node_modules/a.py", "sub/node_modules/a.py", "docs/diagram.svg")
+        self.stage({path: planted_token() for path in paths})
+        status, lines = self.module_run()
+        self.assertEqual(status, 1, lines)
+        self.assertEqual(lines, [f"::error::{path}: github-pat (CRITICAL)" for path in sorted(paths)])
+
     def test_checkout_paths_skipped_by_trivy_are_refused(self):
         files = {
             "dev/a.py": b"ignored = True\n",
-            "node_modules/a.py": b"ignored = True\n",
-            "sub/node_modules/a.py": b"ignored = True\n",
             "fae-trivy-secret.yaml": b"ignored: true\n",
             "unlisted.bin": BINARY,
         }
@@ -895,8 +914,6 @@ class TrivyLiveTests(unittest.TestCase):
             [
                 "::error::dev/a.py: missing secret coverage or stale binary exemption",
                 "::error::fae-trivy-secret.yaml: missing secret coverage or stale binary exemption",
-                "::error::node_modules/a.py: missing secret coverage or stale binary exemption",
-                "::error::sub/node_modules/a.py: missing secret coverage or stale binary exemption",
                 "::error::unlisted.bin: missing secret coverage or stale binary exemption",
             ],
         )

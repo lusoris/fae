@@ -112,6 +112,93 @@ def build_tree(base: pathlib.Path, version: str = "1.25.1.0", with_log: bool = T
     return base / "library", profile
 
 
+# Redacted Steam header from the 1.26.0.0 career in issue 237.
+CURRENT_LOG = """Farming Simulator 25 (Steam)
+  Game-Version: 1.26.0.0
+  Build-Id: b42740
+  Build-Revision: 84147
+  Language: en
+  Time: 2026-12-27 15:20:28
+  ModDesc Version: 117
+"""
+
+
+class CensusLogVersions(unittest.TestCase):
+    """Match only the installed game's version and its own descriptor."""
+
+    def test_december_report_replays_from_its_dated_snapshot(self) -> None:
+        """The dated report must survive a squash and later working census refreshes."""
+        folder = pathlib.Path(__file__).resolve().parents[1] / "docs" / "p01"
+        report = (folder / "fs25-census.md").read_text(encoding="utf-8")
+        snapshot = folder / "fs25-census-2026-12-27.json"
+        section = report.split("## Career check on 27 December 2026", 1)[1].split("\n## ", 1)[0]
+        self.assertIn(f"[December census]({snapshot.name})", section)
+        document = json.loads(snapshot.read_text(encoding="utf-8"))
+        excerpt = section.split("```text\n", 1)[1].split("```", 1)[0]
+        header = census.log_header(excerpt)
+        self.assertEqual(header["game_version"], document["install"]["version_file"])
+        self.assertEqual(document["profile"]["log"], {**header, "applies_to_installed_version": True})
+
+    def inspect_log(self, text: str, installed: str = "1.26.0.0") -> dict:
+        """Run the full census with the given game log and VERSION file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            library, profile = build_tree(pathlib.Path(tmp), version=installed)
+            (profile / "log.txt").write_text(text, encoding="utf-8")
+            return census.census(library, profile)
+
+    def test_game_version_and_separate_build_id(self) -> None:
+        """A current Steam header associates its descriptor with the install."""
+        doc = self.inspect_log(CURRENT_LOG)
+        log = doc["profile"]["log"]
+        self.assertEqual((log["game_version"], log["game_build"], log["moddesc_version"]), ("1.26.0.0", "42740", 117))
+        self.assertTrue(log["applies_to_installed_version"])
+        self.assertFalse(any(g.startswith("moddesc_version") for g in doc["unknown"]))
+
+    def test_explicit_version_never_inherits_a_legacy_build(self) -> None:
+        """A generic version line cannot override a current game's own fields."""
+        text = CURRENT_LOG.replace("  Build-Id: b42740", "  Version: 1.14.0.1 b36556")
+        log = self.inspect_log(text)["profile"]["log"]
+        self.assertEqual((log["game_version"], log["game_build"]), ("1.26.0.0", "unknown"))
+
+    def test_mismatching_game_version_keeps_observed_descriptor_separate(self) -> None:
+        """The observed version remains visible when the install has moved on."""
+        doc = self.inspect_log(CURRENT_LOG, installed="1.26.0.1")
+        self.assertFalse(doc["profile"]["log"]["applies_to_installed_version"])
+        self.assertIn("moddesc_version for installed version 1.26.0.1 (last observed: 117 on 1.26.0.0)", doc["unknown"])
+
+    def test_unrelated_or_incomplete_header_is_not_a_match(self) -> None:
+        """Do not infer a match from another component, a partial version or two unknowns."""
+        for text, installed in (
+            (CURRENT_LOG.replace("Game-Version:", "Engine-Version:"), "1.26.0.0"),
+            (CURRENT_LOG.replace("1.26.0.0", "1.26.0"), "1.26.0.0"),
+            (CURRENT_LOG.replace("Farming Simulator 25", "Other"), "1.26.0.0"),
+            (LOG.replace("Version: 1.14.0.1", "Plugin-Version: 1.14.0.1"), "1.14.0.1"),
+            ("", ""),
+        ):
+            with self.subTest(text=text, installed=installed):
+                doc = self.inspect_log(text, installed)
+                self.assertFalse(doc["profile"]["log"]["applies_to_installed_version"])
+                self.assertTrue(any(g.startswith("moddesc_version") for g in doc["unknown"]))
+
+    def test_matching_version_alone_does_not_prove_a_descriptor(self) -> None:
+        """A truncated log can identify the game but omit its descriptor."""
+        doc = self.inspect_log(CURRENT_LOG.split("  ModDesc Version:")[0])
+        self.assertTrue(doc["profile"]["log"]["applies_to_installed_version"])
+        self.assertTrue(any(g.startswith("moddesc_version") for g in doc["unknown"]))
+
+    def test_next_section_cannot_supply_or_replace_game_fields(self) -> None:
+        """A component header ends the game block even within its length limit."""
+        component = "Physics Runtime\n  Version: 1.26.0.0 b999\n  ModDesc Version: 999\n"
+        for header in (LOG, CURRENT_LOG, "Farming Simulator 25 (Steam)\n"):
+            with self.subTest(header=header):
+                self.assertEqual(census.log_header(header + component), census.log_header(header))
+
+    def test_blank_line_ends_the_header(self) -> None:
+        """An empty section separator leaves the following version unassociated."""
+        log = census.log_header("Farming Simulator 25 (Steam)\n\n  Game-Version: 1.26.0.0\n")
+        self.assertNotIn("game_version", log)
+
+
 class CensusPositive(unittest.TestCase):
     """The census reports the allow-listed facts of a complete tree."""
 

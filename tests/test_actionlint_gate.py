@@ -994,7 +994,7 @@ class ActionlintGrammarTest(unittest.TestCase):
 
     def test_local_reusable_workflow_must_exist_at_the_staged_path(self) -> None:
         """Refuse the required caller even when actionlint can resolve the staged callee."""
-        caller = PR_WORKFLOW + REUSE_JOB + "  call:\n    uses: ./.github/workflows/missing.yml\n"
+        caller = PR_WORKFLOW + REUSE_JOB + "  call:\n    uses: ./.github/workflows/missing.yml\n    permissions: {}\n"
         callee = f"on: workflow_call\nconcurrency: {{group: '{oracle.K}'}}\njobs:\n  inner:\n" + BASE_JOB
         refused = [
             "pr.yml:11: jobs.call: required key runs-on is missing",
@@ -1015,7 +1015,7 @@ class ActionlintGrammarTest(unittest.TestCase):
 
     def test_missing_reusable_targets_refuse_the_required_caller(self) -> None:
         """Refuse wrong-case and wrong-extension calls independently of staged lookup."""
-        caller = PR_WORKFLOW + REUSE_JOB + "  call:\n    uses: ./.github/workflows/missing.yml\n"
+        caller = PR_WORKFLOW + REUSE_JOB + "  call:\n    uses: ./.github/workflows/missing.yml\n    permissions: {}\n"
         callee = f"on: workflow_call\nconcurrency: '{oracle.K}'\njobs:\n  inner:\n" + BASE_JOB
         reason = "The system cannot find the file specified." if os.name == "nt" else "no such file or directory"
         finding = ('pr.yml:11:11: could not read reusable workflow file for "./.github/workflows/missing.yml": '
@@ -1048,7 +1048,7 @@ class ActionlintGrammarTest(unittest.TestCase):
 
     def test_each_required_caller_is_refused_when_actionlint_reports_one_lookup(self) -> None:
         """Report both calls when actionlint retains only the first failed lookup."""
-        caller = PR_WORKFLOW + REUSE_JOB + "  call:\n    uses: ./.github/workflows/missing.yml\n"
+        caller = PR_WORKFLOW + REUSE_JOB + "  call:\n    uses: ./.github/workflows/missing.yml\n    permissions: {}\n"
         finding = "pr.yml:11:11: could not read staged reusable workflow [workflow-call]"
         with mock.patch.object(oracle, "_staged_workflow_findings", return_value={"pr.yml": [finding]}):
             self.assertEqual(oracle.required_workflow_faults(
@@ -1263,7 +1263,7 @@ class ActionlintGrammarTest(unittest.TestCase):
     def test_required_workflow_refuses_an_unsupported_sibling_matrix(self) -> None:
         """Withhold credit even when the required job has no matrix of its own."""
         source = PR_WORKFLOW + REUSE_JOB + "  sibling:\n" + BASE_JOB
-        literal = "    strategy:\n      matrix: {include: [{language: actions}]}\n"
+        literal = "    strategy:\n      matrix: {include: [{language: actions}]}\n    permissions: {}\n"
         self.assertEqual(oracle.required_workflow_faults({"pr.yml": source + literal}, ["main"], ["REUSE lint"]), [
             "pr.yml: jobs.sibling: a matrix job needs an explicit name",
         ])

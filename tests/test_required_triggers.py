@@ -36,12 +36,14 @@ the group keys by `group_template`: the workflow span, then each extra key,
 then the pull request number, draft state and head commit, with the run ID as
 the head commit's fallback. The default keys give
 ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.pull_request.draft }}-${{ github.event.pull_request.head.sha || github.run_id }}
+except that pages.yml uses `github.ref` as fallback to serialize pushes to main before checkout,
 and secrets.yml adds `github.event_name` after the workflow span
 (`GROUP_KEYS_BY_WORKFLOW`). The number, draft state and head commit keep runs
 for different pull requests, draft states or heads in separate groups, and
 the workflow span keeps two workflows apart.
 Context paths are compared case-insensitively, with whitespace ignored at
-span edges and around `||`. Job-level concurrency is prohibited. Effective
+span edges and around `||`. Job-level concurrency is prohibited except on
+non-required sibling jobs in a required workflow. Effective
 workflow names are literal strings or, when absent, repository-relative
 paths. Compare names with casefold and report every colliding pair.
 
@@ -81,12 +83,26 @@ Strategy allows boolean `fail-fast` and mapped `matrix`, which allows
 only the `include` sequence. Its rows allow string `language` and
 `build-mode`. A step allows string `name`, `if`, `shell`, `run`,
 `working-directory` and `uses`, and mappings `with` and `env`. Step inputs
-allow string `build-mode`, `category`, `languages`, `path`, `ref` and
-`repository`, integer `fetch-depth` and boolean `allow-unsafe-pr-checkout`
-and `persist-credentials`. Step environment keys allow string
-`ARCHIVE_SHA256`, `FAE_REQUIRE_GITLEAKS`, `FAE_REQUIRE_SEMGREP`,
+allow string `build-mode`, `category`, `languages`, `path`, `python-version`,
+`ref` and `repository`, integer `fetch-depth` and boolean
+`allow-unsafe-pr-checkout` and `persist-credentials`. Step environment keys
+allow string `ARCHIVE_SHA256`, `FAE_REQUIRE_GITLEAKS`, `FAE_REQUIRE_SEMGREP`,
 `FAE_REQUIRE_TRIVY`, `FAE_SECRET_SCAN_ROOT`, `FAE_TRIVY_CACHE`, `MESSAGE`,
-`RULES_COMMIT`, `RULES_SHA256`, `SCAN_REFS` and `TITLE`.
+`RULES_COMMIT`, `RULES_SHA256`, `SCAN_REFS`, `SITE_REVISION` and `TITLE`. In a required
+workflow, a sibling job whose rendered name matches no required check also
+allows job string `if`, string or string-sequence `needs`, mapped `outputs`
+(only string `current`), mapped `concurrency` (required string `group`, which
+must be a literal without `${{`, and optional boolean `cancel-in-progress`,
+which must not be `true`, so a sibling group cannot match and cancel a required
+run's group), string or mapped `environment` (`name`, `url`), job permissions
+`id-token` and `pages`, and step string `id`, except that the required Pages build
+also accepts a step ID and a string output named `revision`. Only siblings
+with an environment and explicit `pages: write` may use job concurrency.
+A sibling that declares `environment`, has effective write access, or omits
+permissions at both job and workflow level requires the workflow's
+`on.push` to equal `{"branches": ["main"]}`. The sibling must carry
+`if` equal to the exact string `github.event_name == 'push'` or
+`github.event_name == 'push' && needs.newest.outputs.current == 'true'`.
 
 The schema compares decoded types exactly. Its diagnostics are
 `key is outside the required-workflow allow-list`,
@@ -169,12 +185,15 @@ import ast
 import itertools
 import json
 import math
+import os
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from functools import partial
 from typing import NamedTuple
 from unittest import mock
@@ -500,13 +519,15 @@ def _job_concurrency_fault(workflow: str, job_id: str) -> str:
     return f"{_job_location(workflow, job_id)}: job-level concurrency is not allowed; use the workflow-level group"
 
 
-def _job_pattern_or_fault(workflow: str, job_id: object, job: dict) -> re.Pattern[str] | str | None:
+def _job_pattern_or_fault(
+    workflow: str, job_id: object, job: dict, *, allow_concurrency: bool = False,
+) -> re.Pattern[str] | str | None:
     """Validate the decoded job ID before checking policy or rendering its check name."""
     if not isinstance(job_id, str):
         return f"{_job_location(workflow, job_id)}: job ID is not a string; quote it"
     if JOB_ID.fullmatch(job_id) is None:
         return f"{_job_location(workflow, job_id)}: job ID must match {IDENTIFIER}"
-    if "concurrency" in job:
+    if "concurrency" in job and not allow_concurrency:
         return _job_concurrency_fault(workflow, job_id)
     if "uses" in job:
         return None
@@ -686,7 +707,11 @@ def group_expression_faults(group: str, name: str, keys: tuple[str, ...] = GROUP
     except ValueError as error:
         return [f"{name}: {error}"]
     parts.append(group[offset:])
-    return [] if "".join(parts) == group_template(keys) else [f"{name}: {fault}"]
+    expected = group_template(keys)
+    if name == "pages.yml":
+        expected = expected.replace(RUN_ID, "github.ref")
+        fault = fault.replace(RUN_ID, "github.ref")
+    return [] if "".join(parts) == expected else [f"{name}: {fault}"]
 
 
 def _read_workflow_text(path: pathlib.Path) -> str:
@@ -695,7 +720,12 @@ def _read_workflow_text(path: pathlib.Path) -> str:
 
 
 def _concurrency_faults(concurrency: object, name: str, keys: tuple[str, ...] = GROUP_KEYS) -> list[str]:
-    """Check the group template in scalar or mapping concurrency."""
+    """Check the group template and protect Pages pushes from in-progress cancellation."""
+    if name == "pages.yml" and (
+        not isinstance(concurrency, dict)
+        or concurrency.get("cancel-in-progress") != "${{ github.event_name == 'pull_request' }}"
+    ):
+        return ["pages.yml: only pull requests may cancel an in-progress run"]
     if isinstance(concurrency, str):
         return group_expression_faults(concurrency, name, keys)
     if not isinstance(concurrency, dict):
@@ -731,23 +761,32 @@ def _top_level_group_faults(document: dict, name: str, keys: tuple[str, ...] = G
     return _concurrency_faults(document["concurrency"], name, keys)
 
 
-def _group_faults(document: object, name: str, keys: tuple[str, ...] = GROUP_KEYS) -> list[str]:
-    """Check top-level concurrency policy and refuse a concurrency key on any job."""
+def _group_faults(
+    document: object,
+    name: str,
+    keys: tuple[str, ...] = GROUP_KEYS,
+    contexts: Sequence[str] = (),
+) -> list[str]:
+    """Check top-level concurrency policy and refuse job concurrency outside required-workflow siblings."""
     if not isinstance(document, dict):
         return [f"{name}: missing top-level concurrency"]
     faults = _top_level_group_faults(document, name, keys)
     jobs = document.get("jobs")
     if isinstance(jobs, dict):
-        for job_id, job in jobs.items():
+        matched = _matching_job_ids(document, name, contexts, allow_concurrency=True) if contexts else frozenset()
+        for job_id, job in jobs.items():  # bound: MAX_NODES jobs
             if isinstance(job, dict) and "concurrency" in job:
-                faults.append(_job_concurrency_fault(name, job_id))
+                if not (matched and isinstance(job_id, str) and job_id not in matched):
+                    faults.append(_job_concurrency_fault(name, job_id))
     return faults
 
 
-def group_faults(text: str, name: str, keys: tuple[str, ...] = GROUP_KEYS) -> list[str]:
+def group_faults(
+    text: str, name: str, keys: tuple[str, ...] = GROUP_KEYS, *, contexts: Sequence[str] = (),
+) -> list[str]:
     """Return a YAML parsing fault or the workflow's concurrency faults against the template for keys."""
     document, faults = _parse_workflow(text, name)
-    return faults or _group_faults(document, name, keys)
+    return faults or _group_faults(document, name, keys, contexts)
 
 
 def trigger_and_group_faults(
@@ -864,12 +903,97 @@ class _Schema(NamedTuple):
     item: _Schema | None = None
     required: tuple[str, ...] = ()
     job: _Schema | None = None
+    sibling_job: _Schema | None = None
     check: Callable[[object], str | None] | None = None
 
 
 _STRING = _Schema((str,))
 _STRINGS = _Schema((list,), item=_STRING)
 _PERMISSIONS = _Schema((dict,), keys={"contents": _STRING, "security-events": _STRING})
+_SIBLING_PERMISSIONS = _Schema(
+    (dict,),
+    keys={"contents": _STRING, "id-token": _STRING, "pages": _STRING, "security-events": _STRING},
+)
+_STEP_KEYS: dict[str, _Schema] = {
+    "name": _STRING,
+    "if": _STRING,
+    "shell": _STRING,
+    "run": _STRING,
+    "working-directory": _STRING,
+    "uses": _Schema((str,), check=_action_value_fault),
+    "with": _Schema((dict,), keys={
+        "allow-unsafe-pr-checkout": _Schema((bool,)), "build-mode": _STRING, "category": _STRING,
+        "fetch-depth": _Schema((int,)), "languages": _STRING, "path": _STRING,
+        "persist-credentials": _Schema((bool,)), "python-version": _STRING, "ref": _STRING,
+        "repository": _STRING,
+    }),
+    "env": _Schema((dict,), keys={
+        "ARCHIVE_SHA256": _STRING, "FAE_REQUIRE_GITLEAKS": _STRING, "FAE_REQUIRE_SEMGREP": _STRING,
+        "FAE_REQUIRE_TRIVY": _STRING, "FAE_SECRET_SCAN_ROOT": _STRING, "FAE_TRIVY_CACHE": _STRING,
+        "MESSAGE": _STRING, "RULES_COMMIT": _STRING, "RULES_SHA256": _STRING, "SCAN_REFS": _STRING,
+        "TITLE": _STRING, "SITE_REVISION": _STRING,
+    }),
+}
+_REQUIRED_JOB_KEYS: dict[str, _Schema] = {
+    "name": _STRING,
+    "permissions": _PERMISSIONS,
+    "runs-on": _Schema((str,), check=_runner_value_fault),
+    "steps": _Schema((list,), item=_Schema((dict,), keys=dict(_STEP_KEYS))),
+    "strategy": _Schema((dict,), keys={
+        "fail-fast": _Schema((bool,)),
+        "matrix": _Schema((dict,), check=_matrix_value_fault, keys={
+            "include": _Schema((list,), item=_Schema((dict,), keys={"language": _STRING, "build-mode": _STRING})),
+        }),
+    }),
+    "timeout-minutes": _Schema((int,)),
+}
+PUSH_ONLY_IF = "github.event_name == 'push'"
+CURRENT_PUSH_ONLY_IF = "github.event_name == 'push' && needs.newest.outputs.current == 'true'"
+ALLOWED_SIBLING_IFS = (PUSH_ONLY_IF, CURRENT_PUSH_ONLY_IF)
+# The leading newline keeps a test edit off the deeper step-level `if` of the build job.
+JOB_PUSH_ONLY_LINE = f"\n    if: {PUSH_ONLY_IF}\n"
+JOB_CURRENT_PUSH_ONLY_LINE = f"\n    if: {CURRENT_PUSH_ONLY_IF}\n"
+SIBLING_PUSH_ONLY_FAULT = (
+    "sibling job with environment or write permission must set if to "
+    f"{PUSH_ONLY_IF} or {CURRENT_PUSH_ONLY_IF}"
+)
+SIBLING_GROUP_FAULT = "sibling concurrency group must be a literal without ${{"
+SIBLING_CANCEL_FAULT = "sibling cancel-in-progress must not be true"
+
+
+def _sibling_group_value_fault(value: str) -> str | None:
+    """Refuse Actions expressions in a sibling job's concurrency group."""
+    if "${{" in value:
+        return SIBLING_GROUP_FAULT
+    return None
+
+
+def _sibling_cancel_value_fault(value: bool) -> str | None:
+    """Refuse cancel-in-progress: true on a sibling job's concurrency block."""
+    if value is True:
+        return SIBLING_CANCEL_FAULT
+    return None
+
+
+_SIBLING_OUTPUTS = _Schema((dict,), keys={"current": _STRING})
+_SIBLING_CONCURRENCY = _Schema(
+    (dict,),
+    required=("group",),
+    keys={
+        "group": _Schema((str,), check=_sibling_group_value_fault),
+        "cancel-in-progress": _Schema((bool,), check=_sibling_cancel_value_fault),
+    },
+)
+_SIBLING_JOB_SCHEMA = _Schema((dict,), required=("runs-on", "steps"), keys={
+    **_REQUIRED_JOB_KEYS,
+    "concurrency": _SIBLING_CONCURRENCY,
+    "environment": _Schema((str, dict), keys={"name": _STRING, "url": _STRING}),
+    "if": _STRING,
+    "needs": _Schema((str, list), item=_STRING),
+    "outputs": _SIBLING_OUTPUTS,
+    "permissions": _SIBLING_PERMISSIONS,
+    "steps": _Schema((list,), item=_Schema((dict,), keys={**_STEP_KEYS, "id": _STRING})),
+})
 REQUIRED_WORKFLOW_SCHEMA = _Schema((dict,), keys={
     "name": _STRING,
     "on": _Schema((dict,), keys={
@@ -881,45 +1005,21 @@ REQUIRED_WORKFLOW_SCHEMA = _Schema((dict,), keys={
     }),
     "permissions": _PERMISSIONS,
     "concurrency": _Schema((dict,), keys={"group": _STRING, "cancel-in-progress": _STRING}),
-    "jobs": _Schema((dict,), job=_Schema((dict,), required=("runs-on", "steps"), keys={
-        "name": _STRING,
-        "permissions": _PERMISSIONS,
-        "runs-on": _Schema((str,), check=_runner_value_fault),
-        "steps": _Schema((list,), item=_Schema((dict,), keys={
-            "name": _STRING,
-            "if": _STRING,
-            "shell": _STRING,
-            "run": _STRING,
-            "working-directory": _STRING,
-            "uses": _Schema((str,), check=_action_value_fault),
-            "with": _Schema((dict,), keys={
-                "allow-unsafe-pr-checkout": _Schema((bool,)), "build-mode": _STRING, "category": _STRING,
-                "fetch-depth": _Schema((int,)), "languages": _STRING, "path": _STRING,
-                "persist-credentials": _Schema((bool,)), "ref": _STRING, "repository": _STRING,
-            }),
-            "env": _Schema((dict,), keys={
-                "ARCHIVE_SHA256": _STRING, "FAE_REQUIRE_GITLEAKS": _STRING, "FAE_REQUIRE_SEMGREP": _STRING,
-                "FAE_REQUIRE_TRIVY": _STRING, "FAE_SECRET_SCAN_ROOT": _STRING, "FAE_TRIVY_CACHE": _STRING,
-                "MESSAGE": _STRING, "RULES_COMMIT": _STRING, "RULES_SHA256": _STRING, "SCAN_REFS": _STRING,
-                "TITLE": _STRING,
-            }),
-        })),
-        "strategy": _Schema((dict,), keys={
-            "fail-fast": _Schema((bool,)),
-            "matrix": _Schema((dict,), check=_matrix_value_fault, keys={
-                "include": _Schema((list,), item=_Schema((dict,), keys={"language": _STRING, "build-mode": _STRING})),
-            }),
-        }),
-        "timeout-minutes": _Schema((int,)),
-    })),
+    "jobs": _Schema(
+        (dict,),
+        job=_Schema((dict,), required=("runs-on", "steps"), keys=_REQUIRED_JOB_KEYS),
+        sibling_job=_SIBLING_JOB_SCHEMA,
+    ),
 })
 
 
-def _child_schema(parent: _Schema, key: object) -> _Schema | None:
+def _child_schema(parent: _Schema, key: object, required_jobs: frozenset[str] | None = None) -> _Schema | None:
     """Find a listed mapping key or accept a string job ID that fully matches the identifier."""
     if type(key) is not str:
         return None
     if parent.job is not None and JOB_ID.fullmatch(key):
+        if required_jobs is not None and key not in required_jobs and parent.sibling_job is not None:
+            return parent.sibling_job
         return parent.job
     return parent.keys.get(key) if parent.keys is not None else None
 
@@ -933,14 +1033,58 @@ def _schema_value_faults(schema: _Schema, value: object) -> Iterator[str]:
         yield fault
 
 
+def _has_write_permission(permissions: object) -> bool:
+    """Return True when permissions grants write access in a mapping or write-all shorthand."""
+    if isinstance(permissions, str):
+        return permissions.strip().lower() == "write-all"
+    if not isinstance(permissions, dict):
+        return False
+    for value in permissions.values():  # bound: MAX_NODES permission entries
+        if isinstance(value, str) and value.strip().lower() == "write":
+            return True
+    return False
+
+
+def _sibling_push_only_fault(job: dict, workflow_permissions: object) -> str | None:
+    """Require an allowed exact push-only if when a sibling deploys or its permissions may allow writes."""
+    effective_perms = job["permissions"] if "permissions" in job else workflow_permissions
+    if "concurrency" in job and (
+        "environment" not in job or not isinstance(effective_perms, dict) or effective_perms.get("pages") != "write"
+    ):
+        return SIBLING_PUSH_ONLY_FAULT
+    if effective_perms is not None and "environment" not in job and not _has_write_permission(effective_perms):
+        return None
+    job_if = job.get("if")
+    if type(job_if) is str and job_if in ALLOWED_SIBLING_IFS:
+        return None
+    return SIBLING_PUSH_ONLY_FAULT
+
+
+def _sibling_policy(job: dict, document: dict) -> str | None:
+    """Restrict deployment and write-capable siblings to explicit pushes on main."""
+    inherited = document.get("permissions")
+    fault = _sibling_push_only_fault(job, inherited)
+    if fault:
+        return fault
+    perms = job.get("permissions", inherited)
+    if "environment" in job or perms is None or _has_write_permission(perms):
+        events = document.get("on")
+        if not isinstance(events, dict) or events.get("push") != {"branches": ["main"]}:
+            return "deployment requires a push filter for main alone"
+    return None
+
+
 def _walk_schema(
-    document: dict | None, source: YamlSource, filename: str,
+    document: dict | None,
+    source: YamlSource,
+    filename: str,
+    required_jobs: frozenset[str] | None = None,
 ) -> list[str]:
     """Check decoded values in source order and report explicit tags even below rejected keys."""
     faults = []
     accepted = {}
-    for path, key, node in _source_nodes(source):
-        for tagged_node in (key, node):
+    for path, key, node in _source_nodes(source):  # bound: source.node_count nodes
+        for tagged_node in (key, node):  # bound: two nodes per entry
             if tagged_node in source.tags:
                 faults.append(_shape_fault(filename, path, tagged_node, f"explicit YAML tags are {OUTSIDE_ALLOW_LIST}"))
         if document is None:
@@ -950,7 +1094,14 @@ def _walk_schema(
         elif path[:-1] in accepted:
             parent_schema, parent = accepted[path[:-1]]
             index = source.keys[key] if key is not None else path[-1]
-            schema = parent_schema.item if key is None else _child_schema(parent_schema, index)
+            schema = (
+                parent_schema.item if key is None else _child_schema(parent_schema, index, required_jobs)
+            )
+            if filename == "pages.yml" and len(path) == 3:
+                if _source_location(path) == "jobs.build.outputs":
+                    schema = _Schema((dict,), keys={"revision": _STRING})
+                elif _source_location(path) == "jobs.build.steps":
+                    schema = _Schema((list,), item=_Schema((dict,), keys={**_STEP_KEYS, "id": _STRING}))
             if schema is None:
                 faults.append(_shape_fault(filename, path, key, f"key is {OUTSIDE_ALLOW_LIST}"))
                 continue
@@ -964,8 +1115,12 @@ def _walk_schema(
                 filename, path, node, f"{_TYPE_NAMES[actual]} is {OUTSIDE_ALLOW_LIST}; the schema lists {expected}",
             ))
             continue
-        for reason in _schema_value_faults(schema, value):
+        for reason in _schema_value_faults(schema, value):  # bound: required keys + one check
             faults.append(_shape_fault(filename, path, node, reason))
+        if schema is _SIBLING_JOB_SCHEMA and isinstance(document, dict):
+            sibling_fault = _sibling_policy(value, document)
+            if sibling_fault is not None:
+                faults.append(_shape_fault(filename, path, node, sibling_fault))
         accepted[path] = schema, value
     return faults
 
@@ -978,6 +1133,44 @@ def _add_group_owner(owners: dict[str, list[str]], name: str, filename: str, fau
     existing.append(filename)
 
 
+def _matching_job_ids(
+    document: dict, filename: str, contexts: Sequence[str], *, allow_concurrency: bool = False,
+) -> frozenset[str]:
+    """Return the string IDs of jobs in document whose rendered names match at least one required context."""
+    jobs = document.get("jobs")
+    if not isinstance(jobs, dict):
+        return frozenset()
+    matched: set[str] = set()
+    for job_id, job in jobs.items():  # bound: MAX_NODES jobs
+        if not isinstance(job, dict) or not isinstance(job_id, str):
+            continue
+        result = _job_pattern_or_fault(filename, job_id, job, allow_concurrency=allow_concurrency)
+        if isinstance(result, re.Pattern) and any(result.fullmatch(ctx) for ctx in contexts):
+            matched.add(job_id)
+    return frozenset(matched)
+
+
+def _workflow_job_patterns_and_faults(
+    document: dict, filename: str, sibling_ids: frozenset[str],
+) -> tuple[list[re.Pattern[str]], list[str]]:
+    """Render job patterns and faults, allowing job-level concurrency only on sibling_ids."""
+    jobs = document.get("jobs")
+    if not isinstance(jobs, dict):
+        return [], []
+    patterns: list[re.Pattern[str]] = []
+    faults: list[str] = []
+    for job_id, job in jobs.items():  # bound: MAX_NODES jobs
+        if not isinstance(job, dict):
+            continue
+        allow_conc = isinstance(job_id, str) and job_id in sibling_ids
+        result = _job_pattern_or_fault(filename, job_id, job, allow_concurrency=allow_conc)
+        if isinstance(result, str):
+            faults.append(result)
+        elif result is not None:
+            patterns.append(result)
+    return patterns, faults
+
+
 def _workflow_match(
     document: object, source: YamlSource, filename: str, contexts: list[str], *, strict: bool
 ) -> tuple[str | None, set[str], list[str], list[str], list[str]]:
@@ -985,11 +1178,24 @@ def _workflow_match(
     if not isinstance(document, dict):
         return None, set(), [], [], []  # Actionlint reports a malformed workflow root.
     workflow_faults, group_name = _workflow_group_policy(document, filename)
-    patterns, job_faults = _job_patterns_and_faults(document, filename)
+    all_matched_ids = (
+        _matching_job_ids(document, filename, contexts, allow_concurrency=True)
+        if not workflow_faults
+        else frozenset()
+    )
+    jobs_map = document.get("jobs")
+    sibling_ids = (
+        frozenset(jid for jid in jobs_map if isinstance(jid, str) and jid not in all_matched_ids)
+        if all_matched_ids and isinstance(jobs_map, dict)
+        else frozenset()
+    )
+    patterns, job_faults = _workflow_job_patterns_and_faults(document, filename, sibling_ids)
     found = set() if workflow_faults else {
         context for context in contexts if any(pattern.fullmatch(context) for pattern in patterns)
     }
-    shape_faults = _walk_schema(document if strict else None, source, filename) if found else []
+    inspect_schema = bool(all_matched_ids)
+    matched_ids = all_matched_ids if inspect_schema and strict else None
+    shape_faults = _walk_schema(document if strict else None, source, filename, matched_ids) if inspect_schema else []
     return group_name if strict else None, found, workflow_faults, job_faults, shape_faults
 
 
@@ -1498,6 +1704,12 @@ def _decoded_key_repr_faults(filename: str, text: str) -> list[str]:
     raise AssertionError(f"{filename}: source AST exceeds the inspection bound")
 
 
+requires_pages_replay = unittest.skipUnless(
+    os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "git", "timeout")),
+    "Pages script replay requires POSIX bash, git and timeout",
+)
+
+
 class RequiredTriggerTest(unittest.TestCase):
     """Replay workflow grammar, group isolation and required trigger coverage."""
 
@@ -1584,6 +1796,382 @@ class RequiredTriggerTest(unittest.TestCase):
                 source = YamlSource()
                 self.assertEqual(_parse_workflow(_read_workflow_text(WORKFLOWS / filename), filename, source)[1], [])
                 self.assertEqual(_walk_schema(construct_strict_yaml(source), source, filename), [])
+
+    def test_live_pages_workflow_passes_schema_and_keeps_deploy_keys_off_build(self) -> None:
+        """Require pages.yml to pass with Site build required while refusing sibling-only keys on build."""
+        text = _read_workflow_text(WORKFLOWS / "pages.yml")
+        source = YamlSource()
+        self.assertEqual(_parse_workflow(text, "pages.yml", source)[1], [])
+        doc = construct_strict_yaml(source)
+        self.assertEqual(_walk_schema(doc, source, "pages.yml", frozenset({"build"})), [])
+        self.assertEqual(required_workflow_faults({"pages.yml": text}, ["main", "lts-*"], ["Site build"]), [])
+        with mock.patch(f"{__name__}._staged_workflow_findings", return_value={}):
+            float_py, count = re.subn("(?m)^( +python-version: )['\"]([0-9]+\\.[0-9]+)['\"]$", r"\1\2", text)
+            self.assertEqual(count, 1)
+            self.assertEqual(
+                required_workflow_faults({"pages.yml": float_py}, ["main"], ["Site build"]),
+                [
+                    f"pages.yml:59: jobs.build.steps[2].with.python-version: float is {OUTSIDE_ALLOW_LIST}; "
+                    "the schema lists string",
+                    "required checks no workflow holds: Site build",
+                ],
+            )
+            guarded_build = text.replace("    name: Site build\n", "    name: Site build\n    if: true\n", 1)
+            self.assertIn(
+                f"pages.yml:27: jobs.build.if: key is {OUTSIDE_ALLOW_LIST}",
+                required_workflow_faults({"pages.yml": guarded_build}, ["main"], ["Site build"]),
+            )
+            outputs_on_build = text.replace("      revision: ", "      current: ", 1)
+            self.assertIn(
+                f"pages.yml:97: jobs.build.outputs.current: key is {OUTSIDE_ALLOW_LIST}",
+                required_workflow_faults({"pages.yml": outputs_on_build}, ["main"], ["Site build"]),
+            )
+            unlisted_output = text.replace(
+                "      current: ${{ steps.newest.outputs.current }}\n",
+                "      other: ${{ steps.newest.outputs.current }}\n",
+                1,
+            )
+            self.assertIn(
+                f"pages.yml:107: jobs.newest.outputs.other: key is {OUTSIDE_ALLOW_LIST}",
+                required_workflow_faults({"pages.yml": unlisted_output}, ["main"], ["Site build"]),
+            )
+            sibling_coe = text.replace("    name: Deploy to GitHub Pages\n",
+                                       "    name: Deploy to GitHub Pages\n    continue-on-error: true\n", 1)
+            self.assertIn(
+                f"pages.yml:137: jobs.deploy.continue-on-error: key is {OUTSIDE_ALLOW_LIST}",
+                required_workflow_faults({"pages.yml": sibling_coe}, ["main"], ["Site build"]),
+            )
+
+    def test_pages_queue_only_cancels_pull_requests(self) -> None:
+        """Reject a stale checkout, per-run push groups and cancelling a deployment in progress."""
+        doc = load_unique_yaml(_read_workflow_text(WORKFLOWS / "pages.yml"))
+        queue = doc["concurrency"]
+        self.assertEqual(_concurrency_faults(queue, "pages.yml"), [])
+        for bad in (True, "${{ true }}", "${{ github.event_name == 'push' }}"):
+            with self.subTest(cancel=bad):
+                self.assertTrue(_concurrency_faults({**queue, "cancel-in-progress": bad}, "pages.yml"))
+        self.assertTrue(group_expression_faults(queue["group"].replace("github.ref", "github.run_id"), "pages.yml"))
+        source = next(step for step in doc["jobs"]["build"]["steps"] if step.get("id") == "source")
+        self.assertEqual(source["with"]["ref"], "${{ github.sha }}")
+
+    def test_pages_deploy_requires_only_main(self) -> None:
+        """A push-only job with write authority needs an exact main branch filter."""
+        text = _read_workflow_text(WORKFLOWS / "pages.yml")
+        push = "  push:\n    branches: ['main']\n"
+        for rule in (
+            "", "  push: {}\n", "  push:\n    branches: ['**']\n", "  push:\n    branches: ['main', 'topic']\n",
+        ):
+            with self.subTest(rule=rule):
+                modified = text.replace(push, rule, 1)
+                line = modified.splitlines().index("    name: Deploy to GitHub Pages") + 1
+                self.assertEqual(required_workflow_faults({"pages.yml": modified}, ["main"], ["Site build"]), [
+                    f"pages.yml:{line}: jobs.deploy: deployment requires a push filter for main alone",
+                    "required checks no workflow holds: Site build",
+                ])
+
+    def test_sibling_main_filter_follows_effective_permissions(self) -> None:
+        """Each trigger needs main independently. A read-only sibling does not."""
+        read = {"contents": "read"}
+        write = {"pages": "write"}
+        for job, workflow in (
+            ({"environment": "github-pages"}, {"permissions": read}),
+            ({"permissions": write}, {"permissions": read}),
+            ({}, {"permissions": write}),
+            ({}, {}),
+        ):
+            with self.subTest(job=job, workflow=workflow):
+                guarded = {**job, "if": PUSH_ONLY_IF}
+                self.assertEqual(_sibling_policy(guarded, workflow), "deployment requires a push filter for main alone")
+                self.assertIsNone(_sibling_policy(guarded, {**workflow, "on": {"push": {"branches": ["main"]}}}))
+        self.assertIsNone(_sibling_policy({}, {"permissions": read}))
+        self.assertIsNone(_sibling_policy({"permissions": read}, {"permissions": write}))
+
+    def test_pages_build_uses_selected_revision_before_upload(self) -> None:
+        """A delayed push must select the revision before building the artifact it names."""
+        doc = load_unique_yaml(_read_workflow_text(WORKFLOWS / "pages.yml"))
+        steps = doc["jobs"]["build"]["steps"]
+        keys = (("id", "source"), ("id", "publish_source"), ("name", "Build and check the site"),
+                ("name", "Upload Pages artifact"))
+        previous = -1
+        for key, value in keys:
+            matches = [i for i, step in enumerate(steps) if step.get(key) == value]
+            self.assertEqual(len(matches), 1, value)
+            self.assertGreater(matches[0], previous, value)
+            previous = matches[0]
+
+    @requires_pages_replay
+    def test_pages_delayed_push_builds_newest_compatible_tree(self) -> None:
+        """A delayed push must publish the latest main with the same workflow or fail visibly."""
+        doc = load_unique_yaml(_read_workflow_text(WORKFLOWS / "pages.yml"))
+        steps = doc["jobs"]["build"]["steps"]
+        step = next(s for s in steps if s.get("id") == "publish_source")
+        self.assertEqual(step["if"], PUSH_ONLY_IF)
+        env = self._pages_git_env()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            repo = root / "fae"
+            old, new = self._init_pages_repo(repo, env, "main")
+            out = root / "output"
+            env.update(GITHUB_OUTPUT=str(out), GITHUB_SERVER_URL=root.as_uri(), GITHUB_REPOSITORY="fae")
+            for changed in (False, True):
+                work = root / str(changed)
+                for args in (["clone", "-q", str(repo), str(work)], ["-C", str(work), "switch", "--detach", old]):
+                    subprocess.run(["git", *args], env=env, timeout=30, check=True, capture_output=True)
+                if changed:
+                    workflow = repo / ".github/workflows/pages.yml"
+                    workflow.parent.mkdir(parents=True)
+                    workflow.write_text("changed", encoding="utf-8")
+                    for args in (["add", "."], ["commit", "--no-gpg-sign", "-qm", "workflow change"]):
+                        subprocess.run(["git", *args], cwd=repo, env=env, timeout=30, check=True, capture_output=True)
+                out.write_text("", encoding="utf-8")
+                run = subprocess.run(["bash", "-c", step["run"]], cwd=work, env=env, timeout=30, capture_output=True)
+                self.assertEqual(run.returncode == 0, not changed, run.stderr)
+                if changed:
+                    self.assertIn(b"::error::", run.stdout)
+                self.assertEqual(read_config(out), "" if changed else f"revision={new}\n")
+                self.assertEqual(read_config(work / "index.md"), "v1\n" if changed else "v2\n")
+
+    def test_pages_sibling_push_guard_permissions_and_build_concurrency(self) -> None:
+        """Refuse missing or non-push deploy if, unknown sibling permissions and concurrency on build."""
+        text = _read_workflow_text(WORKFLOWS / "pages.yml")
+        missing = "required checks no workflow holds: Site build"
+        no_if = text.replace(JOB_CURRENT_PUSH_ONLY_LINE, "\n", 1)
+        self.assertNotEqual(no_if, text)
+        self.assertEqual(
+            required_workflow_faults({"pages.yml": no_if}, ["main"], ["Site build"]),
+            [f"pages.yml:136: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
+        )
+        always_if = text.replace(JOB_CURRENT_PUSH_ONLY_LINE, "\n    if: always()\n", 1)
+        self.assertNotEqual(always_if, text)
+        self.assertEqual(
+            required_workflow_faults({"pages.yml": always_if}, ["main"], ["Site build"]),
+            [f"pages.yml:136: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
+        )
+        unknown_perm = text.replace("      pages: write\n", "      deployments: write\n", 1)
+        self.assertNotEqual(unknown_perm, text)
+        self.assertEqual(
+            required_workflow_faults({"pages.yml": unknown_perm}, ["main"], ["Site build"]),
+            [f"pages.yml:136: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}",
+             f"pages.yml:142: jobs.deploy.permissions.deployments: key is {OUTSIDE_ALLOW_LIST}", missing],
+        )
+        build_conc = text.replace(
+            "    name: Site build\n",
+            "    name: Site build\n    concurrency:\n      group: pages-build\n      cancel-in-progress: false\n",
+            1,
+        )
+        self.assertNotEqual(build_conc, text)
+        self.assertEqual(
+            required_workflow_faults({"pages.yml": build_conc}, ["main"], ["Site build"]),
+            [
+                "pages.yml: jobs.build: job-level concurrency is not allowed; use the workflow-level group",
+                f"pages.yml:27: jobs.build.concurrency: key is {OUTSIDE_ALLOW_LIST}",
+                missing,
+            ],
+        )
+        bad_sibling_conc = text.replace("      cancel-in-progress: false\n", "      cancel-in-progress: 'false'\n", 1)
+        with mock.patch(f"{__name__}._staged_workflow_findings", return_value={}):
+            self.assertEqual(
+                required_workflow_faults({"pages.yml": bad_sibling_conc}, ["main"], ["Site build"]),
+                [
+                    f"pages.yml:149: jobs.deploy.concurrency.cancel-in-progress: string is {OUTSIDE_ALLOW_LIST}; "
+                    "the schema lists boolean",
+                    missing,
+                ],
+            )
+
+    def test_pages_sibling_if_allows_only_the_two_exact_strings(self) -> None:
+        """Accept both exact push-only sibling if strings and refuse a prefix match with || always()."""
+        text = _read_workflow_text(WORKFLOWS / "pages.yml")
+        missing = "required checks no workflow holds: Site build"
+        plain_push_if = text.replace(JOB_CURRENT_PUSH_ONLY_LINE, JOB_PUSH_ONLY_LINE, 1)
+        self.assertNotEqual(plain_push_if, text)
+        self.assertEqual(required_workflow_faults({"pages.yml": plain_push_if}, ["main"], ["Site build"]), [])
+        prefix_bypass_if = text.replace(
+            JOB_CURRENT_PUSH_ONLY_LINE, "\n    if: github.event_name == 'push' && x || always()\n", 1,
+        )
+        self.assertNotEqual(prefix_bypass_if, text)
+        with mock.patch(f"{__name__}._staged_workflow_findings", return_value={}):
+            self.assertEqual(
+                required_workflow_faults({"pages.yml": prefix_bypass_if}, ["main"], ["Site build"]),
+                [f"pages.yml:136: jobs.deploy: {SIBLING_PUSH_ONLY_FAULT}", missing],
+            )
+
+    def test_sibling_concurrency_refuses_expressions_and_cancel_in_progress(self) -> None:
+        """Refuse ${{ in a sibling concurrency.group and cancel-in-progress: true while passing live pages.yml."""
+        text = _read_workflow_text(WORKFLOWS / "pages.yml")
+        missing = "required checks no workflow holds: Site build"
+        self.assertEqual(required_workflow_faults({"pages.yml": text}, ["main"], ["Site build"]), [])
+        expr_group = text.replace("      group: pages-deploy\n", "      group: pages-${{ github.sha }}\n", 1)
+        self.assertNotEqual(expr_group, text)
+        self.assertEqual(
+            required_workflow_faults({"pages.yml": expr_group}, ["main"], ["Site build"]),
+            [f"pages.yml:148: jobs.deploy.concurrency.group: {SIBLING_GROUP_FAULT}", missing],
+        )
+        cancel_true = text.replace("      cancel-in-progress: false\n", "      cancel-in-progress: true\n", 1)
+        self.assertNotEqual(cancel_true, text)
+        self.assertEqual(
+            required_workflow_faults({"pages.yml": cancel_true}, ["main"], ["Site build"]),
+            [f"pages.yml:149: jobs.deploy.concurrency.cancel-in-progress: {SIBLING_CANCEL_FAULT}", missing],
+        )
+
+    def test_deploy_queue_requires_authority(self) -> None:
+        """A read-only sibling must never displace a Pages deployment."""
+        job = {"permissions": {"contents": "read"}, "concurrency": {"group": "pages-deploy"}}
+        self.assertIsNotNone(_sibling_push_only_fault(job, {}))
+        job["if"] = "github.event_name == 'push'"
+        self.assertIsNotNone(_sibling_push_only_fault(job, {}))
+
+    def test_sibling_with_unspecified_permissions_needs_push_guard(self) -> None:
+        """Repository defaults can grant writes when neither scope specifies permissions."""
+        self.assertEqual(_sibling_push_only_fault({}, None), SIBLING_PUSH_ONLY_FAULT)
+        self.assertIsNone(_sibling_push_only_fault({}, {}))
+        self.assertIsNone(_sibling_push_only_fault({"permissions": {}}, None))
+
+    def test_sibling_push_only_rule_triggers_on_environment_or_write_alone(self) -> None:
+        """Exercise each trigger independently of the deploy concurrency guard."""
+        read = {"contents": "read"}
+        write = {"pages": "write"}
+        for job in (
+            {"permissions": write},
+            {"environment": "github-pages", "permissions": read},
+            {"permissions": "write-all"},
+        ):
+            with self.subTest(job=job):
+                self.assertEqual(_sibling_push_only_fault(job, read), SIBLING_PUSH_ONLY_FAULT)
+                self.assertIsNone(_sibling_push_only_fault({**job, "if": PUSH_ONLY_IF}, read))
+        self.assertIsNone(_sibling_push_only_fault({"permissions": read}, write))
+        self.assertEqual(_sibling_push_only_fault({}, write), SIBLING_PUSH_ONLY_FAULT)
+        self.assertIsNone(_sibling_push_only_fault({}, read))
+
+    @staticmethod
+    def _pages_git_env() -> dict[str, str]:
+        """Build an isolated Git environment with identity in env and global/system config disabled."""
+        # bound: len(os.environ) inherited environment variables
+        isolated = {key: val for key, val in os.environ.items() if not key.startswith("GIT_")}
+        isolated.update(
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_AUTHOR_NAME="Pages Fixture",
+            GIT_AUTHOR_EMAIL="pages@example.invalid",
+            GIT_COMMITTER_NAME="Pages Fixture",
+            GIT_COMMITTER_EMAIL="pages@example.invalid",
+        )
+        return isolated
+
+    @staticmethod
+    def _init_pages_repo(repo_dir: pathlib.Path, git_env: dict[str, str], branch: str) -> tuple[str, str]:
+        """Create a two-commit local Git repository on branch without global config or commit signing."""
+        repo_dir.mkdir(parents=True)
+        init_commands = (
+            ["git", "init", "-q", "--template="],
+            ["git", "symbolic-ref", "HEAD", f"refs/heads/{branch}"],
+        )
+        for cmd in init_commands:  # bound: 2 init commands
+            subprocess.run(cmd, cwd=repo_dir, env=git_env, check=True, timeout=30, capture_output=True, text=True)
+        shas: list[str] = []
+        for idx in (1, 2):  # bound: 2 fixture commits
+            (repo_dir / "index.md").write_text(f"v{idx}\n", encoding="utf-8")
+            subprocess.run(
+                ["git", "add", "--", "index.md"],
+                cwd=repo_dir, env=git_env, check=True, timeout=30, capture_output=True, text=True,
+            )
+            subprocess.run(
+                ["git", "commit", "--no-gpg-sign", "-q", "-m", f"Commit {idx}"],
+                cwd=repo_dir, env=git_env, check=True, timeout=30, capture_output=True, text=True,
+            )
+            rev = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=repo_dir, env=git_env, check=True, timeout=30, capture_output=True, text=True,
+            )
+            shas.append(rev.stdout.strip())
+        return shas[0], shas[1]
+
+    def _replay_pages_newest_script(
+        self,
+        run_script: str,
+        parent: pathlib.Path,
+        git_env: dict[str, str],
+        case_row: tuple[str, str, str, bool, str, bool],
+    ) -> None:
+        """Run one pages.yml newest-merge script case against a local file:// repository and check outputs."""
+        label, repo_rel, sha, ok, expected_out, expect_summary = case_row
+        out_path = parent / f"{label}.out"
+        sum_path = parent / f"{label}.sum"
+        out_path.write_text("", encoding="utf-8")
+        sum_path.write_text("", encoding="utf-8")
+        env = {
+            **git_env,
+            "GITHUB_SERVER_URL": parent.as_uri(),
+            "GITHUB_REPOSITORY": repo_rel,
+            "SITE_REVISION": sha,
+            "GITHUB_OUTPUT": str(out_path),
+            "GITHUB_STEP_SUMMARY": str(sum_path),
+        }
+        proc = subprocess.run(
+            ["bash", "-c", run_script],
+            cwd=parent, env=env, timeout=30, check=False, capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode == 0, ok, proc.stdout + proc.stderr)
+        self.assertEqual(read_config(out_path), expected_out)
+        self.assertEqual(bool(read_config(sum_path).strip()), expect_summary)
+        if not ok:
+            self.assertIn("::error::", proc.stdout)
+
+    @requires_pages_replay
+    def test_pages_newest_merge_script_matches_deploy_and_checks_main_head(self) -> None:
+        """Extract newest run text from pages.yml, assert deploy matches, and replay head/old/missing cases."""
+        doc = load_unique_yaml(_read_workflow_text(WORKFLOWS / "pages.yml"))
+        jobs = doc["jobs"]
+        push = "github.event_name == 'push'"
+        self.assertEqual(doc["on"]["push"]["branches"], ["main"])
+        self.assertEqual(jobs["newest"]["if"], push)
+        self.assertEqual(jobs["newest"]["outputs"]["current"], "${{ steps.newest.outputs.current }}")
+        self.assertEqual(jobs["deploy"]["if"], push + " && needs.newest.outputs.current == 'true'")
+        self.assertEqual(jobs["deploy"]["concurrency"], {"group": "pages-deploy", "cancel-in-progress": False})
+        steps = jobs["build"]["steps"]
+        self.assertEqual([s.get("if") for s in steps if s.get("name") == "Upload Pages artifact"], [push])
+        builds = [step["run"] for step in steps if step.get("name") == "Build and check the site"]
+        self.assertEqual(len(builds), 1)
+        install = [line.strip() for line in builds[0].replace("\\\n", "").splitlines() if "pip install" in line]
+        self.assertEqual([" ".join(line.split()) for line in install], [
+            '"$venv/bin/python" -I -m pip install --require-hashes --only-binary=:all: -r .config/docs/requirements.txt',
+        ])
+        newest_step = doc["jobs"]["newest"]["steps"][0]
+        deploy_step = doc["jobs"]["deploy"]["steps"][0]
+        self.assertEqual(newest_step["id"], "newest")
+        self.assertEqual(deploy_step["id"], "newest")
+        run_script = newest_step["run"]
+        self.assertIsInstance(run_script, str)
+        self.assertEqual(run_script, deploy_step["run"])
+        gate = "steps.newest.outputs.current == 'true'"
+        self.assertEqual([step.get("if") for step in doc["jobs"]["deploy"]["steps"]], [None, gate])
+        self.assertEqual(doc["jobs"]["newest"]["needs"], "build")
+        self.assertEqual(doc["jobs"]["deploy"]["needs"], ["build", "newest"])
+        self.assertIn("github.event.pull_request.head.sha || github.ref", doc["concurrency"]["group"])
+        checkout = next(step for step in steps if step.get("id") == "source")
+        self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
+        self.assertEqual(jobs["build"]["outputs"]["revision"], "${{ steps.publish_source.outputs.revision }}")
+        for step in (newest_step, deploy_step):
+            self.assertEqual(step["env"]["SITE_REVISION"], "${{ needs.build.outputs.revision }}")
+        git_env = self._pages_git_env()
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = pathlib.Path(tmp).resolve()
+            older_sha, head_sha = self._init_pages_repo(parent / "owner" / "fae", git_env, "main")
+            self._init_pages_repo(parent / "owner" / "no-main", git_env, "other")
+            for repo in ("fae", "no-main"):
+                subprocess.run(
+                    ["git", "branch", "a/refs/heads/main", "HEAD~1"],
+                    cwd=parent / "owner" / repo, env=git_env, check=True, timeout=30, capture_output=True,
+                )
+            cases = (
+                ("head", "owner/fae", head_sha, True, "current=true\n", False),
+                ("older", "owner/fae", older_sha, True, "current=false\n", True),
+                ("missing_repo", "owner/missing", head_sha, False, "", False),
+                ("missing_main", "owner/no-main", head_sha, False, "", False),
+            )
+            for row in cases:  # bound: 4 script replay cases
+                with self.subTest(case=row[0]):
+                    self._replay_pages_newest_script(run_script, parent, git_env, row)
 
     def test_schema_accepts_target_trigger_checkout_inputs_and_scan_keys(self) -> None:
         """Accept every key main's scan workflows added, at its place and with its decoded type."""
@@ -1889,7 +2477,7 @@ class RequiredTriggerTest(unittest.TestCase):
 
     def test_missing_matrix_key_preserves_sibling_credit(self) -> None:
         """Report a missing key in a later row and still credit a sibling in either job order."""
-        test = FIXTURE_JOB | {"name": "Test ${{ matrix.language }}"}
+        test = FIXTURE_JOB | {"permissions": {}, "name": "Test ${{ matrix.language }}"}
         build = FIXTURE_JOB | {"name": "Build"}
         matrix = {"include": [{"language": "Linux"}, {"build-mode": "none"}]}
         for ids in (("test", "build"), ("build", "test")):
@@ -2137,7 +2725,11 @@ class RequiredTriggerTest(unittest.TestCase):
             holding = {context for context in contexts if holds_check(text, context)}
             held |= holding
             if holding:
-                faults.extend(group_faults(text, path.name, GROUP_KEYS_BY_WORKFLOW.get(path.name, GROUP_KEYS)))
+                faults.extend(
+                    group_faults(
+                        text, path.name, GROUP_KEYS_BY_WORKFLOW.get(path.name, GROUP_KEYS), contexts=contexts,
+                    )
+                )
         # Every required check is held by a workflow, so no group goes unchecked because no workflow matched.
         self.assertEqual(held, set(contexts))
         self.assertEqual(faults, [])

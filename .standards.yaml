@@ -4,8 +4,8 @@ repository:
   owner: lusoris
   name: fae
   visibility: public
-  description: "Offline-first modular operations framework, first target Farming Simulator 25: job board, manual guidance and verified automation"
-  homepage: ""
+  description: "FAE is a free Farming Simulator 25 mod that gives you a job board for your transport jobs."
+  homepage: "https://lusoris.github.io/fae/"
   topics: []
 profiles:
   - template-seed
