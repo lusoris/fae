@@ -1475,11 +1475,12 @@ end)
 
 --- Ways a failed write can leave a board file with no job: with a checksum that differs, and with one that fits.
 local WRONG_LEFT = {
-    function(files)
-        files[PATH]["faeJobBoard#jobCount"] = 0
-        files[PATH]["faeJobBoard#retiredCount"] = 0
+    function(files, target)
+        local path = target or PATH
+        files[path]["faeJobBoard#jobCount"] = 0
+        files[path]["faeJobBoard#retiredCount"] = 0
     end,
-    function(files) files[PATH] = emptyBoardFile() end,
+    function(files, target) files[target or PATH] = emptyBoardFile() end,
 }
 
 case("a failed write that leaves a well formed wrong file never reaches the second file", function()
@@ -3535,6 +3536,320 @@ case("same directory as loaded: copyFile not called", function()
     expectEqual(calls, 1, "different folder skips file already held there")
     expectEqual(world.files["/other/faeJobBoard.xml"].kept, "already-there", "target file untouched")
     expectEqual(world.files["/other/faeJobBoardPrevious.xml"].raw, "second-file", "absent file carried")
+end)
+
+--- Copy every file map entry so an independent restart cannot mutate a snapshot table in place.
+local function cloneFiles(files)
+    local out = {}
+    for path, item in pairs(files) do -- bound: files in world
+        out[path] = type(item) == "table" and copy(item) or item
+    end
+    return out
+end
+
+--- Finish and clear the selected job through the menu dialog, then close the board.
+local function finishAndClearFirst(world)
+    if not world.mod.state.view.open then
+        press(world, "FAE_BOARD_TOGGLE")
+    end
+    local dialog = assert(world.gui.current, "dialog")
+    dialog.jobList:selectIndex(1)
+    for _ = 1, 3 do -- bound: claim, start, finish
+        dialog:onClickAct()
+    end
+    dialog:onClickClear()
+    closeBoard(world)
+end
+
+--- Return the saved board file of a career that added one Wheat job, finished it and cleared it (0 jobs, 1 retired id).
+local function clearedOneJobFile()
+    local seed = newWorld()
+    start(seed)
+    addJob(seed)
+    finishAndClearFirst(seed)
+    save(seed)
+    return copy(seed.files[PATH])
+end
+
+case("241 case 2: a failed board write stays refused after a restart and never overwrites the second file",
+    function()
+        local modes = { { "in-place", save, PATH }, { "swap", swapSave, TEMP_PATH } }
+        for _, mode in ipairs(modes) do -- bound: two save modes
+            local modeName, runSave, target = mode[1], mode[2], mode[3]
+            for index, leave in ipairs(WRONG_LEFT) do -- bound: two leftovers
+                local label = modeName .. "/" .. index
+                local world = newWorld()
+                start(world)
+                addJob(world)
+                closeBoard(world)
+                runSave(world)
+                addAnother(world)
+                local empty = emptyBoardFile()
+                local good = saveXMLFile
+                saveXMLFile = function(id)
+                    local path = world.open[id].path
+                    local result = good(id)
+                    if path ~= target then
+                        return result
+                    end
+                    if index == 2 then
+                        world.files[target] = copy(empty)
+                    else
+                        leave(world.files, target)
+                    end
+                    return false
+                end
+                runSave(world)
+                saveXMLFile = good
+                expectEqual(jobs(world.files, PATH), 0, label .. " wrong board left")
+                expectEqual(jobs(world.files, PREVIOUS), 1, label .. " second file kept")
+                expectEqual(frame(world), NOT_SAVED, label .. " failed save notice")
+                local again = newWorld(cloneFiles(world.files))
+                start(again)
+                expectEqual(frame(again), FROM_PREVIOUS, label .. " recovery notice")
+                expectEqual(printed(again, "FAE: job board ready, 1 jobs"), 1, label .. " job kept")
+                local why = index == 1 and "the checksum of the save differs" or "failed the check of the save before"
+                expectEqual(printed(again, why), 1, label .. " reason")
+                runSave(again)
+                expectEqual(jobs(again.files, PATH), 1, label .. " saved main")
+                expectEqual(jobs(again.files, PREVIOUS), 1, label .. " second file never overwritten")
+                expectEqual(again.files[PREVIOUS]["faeJobBoard.jobs.job(0)#cargo"], "Wheat", label .. " second cargo")
+                expectEqual(frame(again), "", label .. " notice cleared")
+                local third = newWorld(cloneFiles(again.files))
+                start(third)
+                expectEqual(frame(third), "", label .. " clean reload")
+                expectEqual(printed(third, "FAE: job board ready, 1 jobs"), 1, label .. " reload count")
+                noLeak(third)
+            end
+        end
+    end)
+
+case("a rejected mark lets a different good board file load without a notice", function()
+    local empty, oats = emptyBoardFile(), boardFileWith("Oats")
+    local world = newWorld()
+    start(world)
+    addJob(world)
+    closeBoard(world)
+    swapSave(world)
+    addAnother(world)
+    local broken = breakWrites(world, TEMP_PATH, 1, 1, false, function(files) files[TEMP_PATH] = copy(empty) end)
+    swapSave(world)
+    broken.restore()
+    expectEqual(world.files[PREVIOUS]["faeJobBoard#rejected"], empty["faeJobBoard#checksum"], "mark present")
+    world.files[PATH] = oats
+    local again = newWorld(cloneFiles(world.files))
+    start(again)
+    expectEqual(frame(again), "", "no notice")
+    expectEqual(printed(again, "FAE: job board ready, 1 jobs"), 1, "loaded main")
+    expectEqual(printed(again, "loaded from " .. PREVIOUS), 0, "second file not used")
+    press(again, "FAE_BOARD_TOGGLE")
+    expectEqual(again.gui.current.jobList.cells[1].attributes.cargo.text, "Oats", "main board cargo")
+    noLeak(again)
+end)
+
+case("a good save whose checksum equals the earlier rejected mark loads without a notice", function()
+    local cleared = clearedOneJobFile()
+    local modes = { { "in-place", save, PATH }, { "swap", swapSave, TEMP_PATH } }
+    for _, mode in ipairs(modes) do -- bound: two save modes
+        local modeName, runSave, target = mode[1], mode[2], mode[3]
+        local world = newWorld()
+        start(world)
+        addJob(world)
+        closeBoard(world)
+        runSave(world)
+        addAnother(world)
+        local broken = breakWrites(world, target, 1, 1, false, function(files) files[target] = copy(cleared) end)
+        runSave(world)
+        broken.restore()
+        expectEqual(world.files[PREVIOUS]["faeJobBoard#rejected"], cleared["faeJobBoard#checksum"], modeName .. " mark")
+        local again = newWorld(cloneFiles(world.files))
+        start(again)
+        expectEqual(frame(again), FROM_PREVIOUS, modeName .. " recovered")
+        finishAndClearFirst(again)
+        runSave(again)
+        expectEqual(again.files[PATH]["faeJobBoard#checksum"], cleared["faeJobBoard#checksum"], modeName .. " same sum")
+        expectEqual(again.files[PREVIOUS]["faeJobBoard#rejected"], nil, modeName .. " mark cleared")
+        local reloaded = newWorld(cloneFiles(again.files))
+        start(reloaded)
+        expectEqual(frame(reloaded), "", modeName .. " no notice")
+        expectEqual(printed(reloaded, "FAE: job board ready, 0 jobs"), 1, modeName .. " empty board loaded")
+        expectEqual(printed(reloaded, "loaded from " .. PREVIOUS), 0, modeName .. " main file loaded")
+        noLeak(reloaded)
+    end
+end)
+
+case("first save of a new career failing with a wrong board file writes no second file", function()
+    local empty = emptyBoardFile()
+    local modes = { { "in-place", save, PATH }, { "swap", swapSave, TEMP_PATH } }
+    for _, mode in ipairs(modes) do -- bound: two save modes
+        for _, outcome in ipairs({ false, "raise" }) do -- bound: two outcomes
+            local label = mode[1] .. "/" .. tostring(outcome)
+            local world = newWorld()
+            start(world)
+            addJob(world)
+            closeBoard(world)
+            local broken = breakWrites(world, mode[3], 1, 1, outcome, function(files)
+                files[mode[3]] = copy(empty)
+            end)
+            mode[2](world)
+            broken.restore()
+            expectEqual(world.files[PREVIOUS], nil, label .. " no second file")
+            expectEqual(world.files[TEMP_PREVIOUS], nil, label .. " no temp second file")
+            expectEqual(printed(world, "not marked"), 0, label .. " no mark line")
+            expectEqual(printed(world, "not repaired"), 0, label .. " no repair line")
+            expectEqual(printed(world, "saving the job board failed"), 0, label .. " nothing raised")
+            expectEqual(frame(world), NOT_SAVED, label .. " notice")
+            noLeak(world)
+        end
+    end
+end)
+
+--- Run one in-place failed save leaving `empty` at PATH while breaking writes `2..last` of PREVIOUS.
+local function brokenMarkSave(empty, last, outcome, leave)
+    local world = twoJobs()
+    breakWrites(world, PATH, 1, 1, false, function(files) files[PATH] = copy(empty) end)
+    local broken = breakWrites(world, PREVIOUS, 2, last, outcome, leave)
+    save(world)
+    return world, broken.count
+end
+
+case("a failed mark write logs once and leaves a readable second or main board file", function()
+    local empty = emptyBoardFile()
+    local markLine = "FAE: the rejected board was not marked in " .. PREVIOUS .. ": "
+    local repairLine = "FAE: the second board file was not repaired in " .. PREVIOUS .. ": "
+    for _, outcome in ipairs({ false, "raise" }) do -- bound: two outcomes
+        local label = tostring(outcome)
+        local unspoiled, tries1 = brokenMarkSave(empty, 9, outcome)
+        expectEqual(tries1, 2, label .. " unspoiled tries")
+        expectEqual(printed(unspoiled, markLine), 1, label .. " unspoiled line")
+        expectEqual(printed(unspoiled, "not repaired"), 0, label .. " unspoiled repair line")
+        expectEqual(printed(unspoiled, "saving the job board failed"), 0, label .. " unspoiled raised")
+        expectEqual(jobs(unspoiled.files, PREVIOUS), 1, label .. " readable second file")
+        noLeak(unspoiled)
+        local repaired, tries2 = brokenMarkSave(empty, 2, outcome, spoilPrevious)
+        expectEqual(tries2, 3, label .. " repaired tries")
+        expectEqual(printed(repaired, markLine), 1, label .. " repaired mark line")
+        expectEqual(printed(repaired, "not repaired"), 0, label .. " repaired quiet")
+        expectEqual(jobs(repaired.files, PREVIOUS), 1, label .. " repaired second file")
+        noLeak(repaired)
+        local bothBroken, tries3 = brokenMarkSave(empty, 9, outcome, spoilPrevious)
+        expectEqual(tries3, 3, label .. " single repair try only")
+        expectEqual(printed(bothBroken, markLine), 1, label .. " both mark line")
+        expectEqual(printed(bothBroken, repairLine), 1, label .. " both repair line")
+        expectEqual(printed(bothBroken, "saving the job board failed"), 0, label .. " both raised")
+        expectEqual(jobs(bothBroken.files, PATH), 0, label .. " readable board file left")
+        noLeak(bothBroken)
+    end
+    local badMark = twoJobs()
+    breakWrites(badMark, PATH, 1, 1, false, function(files) files[PATH] = copy(empty) end)
+    badMark.only = PREVIOUS
+    local count = 0
+    badMark.damage = function(files, path)
+        count = count + 1
+        if count == 2 then files[path]["faeJobBoard#rejected"] = nil end
+    end
+    save(badMark)
+    expectEqual(printed(badMark, "the rejected mark differs"), 1, "unchecked mark caught")
+    expectEqual(jobs(badMark.files, PREVIOUS), 1, "repaired unmarked second file")
+    noLeak(badMark)
+end)
+
+--- Run `sequence(world)` and interrupt right after the `stopAt`-th `saveXMLFile` call finishes.
+local function runUntilWrite(stopAt, sequence)
+    local world = twiceSwapped()
+    addAnother(world)
+    local good, writes = saveXMLFile, 0
+    saveXMLFile = function(id)
+        local result = good(id)
+        writes = writes + 1
+        if writes == stopAt then
+            world.stopSave = true
+            error("power lost", 0)
+        end
+        return result
+    end
+    pcall(sequence, world, good)
+    saveXMLFile = good
+    return world
+end
+
+--- Run one in-place good save clearing a matching `cleared` mark and stop right after write `stopAt`.
+local function stopInPlaceClear(cleared, stopAt)
+    local seed = newWorld()
+    start(seed)
+    addJob(seed)
+    closeBoard(seed)
+    save(seed)
+    addAnother(seed)
+    local failFirst = breakWrites(seed, PATH, 1, 1, false, function(files) files[PATH] = copy(cleared) end)
+    save(seed)
+    failFirst.restore()
+    local resumed = newWorld(cloneFiles(seed.files))
+    start(resumed)
+    finishAndClearFirst(resumed)
+    local good, writes = saveXMLFile, 0
+    saveXMLFile = function(id)
+        local result = good(id)
+        writes = writes + 1
+        if writes == stopAt then error("power lost", 0) end
+        return result
+    end
+    save(resumed)
+    saveXMLFile = good
+    return resumed
+end
+
+case("stopping after each single write of a failed save and the good save after it loads a good board", function()
+    local empty, cleared = emptyBoardFile(), clearedOneJobFile()
+    for stopAt = 1, 5 do -- bound: three writes in failed swap save plus two in good swap save
+        local world = runUntilWrite(stopAt, function(w, good)
+            local real = saveXMLFile
+            saveXMLFile = function(id)
+                if w.open[id].path == TEMP_PATH then
+                    w.files[TEMP_PATH] = copy(empty)
+                    local _, err = pcall(real, id)
+                    if err then
+                        w.files[TEMP_PATH] = copy(empty)
+                        error(err, 0)
+                    end
+                    return false
+                end
+                return real(id)
+            end
+            swapSave(w)
+            saveXMLFile, w.stopSave = real, false
+            swapSave(w)
+            saveXMLFile = good
+        end)
+        local again = newWorld(cloneFiles(world.files))
+        start(again)
+        expectEqual(#assert(Board.list(again.mod.state.view.board)) >= 2, true, "swap stop " .. stopAt)
+        noLeak(again)
+    end
+    for stopAt = 1, 2 do -- bound: two writes of an in-place good save clearing a matching mark
+        local resumed = stopInPlaceClear(cleared, stopAt)
+        local restarted = newWorld(cloneFiles(resumed.files))
+        start(restarted)
+        local expectedJobs = stopAt == 1 and 1 or 0
+        expectEqual(#assert(Board.list(restarted.mod.state.view.board)), expectedJobs, "in-place stop " .. stopAt)
+        expectEqual(frame(restarted), stopAt == 1 and FROM_PREVIOUS or "", "in-place notice " .. stopAt)
+        noLeak(restarted)
+    end
+end)
+
+case("a failed last repair write in recover logs once", function()
+    for _, outcome in ipairs({ false, "raise" }) do -- bound: two outcomes
+        local label = tostring(outcome)
+        local world = threeJobs()
+        breakWrites(world, PATH, 1, 1, false)
+        local broken = breakWrites(world, PREVIOUS, 2, 9, outcome, spoilPrevious)
+        save(world)
+        saidOnce(world, label)
+        expectEqual(broken.count, 3, label .. " single repair try")
+        expectEqual(printed(world, "FAE: the second board file was not repaired in " .. PREVIOUS .. ": "), 1,
+            label .. " repair line")
+        noLeak(world)
+    end
 end)
 
 local function host()

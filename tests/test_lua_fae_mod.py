@@ -127,7 +127,7 @@ MOD_MUTANTS = (
     ("mark not cleared after the put-back", "    state.marked[path] = nil\n", ""),
     ("failed put-back unsaid",
      '        log("FAE: the older board was not put back into " .. previous .. ": " .. tostring(why))\n', ""),
-    ("no second write after a failed put-back", "        writeAndCheck(copied.current, previous)\n", ""),
+    ("no second write after a failed put-back", "        repairPrevious(copied.current, previous)\n", ""),
     ("second write over a readable second file",
      "if failed and not holds(copied.current, previous) and not holds(copied.older, previous) then",
      "if failed then"),
@@ -262,6 +262,37 @@ MOD_MUTANTS = (
     ("carry-over removed", "        carryUnread(state, missionInfo)\n", ""),
     ("absent target unnoticed", "if not (copied and fileExists(target)) then", "if not copied then"),
     ("carry-over into the same folder", " or directory == state.directory", ""),
+    ("mark not written", "        markRejected(state, newFolder, path, previous)\n", ""),
+    ("mark not read", "local board, ledger, checksum, rejected = BoardSave.read(xml)",
+     "local board, ledger, checksum = BoardSave.read(xml)"),
+    ("mark compared to the wrong file", "if second ~= nil and second.rejected == snapshot.checksum then",
+     "if second ~= nil and second.rejected == second.checksum then"),
+    ("rejected board unmarked at load", "            Mod.state.marked[path] = rejected\n", ""),
+    ("mark refuses a different good board", "if second ~= nil and second.rejected == snapshot.checksum then",
+     "if second ~= nil and second.rejected ~= nil then"),
+    ("mark kept after a good save",
+     "    if not newFolder and copied == nil and not clearRejected(state, stored, path, previous) then\n"
+     "        return\n    end\n", ""),
+    ("stored keeps rejected mark", "        if stored ~= nil then\n            stored.rejected = nil\n        end\n",
+     ""),
+    ("mark cleared before board write",
+     "    local written, reason, stored = writeChecked(state, path)\n",
+     "    if not newFolder and copied == nil then\n"
+     "        local second = olderBoard(previous)\n"
+     "        if second ~= nil and second.rejected ~= nil then\n"
+     "            writeAndCheck({ board = second.board, ledger = second.ledger }, previous)\n"
+     "        end\n    end\n    local written, reason, stored = writeChecked(state, path)\n"),
+    ("mark written on first save",
+     "local base = wrong ~= nil and (newFolder and state.stored or olderBoard(previous)) or nil",
+     "local base = wrong ~= nil and (newFolder and (state.stored or emptySnapshot()) or olderBoard(previous)) or nil"),
+    ("mark failure unsaid",
+     '        log("FAE: the rejected board was not marked in " .. previous .. ": " .. tostring(why))\n', ""),
+    ("written mark not checked",
+     "    if same and snapshot.rejected ~= stored.rejected then\n"
+     '        return nil, "the rejected mark differs"\n    end\n',
+     ""),
+    ("repair line removed",
+     '        log("FAE: the second board file was not repaired in " .. previous .. ": " .. tostring(why))\n', ""),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -430,6 +461,25 @@ MOD_CASES = {
         "unread board, swap save: both files carried byte for byte; next load refuses again with the notice",
     "absent target unnoticed": "copyFile missing, raising, doing nothing: one line each, nothing raised",
     "carry-over into the same folder": "same directory as loaded: copyFile not called",
+    "mark not written":
+        "241 case 2: a failed board write stays refused after a restart and never overwrites the second file",
+    "mark not read":
+        "241 case 2: a failed board write stays refused after a restart and never overwrites the second file",
+    "mark compared to the wrong file":
+        "241 case 2: a failed board write stays refused after a restart and never overwrites the second file",
+    "rejected board unmarked at load":
+        "241 case 2: a failed board write stays refused after a restart and never overwrites the second file",
+    "mark refuses a different good board": "a rejected mark lets a different good board file load without a notice",
+    "mark kept after a good save":
+        "a good save whose checksum equals the earlier rejected mark loads without a notice",
+    "stored keeps rejected mark":
+        "a good save whose checksum equals the earlier rejected mark loads without a notice",
+    "mark cleared before board write":
+        "stopping after each single write of a failed save and the good save after it loads a good board",
+    "mark written on first save": "first save of a new career failing with a wrong board file writes no second file",
+    "mark failure unsaid": "a failed mark write logs once and leaves a readable second or main board file",
+    "written mark not checked": "a failed mark write logs once and leaves a readable second or main board file",
+    "repair line removed": "a failed last repair write in recover logs once",
 }
 
 # Each mutant plants one defect in BoardDialog.lua the spec must catch: (name, original text, replacement).

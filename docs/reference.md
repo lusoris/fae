@@ -651,8 +651,16 @@ the previous board also restores its delivery totals (`lua/fae/FaeMod.lua`,
 saving altogether (`lua/fae/FaeMod.lua`).
 
 The root attributes on `faeJobBoard` are `formatVersion`, `jobCount`,
-`retiredCount`, `receiptCount`, `receiptScope` (`"fae"`) and `checksum`
-(`lua/fae/BoardSave.lua`). Zero-based `jobs.job(i)#<field>` entries store the
+`retiredCount`, `receiptCount`, `receiptScope` (`"fae"`), `checksum` and
+optional `rejected` (`lua/fae/BoardSave.lua`). `rejected` is an optional whole
+number from `0` to `2,147,483,646` (`CHECKSUM_MODULUS - 1`) written on
+`faeJobBoardPrevious.xml` to record the checksum of a `faeJobBoard.xml` file
+that failed read-back verification while remaining readable; it lies outside
+`checksum` and keeps `formatVersion` unchanged, so version 1 and version 2
+files carrying `rejected` still load in readers without `rejected` support.
+`BoardSave.read` returns `(board, ledger, checksum, rejected)` and refuses any
+non-`nil` `rejected` value that is not a whole number in `0..2,147,483,646`.
+Zero-based `jobs.job(i)#<field>` entries store the
 13 job fields (`id`, `source`, `destination`, `cargo`, `quantity`, `state`,
 `claimant`, `claimEpoch`, `releaseReason`, `loaded`, `delivered`, `carrier`,
 `custodyEpoch`, omitting `nil` fields), `retired.id(i)#value` stores retired
@@ -682,9 +690,15 @@ Version 1 files from release 0.1.0 load with their original version 1 checksum
   files, loads an empty board with the overlay closed and disables saving for
   the session.
 - A missing or damaged file, including a missing `formatVersion` or a checksum
-  mismatch, lets FAE try `faeJobBoardPrevious.xml` (`lua/fae/FaeMod.lua`,
-  `lua/fae/BoardSave.lua`). Check your jobs after recovery. Recent changes may
-  be missing.
+  mismatch, or a `faeJobBoard.xml` whose `checksum` equals the `rejected`
+  attribute on a readable `faeJobBoardPrevious.xml` (`the file failed the check
+  of the save before`), lets FAE load `faeJobBoardPrevious.xml` (`lua/fae/FaeMod.lua`,
+  `lua/fae/BoardSave.lua`), keeping `faeJobBoard.xml` marked for the session so
+  an in-place save does not copy the rejected file into
+  `faeJobBoardPrevious.xml` while stripping `rejected` from `state.stored`. A
+  second file that does not read, carries no `rejected` attribute, or carries
+  another checksum leaves `faeJobBoard.xml` accepted. Check your jobs after
+  recovery. Recent changes may be missing.
 - An explicit unsupported `formatVersion` (other than `1` or `2`, checked by
   `BoardSave.otherFormat` in `lua/fae/BoardSave.lua`) in the main file rules
   out that fallback. If the format is unsupported or no existing board can be
@@ -721,8 +735,24 @@ is missing, the save can fail with the “NOT saved” notice. Writing uses
 
 If writing the main file fails but leaves its original board intact, FAE tries
 to restore the older backup. If that fails and the backup matches neither board,
-FAE tries once to write the intact board to the backup. A later save may replace
-a failed file this session wrote. FAE keeps an unverified write out of the backup.
+FAE tries once to write the intact board to the backup and logs if that repair
+also fails. When writing `faeJobBoard.xml` fails verification and leaves a
+marked, readable wrong board file, FAE rewrites `faeJobBoardPrevious.xml`
+through `writeAndCheck` (holding `state.stored` in a new `tempsavegame` folder,
+or what `recover` left in `faeJobBoardPrevious.xml` on the in-place path) with
+`rejected` set to that wrong file’s `checksum` (`lua/fae/FaeMod.lua`). On the
+first save of a new career (`state.stored` is `nil` and no
+`faeJobBoardPrevious.xml` exists), no second file and no mark are written
+because there is no earlier board to protect. If writing the mark fails, FAE
+logs one line and runs the single unmarked repair try once when
+`faeJobBoardPrevious.xml` no longer holds the unmarked board. A later save may
+replace a failed file this session wrote; `state.stored` never retains
+`rejected`, and when an in-place save verifies a new `faeJobBoard.xml` without
+having rewritten `faeJobBoardPrevious.xml`, FAE clears `faeJobBoardPrevious.xml`
+after verifying `faeJobBoard.xml` whenever its `rejected` mark equals the new
+board file’s `checksum` (keeping `faeJobBoard.xml` marked and setting
+`fae_notice_not_saved` if clearing fails while that matching mark remains). FAE
+keeps an unverified write out of the backup.
 
 Check for a yellow notice when the menu closes after a save. If saving
 failed, keep the game open while you check the log and back up your files.
@@ -823,7 +853,7 @@ cannot start a forged log line.
 | `FAE: menu board unavailable (<part>), the text board is used` | A startup GUI check in `dialogPart()` failed, loading the profiles or dialog XML failed, or `g_gui:showDialog` returned `nil` (`<part>` is `FaeBoardDialog`); the fallback text board is used for the rest of the session. |
 | `FAE: this savegame has no folder yet, starting an empty board` | A newly started career slot has not been saved to disk yet. |
 | `FAE: the key for <ACTION> was not registered; another action may use its key` | The game reported a key binding collision for `<ACTION>`; rebind it in the control settings (logged once per action). |
-| `FAE: <path> was not read: <reason>; the board of the save before was loaded from <previous>` | Primary board file was missing or damaged; backup file loaded instead. |
+| `FAE: <path> was not read: <reason>; the board of the save before was loaded from <previous>` | Primary board file was missing, damaged, or matched the `rejected` checksum mark in `faeJobBoardPrevious.xml` (`the file failed the check of the save before`); backup file loaded instead. |
 | `FAE: <previous> was not read: <reason>` | Primary board file failed and the backup file also failed to read. |
 | `FAE: <path> was not read: <reason>; the job board and saving are off; a career save carries the file over unchanged; back it up before you repair or remove it` | Saved board could not be read (including a different format version); the board and saving stay off for the session, and a career save carries unread board files over unchanged. |
 | `FAE: the board was not saved: <path> holds a board that was not read` | FAE protected an existing file it could not inspect at load. The path names `faeJobBoard.xml` or, if that file is absent, `faeJobBoardPrevious.xml`. The file may be intact. |
@@ -832,6 +862,9 @@ cannot start a forged log line.
 | `FAE: <source> was not carried to <target>[: <reason>]; savegameBackup still has it` | Carrying an unread board file into a new `tempsavegame` folder with `copyFile` failed (`lua/fae/FaeMod.lua`). |
 | `FAE: the board was not saved to <path>: <reason>` | Writing or read-back verification of `faeJobBoard.xml` failed. |
 | `FAE: the older board was not put back into <previous>: <reason>` | Restoring `faeJobBoardPrevious.xml` after a failed save did not succeed. |
+| `FAE: the second board file was not repaired in <previous>: <reason>` | The single unmarked repair attempt on `faeJobBoardPrevious.xml` after a failed put-back or failed mark write did not succeed (`lua/fae/FaeMod.lua`). |
+| `FAE: the rejected board was not marked in <previous>: <reason>` | Writing the `rejected` checksum mark into `faeJobBoardPrevious.xml` after a failed save check did not succeed (`lua/fae/FaeMod.lua`). |
+| `FAE: the rejected mark was not cleared in <previous>: <reason>` | Clearing a matching `rejected` mark from `faeJobBoardPrevious.xml` after a verified in-place save did not succeed (`lua/fae/FaeMod.lua`). |
 | `FAE: roads <R>, nodes <N>, edges <E>, components <C>, skipped <S>, gaps <G>` | Initial road spline import or a rebuild after a `10` s or post-idle fingerprint change succeeded (`lua/fae/DriveShell.lua`). |
 | `FAE: using direct guidance: <reason>` | Road spline import failed with no road network loaded yet; guidance uses direct bearings on an empty road graph (logged once per distinct reason, `lua/fae/DriveShell.lua`). |
 | `FAE: road import failed, keeping current roads: <reason>` | A `10` s or post-idle road spline refresh failed while a road network was already loaded; guidance keeps the current road network (logged once per distinct reason, `lua/fae/DriveShell.lua`). |

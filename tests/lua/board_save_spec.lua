@@ -16,6 +16,7 @@ local VERSION = "faeJobBoard#formatVersion"
 local JOB_COUNT = "faeJobBoard#jobCount"
 local RETIRED_COUNT = "faeJobBoard#retiredCount"
 local CHECKSUM = "faeJobBoard#checksum"
+local REJECTED = "faeJobBoard#rejected"
 local DIFFERS = "the checksum of the save differs"
 --- The checksum of one open job from spec("job-1"); a change of the algorithm or of its input changes it.
 local LEGACY_PINNED, PINNED = 1185093805, 91344316
@@ -652,6 +653,69 @@ case("matches compares receipt scope, count and fields", function()
     expectRefused("receipt 1 field claimant", Save.matches(board, board, ledger, mixedLedger("farm", "other")))
     expectRefused("ledger", Save.matches(board, board, nil, ledger))
     expectRefused("ledger", Save.matches(board, board, ledger, nil))
+end)
+
+case("a rejected mark round trips outside the checksum", function()
+    local plain = saved(boardWith({ "job-1" }), mixedLedger())
+    for _, mark in ipairs({ -0.0, 0, PINNED, 2147483646 }) do -- bound: four valid marks
+        local expected = mark == 0 and 0 or mark
+        local xml = memory()
+        expectEqual(assert(Save.write(boardWith({ "job-1" }), xml, mixedLedger(), mark)), true, "write")
+        expectEqual(xml.ints[REJECTED], expected, "stored mark")
+        expectEqual(xml.ints[CHECKSUM], plain.ints[CHECKSUM], "checksum excludes mark")
+        expectEqual(xml.writes[#xml.writes - 1], CHECKSUM, "checksum before version")
+        expectEqual(xml.writes[#xml.writes], VERSION, "version last")
+        local board, ledger, sum, rejected = Save.read(xml)
+        assert(board and ledger)
+        expectEqual(sum, plain.ints[CHECKSUM], "returned checksum")
+        expectEqual(rejected, expected, "returned mark")
+        expectEqual(Save.matches(boardWith({ "job-1" }), board, mixedLedger(), ledger), true, "records match")
+    end
+end)
+
+case("a save without a rejected mark writes none and reads nil", function()
+    local xml = saved(boardWith({ "job-1" }))
+    expectEqual(xml.ints[REJECTED], nil, "no mark attribute")
+    for _, path in ipairs(xml.writes) do -- bound: writes of one save
+        assert(path ~= REJECTED, "unexpected rejected write")
+    end
+    local board, ledger, sum, rejected = Save.read(xml)
+    assert(board and ledger)
+    expectEqual(sum, PINNED, "returned checksum")
+    expectEqual(rejected, nil, "nil mark")
+end)
+
+case("write and read refuse a rejected mark that is no checksum whole number", function()
+    local invalid = { 0.5, -0.5, 0 / 0, math.huge, -math.huge, -1, 2147483647, "0", false, {} }
+    for _, bad in ipairs(invalid) do -- bound: ten invalid marks
+        local xml = memory()
+        expectRefused("whole number from 0 to 2147483646", Save.write(boardWith({ "job-1" }), xml, EMPTY, bad))
+        expectEqual(#xml.writes, 0, "writes on refused mark")
+        local stored = saved(boardWith({ "job-1" }))
+        stored.ints[REJECTED] = bad
+        expectRefused("whole number from 0 to 2147483646", Save.read(stored))
+    end
+end)
+
+case("format versions 1 and 2 with a rejected mark still read", function()
+    local v1 = saved(boardWith({ "job-1" }))
+    v1.ints[VERSION], v1.ints[CHECKSUM], v1.ints[REJECTED] = 1, LEGACY_PINNED, PINNED
+    v1.ints[RECEIPT_COUNT], v1.strings[SCOPE] = nil, nil
+    expectEqual(Save.otherFormat(v1), false, "v1 supported")
+    local b1, l1, sum1, mark1 = Save.read(v1)
+    assert(b1 and l1)
+    expectEqual(Board.get(b1, "job-1").quantity, 18000, "v1 job")
+    expectEqual(#assert(Receipts.list(l1)), 0, "v1 empty ledger")
+    expectEqual(sum1, LEGACY_PINNED, "v1 checksum")
+    expectEqual(mark1, PINNED, "v1 mark")
+    local v2 = memory()
+    expectEqual(assert(Save.write(boardWith({ "job-1" }), v2, mixedLedger(), LEGACY_PINNED)), true, "v2 write")
+    expectEqual(Save.otherFormat(v2), false, "v2 supported")
+    local b2, l2, sum2, mark2 = Save.read(v2)
+    assert(b2 and l2)
+    expectEqual(#assert(Receipts.list(l2)), 3, "v2 receipts")
+    expectEqual(sum2, v2.ints[CHECKSUM], "v2 checksum")
+    expectEqual(mark2, LEGACY_PINNED, "v2 mark")
 end)
 
 Spec.run()

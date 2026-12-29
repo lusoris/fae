@@ -21,13 +21,20 @@
 -- prints one line. A saved file is read back and compared with the board; one that does not read back the same
 -- counts as not saved. At each career save the game passes a new empty folder (tempsavegame), puts it in place of
 -- the savegame folder afterwards, and moves the old folder to savegameBackup. Mod.state.stored keeps a separate
--- board object for what is last known on disk (read a second time at load, from the second file too, and taken from
--- checkWritten after a passed save). When the target folder holds neither board file, state.stored goes into the
+-- unmarked board object for what is last known on disk (read a second time at load, from the second file too, and taken
+-- from checkWritten after a passed save). When the target folder holds neither board file, state.stored goes into the
 -- second file first (logging one line and still saving the board file if that fails); when the target folder holds
 -- either file, the in-place path copies the board file into the second file first and puts the second file's older
--- board back if the save fails while the board file stays whole. When a saved board was refused at load (another
--- format version included), saving into another folder carries each file that was there at load with copyFile when
--- absent there (logging one line naming the source file and savegameBackup on failure) and writes no board.
+-- board back if the save fails while the board file stays whole (logging if the last repair try also fails). When a
+-- failed save leaves a marked, readable wrong board file, the second file is rewritten with `faeJobBoard#rejected` set
+-- to that wrong file's checksum (holding state.stored in a new folder or what recover left in place; on the first save
+-- of a new career with state.stored nil and no second file, nothing is written as there is nothing to protect; a failed
+-- mark write logs once and runs the single unmarked repair try). At load, a board file whose checksum matches the
+-- second file's `rejected` mark is refused in favour of the second file and stays marked; a passed save clears any
+-- matching mark on the second file after verifying the board file so no stop between writes loses a good board. When a
+-- saved board was refused at load (another format version included), saving into another folder carries each file that
+-- was there at load with copyFile when absent there (logging one line naming the source file and savegameBackup on
+-- failure) and writes no board.
 -- The shell guards network updates separately from guidance, drawing and saving. When the menu dialog
 -- is in use, only the open key and the helper key stay visible in the game's key help; when no board view is
 -- loaded, only the open key does. A board that was not read, cannot be saved or came from the second file is said in one line on screen while
@@ -153,24 +160,26 @@ local function withXml(id, use)
     return result, reason
 end
 
---- Return the board and ledger as one snapshot, or nil, the reason and whether the format is unsupported.
+--- Return the board, ledger, checksum and any rejected mark as one snapshot, or nil, the reason and whether the
+-- format is unsupported.
 local function readBoard(path)
     local otherFormat = false
     local snapshot, reason = withXml(loadXMLFile(XML_NAME, path), function(xml)
         otherFormat = BoardSave.otherFormat(xml)
-        local board, ledger = BoardSave.read(xml)
+        local board, ledger, checksum, rejected = BoardSave.read(xml)
         if not board then
             return nil, ledger
         end
-        return { board = board, ledger = ledger }
+        return { board = board, ledger = ledger, checksum = checksum, rejected = rejected }
     end)
     return snapshot, reason, otherFormat
 end
 
---- Write `snapshot` to `path` through a fresh XML document. Returns true, or nil and the reason.
+--- Write `snapshot` (including any `rejected` checksum mark) to `path` through a fresh XML document.
+-- Returns true, or nil and the reason.
 local function writeBoard(snapshot, path)
     return withXml(createXMLFile(XML_NAME, path, BoardSave.ROOT), function(xml, id)
-        local written, reason = BoardSave.write(snapshot.board, xml, snapshot.ledger)
+        local written, reason = BoardSave.write(snapshot.board, xml, snapshot.ledger, snapshot.rejected)
         if not written then
             return nil, reason
         end
@@ -181,8 +190,8 @@ local function writeBoard(snapshot, path)
     end)
 end
 
---- Read the file just written back from `path` and compare it with `snapshot`. Returns true, nil and the snapshot
--- read back, or nil and the reason.
+--- Read the file just written back from `path` and compare its board, ledger and any `rejected` mark with `snapshot`.
+-- Returns true, nil and the snapshot read back, or nil and the reason.
 local function checkWritten(snapshot, path)
     if not fileExists(path) then
         return nil, "the written file is not there"
@@ -192,6 +201,9 @@ local function checkWritten(snapshot, path)
         return nil, "the written file cannot be read: " .. tostring(reason)
     end
     local same, mismatch = BoardSave.matches(snapshot.board, stored.board, snapshot.ledger, stored.ledger)
+    if same and snapshot.rejected ~= stored.rejected then
+        return nil, "the rejected mark differs"
+    end
     return same, mismatch, same and stored or nil
 end
 
@@ -273,9 +285,9 @@ local function ready(snapshot, canSave, unread, stored, client)
     setupDialog(Mod.state)
 end
 
---- Load the board of the save before, for a board file at `path` that is missing or damaged, reading a second board
--- object from `previous` into `state.stored`. Returns whether `previous` was there and read, and the reason when it
--- is there and does not read.
+--- Load the board of the save before, for a board file at `path` that is missing, damaged or marked rejected,
+-- reading a second unmarked board object from `previous` into `state.stored`. Returns whether `previous` was there and
+-- read, and the reason when it is there and does not read.
 local function loadPrevious(path, previous, reason)
     if not fileExists(previous) then
         return false
@@ -284,6 +296,9 @@ local function loadPrevious(path, previous, reason)
     local stored
     if snapshot ~= nil then
         stored, why = readBoard(previous)
+        if stored ~= nil then
+            stored.rejected = nil
+        end
     end
     if snapshot == nil or stored == nil then
         return false, why
@@ -295,74 +310,7 @@ local function loadPrevious(path, previous, reason)
     return true
 end
 
---- Clients start empty without looking for files. Hosts and offline players load the savegame's board
--- or start an empty one. When the savegame has a folder, record that folder and which of
--- the two board files are in it, so a career save into a new tempsavegame folder after a refused read (another format
--- version included) can carry them across the game's folder swap. When a board reads from the board file or from the
--- second file, reads a second board object from that file into `state.stored`; a new career with neither file starts
--- with `state.stored` nil. A missing or damaged board file, checksum mismatch included, gives way to the second file
--- when that one reads; a file of another format version or an unreadable saved board leaves `state.view` nil and the
--- `NOT_LOADED` notice.
-local function load(client)
-    Mod.state = {}
-    if client then return ready(emptySnapshot(), false, false, nil, true) end
-    local canRelease = present(delete, "delete", "loading and saving the board")
-    local canLook = present(fileExists, "fileExists", "loading and saving the board")
-    if not (canRelease and canLook) then
-        ready(emptySnapshot(), false, true)
-        return
-    end
-    local directory, nameMissing = loadDirectory()
-    if directory == nil then
-        ready(emptySnapshot(), true, true)
-        if nameMissing and Mod.state.notice == nil then
-            Mod.state.notice = NOT_LOADED
-        end
-        return
-    end
-    local path = directory .. "/" .. FILE_NAME
-    local previous = directory .. "/" .. PREVIOUS_NAME
-    local found = fileExists(path)
-    local carry = found and { FILE_NAME } or {}
-    if fileExists(previous) then
-        carry[#carry + 1] = PREVIOUS_NAME
-    end
-    Mod.state = { directory = directory, carry = carry }
-    local snapshot, stored, reason, otherFormat
-    if found then
-        snapshot, reason, otherFormat = readBoard(path)
-        if snapshot ~= nil then
-            stored, reason, otherFormat = readBoard(path)
-            snapshot = stored ~= nil and snapshot or nil
-        end
-    end
-    if snapshot == nil and not otherFormat then
-        local loaded, why = loadPrevious(path, previous, found and reason or "the file is not there")
-        if loaded then
-            return
-        end
-        if why ~= nil and found then
-            log("FAE: " .. previous .. " was not read: " .. tostring(why))
-        elseif why ~= nil then
-            -- With no board file, the second file is the saved board: it is refused below.
-            path, reason, found = previous, why, true
-        end
-    end
-    if not found then
-        ready(emptySnapshot(), true, false)
-        return
-    end
-    if snapshot == nil then
-        Mod.state.notice = NOT_LOADED
-        log("FAE: " .. path .. " was not read: " .. tostring(reason)
-            .. "; the job board and saving are off; "
-            .. "a career save carries the file over unchanged; back it up before you repair or remove it")
-        return
-    end
-    ready(snapshot, true, false, stored)
-end
-
---- Return the second file's snapshot, or nil when the file is missing, unreadable or raises.
+--- Return the snapshot at `previous`, or nil when the file is missing, unreadable or raises.
 local function olderBoard(previous)
     local ran, older = pcall(function()
         if not fileExists(previous) then
@@ -376,13 +324,79 @@ local function olderBoard(previous)
     return nil
 end
 
+--- Clients start empty without looking for files. Hosts and offline players load the savegame's board
+-- or start an empty one. When the savegame has a folder, record that folder and which of
+-- the two board files are in it, so a career save into a new tempsavegame folder after a refused read (another format
+-- version included) can carry them across the game's folder swap. When a board reads from the board file or from the
+-- second file, reads a second unmarked board object from that file into `state.stored`; a new career with neither file
+-- starts with `state.stored` nil. A missing or damaged board file, checksum mismatch included, or a board file whose
+-- checksum matches the `rejected` mark in a readable second file, gives way to the second file when that one reads
+-- (keeping the rejected board file marked in `state.marked`); a file of another format version or an unreadable saved
+-- board leaves `state.view` nil and the `NOT_LOADED` notice.
+local function load(client)
+    Mod.state = {}
+    if client then return ready(emptySnapshot(), false, false, nil, true) end
+    local canRelease = present(delete, "delete", "loading and saving the board")
+    local canLook = present(fileExists, "fileExists", "loading and saving the board")
+    if not (canRelease and canLook) then return ready(emptySnapshot(), false, true) end
+    local directory, nameMissing = loadDirectory()
+    if directory == nil then
+        ready(emptySnapshot(), true, true)
+        if nameMissing and Mod.state.notice == nil then
+            Mod.state.notice = NOT_LOADED
+        end
+        return
+    end
+    local path, previous = directory .. "/" .. FILE_NAME, directory .. "/" .. PREVIOUS_NAME
+    local found, hasPrevious = fileExists(path), fileExists(previous)
+    local carry = found and { FILE_NAME } or {}
+    if hasPrevious then carry[#carry + 1] = PREVIOUS_NAME end
+    Mod.state = { directory = directory, carry = carry }
+    local snapshot, stored, reason, otherFormat, rejected
+    if found then
+        snapshot, reason, otherFormat = readBoard(path)
+        if snapshot ~= nil then
+            local second = hasPrevious and olderBoard(previous) or nil
+            if second ~= nil and second.rejected == snapshot.checksum then
+                snapshot, reason, rejected = nil, "the file failed the check of the save before", true
+            else
+                stored, reason, otherFormat = readBoard(path)
+                if stored ~= nil then stored.rejected = nil end
+                snapshot = stored ~= nil and snapshot or nil
+            end
+        end
+    end
+    if snapshot == nil and not otherFormat then
+        local loaded, why = loadPrevious(path, previous, found and reason or "the file is not there")
+        if loaded then
+            Mod.state.marked[path] = rejected
+            return
+        end
+        if why ~= nil and found then
+            log("FAE: " .. previous .. " was not read: " .. tostring(why))
+        elseif why ~= nil then
+            -- With no board file, the second file is the saved board: it is refused below.
+            path, reason, found = previous, why, true
+        end
+    end
+    if not found then return ready(emptySnapshot(), true, false) end
+    if snapshot == nil then
+        Mod.state.notice = NOT_LOADED
+        log("FAE: " .. path .. " was not read: " .. tostring(reason)
+            .. "; the job board and saving are off; "
+            .. "a career save carries the file over unchanged; back it up before you repair or remove it")
+        return
+    end
+    ready(snapshot, true, false, stored)
+end
+
 --- Write the earlier board into the second file at `previous` and check it. At a career save the game passes a new
 -- empty folder (tempsavegame) before putting it in place of the savegame folder and moving the old folder to
 -- savegameBackup: when neither `path` nor `previous` is in the target folder, `state.stored` is written to `previous`
--- (nothing when `state.stored` is nil; one log line and true on failure so the board file is still saved). When the
--- target folder holds either file, the in-place path runs: a `path` marked by this session, missing or unreadable
--- leaves `previous` alone; otherwise `path` is copied to `previous` after reading `previous`'s older board so it can
--- be put back, returning `kept, why, copied`.
+-- without any rejected mark (nothing when `state.stored` is nil; one log line and true on failure so the board file is
+-- still saved). When the target folder holds either file, the in-place path runs: a `path` marked by this session,
+-- missing or unreadable leaves `previous` alone; otherwise `path` is copied unmarked to `previous` after reading
+-- `previous`'s older board so it can be put back, returning `kept, why, copied`.
 local function keepPrevious(state, path, previous)
     if not fileExists(path) and not fileExists(previous) then
         if state.stored ~= nil then
@@ -401,6 +415,7 @@ local function keepPrevious(state, path, previous)
         return true
     end
     local copied = { current = earlier, older = olderBoard(previous) }
+    earlier = { board = earlier.board, ledger = earlier.ledger }
     local kept, why = writeAndCheck(earlier, previous)
     return kept, why, copied
 end
@@ -425,9 +440,17 @@ local function putBack(copied, path, previous)
     return true, not restored
 end
 
+--- Write `current` into `previous` once more as the last repair attempt, logging one line when that fails.
+local function repairPrevious(current, previous)
+    local repaired, why = writeAndCheck(current, previous)
+    if not repaired then
+        log("FAE: the second board file was not repaired in " .. previous .. ": " .. tostring(why))
+    end
+end
+
 --- After a failed write of the board file at `path`: when the file still reads as the copied board, put the second
 -- file back and end the mark, so the next save copies that board again. When the put-back failed and the second file
--- reads as neither board, the copied board is written into it once more, with no further try.
+-- reads as neither board, `repairPrevious` writes the copied board into it once more and logs if that also fails.
 local function recover(state, copied, path, previous)
     local whole, failed = putBack(copied, path, previous)
     if not whole then
@@ -435,8 +458,57 @@ local function recover(state, copied, path, previous)
     end
     state.marked[path] = nil
     if failed and not holds(copied.current, previous) and not holds(copied.older, previous) then
-        writeAndCheck(copied.current, previous)
+        repairPrevious(copied.current, previous)
     end
+end
+
+--- After `writeChecked` left `path` marked and readable as a wrong board, write the second file at `previous` with
+-- `rejected` set to that wrong board's checksum (holding `state.stored` in a new folder, or what `previous` holds on
+-- the in-place path). On the first save of a new career (`state.stored` nil and no second file), writes nothing as
+-- there is no earlier board to protect. Logs once on failure and runs the single unmarked repair try when needed.
+local function markRejected(state, newFolder, path, previous)
+    if not state.marked[path] then
+        return
+    end
+    local wrong = olderBoard(path)
+    local base = wrong ~= nil and (newFolder and state.stored or olderBoard(previous)) or nil
+    if base == nil then
+        return
+    end
+    local marked = { board = base.board, ledger = base.ledger, rejected = wrong.checksum }
+    if holds(marked, previous) then
+        return
+    end
+    local markedOk, why = writeAndCheck(marked, previous)
+    if not markedOk then
+        log("FAE: the rejected board was not marked in " .. previous .. ": " .. tostring(why))
+        local unmarked = { board = base.board, ledger = base.ledger }
+        if not holds(unmarked, previous) then
+            repairPrevious(unmarked, previous)
+        end
+    end
+end
+
+--- After an in-place save wrote and checked `path` without rewriting `previous`, clear `previous` when its `rejected`
+-- mark equals `stored.checksum`. Runs after `path` is verified so a stop between the two writes loses no good board;
+-- returns false only when clearing failed and `previous` still carries that matching mark.
+local function clearRejected(state, stored, path, previous)
+    local second = olderBoard(previous)
+    if second == nil or second.rejected ~= stored.checksum then
+        return true
+    end
+    local clean = { board = second.board, ledger = second.ledger }
+    local cleared, why = writeAndCheck(clean, previous)
+    if not cleared then
+        log("FAE: the rejected mark was not cleared in " .. previous .. ": " .. tostring(why))
+        local remaining = olderBoard(previous)
+        if remaining ~= nil and remaining.rejected == stored.checksum then
+            state.marked[path] = true
+            state.notice = NOT_SAVED
+            return false
+        end
+    end
+    return true
 end
 
 --- Return the board file at `path` or the second file at `previous` when one is there and the save must leave both
@@ -495,13 +567,16 @@ end
 -- after a refused load (another format version included), `carryUnread` copies each board file that was in the loaded
 -- folder into a different target folder when absent there, `NOT_LOADED` stays set, and no board is written. When
 -- `state.canSave` is false, `SAVE_OFF` is set and nothing is written. When the target folder holds neither board file,
--- `keepPrevious` writes `state.stored` to the second file (if any, logging one line and going on if it fails) and
--- `writeChecked` writes the live board to the board file. When the target folder holds either file, the in-place path
--- runs: `unreadFile` leaves unread files alone unless this session wrote the board file, `keepPrevious` copies an
--- unmarked readable board file into the second file (stopping the save and putting the older board back if that
--- fails), and `writeChecked` writes the board file (putting the older board back through `recover` if that fails
--- while the board file stays whole). A passed write updates `state.stored` to the board `checkWritten` read back and
--- clears `state.unread` and `state.notice`; a failed write keeps `state.stored` as it was and sets `NOT_SAVED`.
+-- `keepPrevious` writes unmarked `state.stored` to the second file (if any, logging one line and going on if it fails)
+-- and `writeChecked` writes the live board to the board file. When the target folder holds either file, the in-place
+-- path runs: `unreadFile` leaves unread files alone unless this session wrote the board file, `keepPrevious` copies an
+-- unmarked readable board file into the second file (stopping the save and putting the older board back if that fails),
+-- and `writeChecked` writes the board file (putting the older board back through `recover` if that fails while the
+-- board file stays whole). When `writeChecked` fails leaving a marked, readable wrong board file, `markRejected`
+-- records that file's checksum on the second file (or does nothing on a new career's first save). A passed write clears
+-- any matching `rejected` mark on an untouched second file after verifying `path`, updates `state.stored` to the board
+-- `checkWritten` read back and clears `state.unread` and `state.notice`; a failed write keeps `state.stored` as it was
+-- and sets `NOT_SAVED`.
 local function save(missionInfo)
     local state = Mod.state
     if state == nil or state.client then
@@ -533,6 +608,7 @@ local function save(missionInfo)
         state.notice = NOT_SAVED
         return
     end
+    local newFolder = not fileExists(path) and not fileExists(previous)
     local kept, why, copied = keepPrevious(state, path, previous)
     if not kept then
         log("FAE: the board was not saved: the earlier board was not kept in " .. previous .. ": "
@@ -548,6 +624,10 @@ local function save(missionInfo)
         if copied then
             recover(state, copied, path, previous)
         end
+        markRejected(state, newFolder, path, previous)
+        return
+    end
+    if not newFolder and copied == nil and not clearRejected(state, stored, path, previous) then
         return
     end
     state.stored = stored

@@ -52,10 +52,23 @@ SAVE_MUTANTS = (
     ("retired ids not compared", "if otherRetired[index] ~= id then", "if false then"),
     ("checksum not compared", "if stored ~= checksum(records, retired, receipts) then", "if false then"),
     ("missing checksum accepted", 'return "the save has no checksum"', "return nil"),
-    ("checksum problem always nil", "local mismatch = checksumProblem(xml, board, receipts)", "local mismatch = nil"),
+    ("checksum problem always nil", "local mismatch, stored = checksumProblem(xml, board, receipts)",
+     "local mismatch, stored = nil, 0"),
     ("field left out of the sum", "sum = addToSum(sum, storedText(field[2], record[field[1]]))",
      'sum = field[1] == "carrier" and sum or addToSum(sum, storedText(field[2], record[field[1]]))'),
     ("length left out of the sum", 'piece = #text .. ":" .. text', "piece = text"),
+    ("mark not written",
+     "    if rejected ~= nil then\n        xml.setInt(REJECTED_PATH, rejected == 0 and 0 or rejected)\n    end\n", ""),
+    ("mark not read", "local rejected = xml.getInt(REJECTED_PATH)", "local rejected = nil"),
+    ("mark counted into the checksum",
+     "xml.setInt(CHECKSUM_PATH, checksum(records, retired, receipts))",
+     "xml.setInt(CHECKSUM_PATH, rejected and addToSum(checksum(records, retired, receipts), tostring(rejected))"
+     " or checksum(records, retired, receipts))"),
+    ("fractional mark accepted", " or rejected % 1 ~= 0", ""),
+    ("negative mark accepted", " or rejected < 0", ""),
+    ("oversized mark accepted", " or rejected >= CHECKSUM_MODULUS", ""),
+    ("write mark not validated", "\n        or rejectedProblem(rejected)", ""),
+    ("read mark not validated", "local badRejected = rejectedProblem(rejected)", "local badRejected = nil"),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -93,6 +106,14 @@ SAVE_CASES = {
         "a write that stopped early over an old document reads as the old board, the new one or not at all",
     "field left out of the sum": "read refuses a saved board with a changed or a dropped value",
     "length left out of the sum": "read refuses a character moved between neighbouring fields",
+    "mark not written": "a rejected mark round trips outside the checksum",
+    "mark not read": "a rejected mark round trips outside the checksum",
+    "mark counted into the checksum": "a rejected mark round trips outside the checksum",
+    "fractional mark accepted": "write and read refuse a rejected mark that is no checksum whole number",
+    "negative mark accepted": "write and read refuse a rejected mark that is no checksum whole number",
+    "oversized mark accepted": "write and read refuse a rejected mark that is no checksum whole number",
+    "write mark not validated": "write and read refuse a rejected mark that is no checksum whole number",
+    "read mark not validated": "write and read refuse a rejected mark that is no checksum whole number",
 }
 
 

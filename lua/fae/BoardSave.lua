@@ -3,20 +3,23 @@
 
 --- Version 2 saves a job board and its delivery receipts together.
 --
--- `write(board, xml, ledger)` requires both objects. `read(xml)` returns the board and ledger, or nil and a
--- reason. Version 1 (0.1.0) uses its original checksum and loads with an empty ledger. The next save writes
+-- `write(board, xml, ledger, rejected)` requires `board` and `ledger` and takes an optional `rejected` checksum.
+-- `read(xml)` returns the board, ledger, stored checksum and any `rejected` checksum, or nil and a reason.
+-- Version 1 (0.1.0) uses its original checksum and loads with an empty ledger. The next save writes
 -- version 2. `otherFormat` identifies unsupported versions before a caller attempts recovery.
 --
 -- The caller supplies four functions called without self: setString(path, value), setInt(path, value),
 -- getString(path) and getInt(path). Getters return nil for absent paths. The adapter handles escaping and
 -- its errors reach the caller. Write into a fresh document. The format version goes last.
 --
--- faeJobBoard holds formatVersion, jobCount, retiredCount, receiptCount and checksum as integers and
--- receiptScope as text. Jobs and receipts use zero-based jobs.job(i)#field and receipts.receipt(i)#field.
+-- faeJobBoard holds formatVersion, jobCount, retiredCount, receiptCount, checksum and optional rejected as integers
+-- and receiptScope as text. Jobs and receipts use zero-based jobs.job(i)#field and receipts.receipt(i)#field.
 -- Retired ids use retired.id(i)#value. Nil fields are absent. Numbers in records use "%.17g" text.
--- One checksum covers ordered jobs, retired ids, scope and ordered receipts. It detects accidental damage.
+-- One checksum covers ordered jobs, retired ids, scope and ordered receipts; `rejected` stays outside it and leaves
+-- `FORMAT_VERSION` unchanged so a reader without `rejected` support still loads version 1 and version 2 files.
 -- JobBoard.fromRecords and Receipts.fromRecords validate the records independently, including receipts for
--- jobs no longer on the board. A refusal invalidates the entire save.
+-- jobs no longer on the board. A refusal, including a `rejected` value outside whole numbers 0..2147483646,
+-- invalidates the entire save.
 --
 -- `matches(board, stored, ledger, storedLedger)` compares all saved values in order. Both it and `write`
 -- return true or nil and a reason. Load JobLifecycle, JobBoard and Receipts first. source() defines
@@ -40,6 +43,7 @@ local RETIRED_COUNT_PATH = BoardSave.ROOT .. "#retiredCount"
 local RECEIPT_COUNT_PATH = BoardSave.ROOT .. "#receiptCount"
 local SCOPE_PATH = BoardSave.ROOT .. "#receiptScope"
 local CHECKSUM_PATH = BoardSave.ROOT .. "#checksum"
+local REJECTED_PATH = BoardSave.ROOT .. "#rejected"
 --- The checksum stays below this, so it fits a signed 32 bit integer; every step of it is exact in a double.
 local CHECKSUM_MODULUS = 2147483647
 
@@ -168,8 +172,20 @@ local function writeRecord(xml, index, record, row)
     end
 end
 
---- Save the board and ledger together. Returns true, or nil and the reason; a refusal writes nothing.
-function BoardSave.write(board, xml, ledger)
+--- Check an optional rejected-board checksum: nil, or a whole number from 0 to CHECKSUM_MODULUS - 1.
+local function rejectedProblem(rejected)
+    if rejected == nil then
+        return nil
+    end
+    if type(rejected) ~= "number" or rejected < 0 or rejected >= CHECKSUM_MODULUS or rejected % 1 ~= 0 then
+        return "the rejected checksum must be a whole number from 0 to " .. (CHECKSUM_MODULUS - 1)
+    end
+    return nil
+end
+
+--- Save the board and ledger together, with an optional rejected checksum. Returns true, or nil and the reason;
+-- a refusal writes nothing.
+function BoardSave.write(board, xml, ledger, rejected)
     local records, retired = JobBoard.toRecords(board)
     if records == nil then
         return nil, retired
@@ -182,6 +198,7 @@ function BoardSave.write(board, xml, ledger)
         return nil, "the receipt count is above the limit " .. MAX_RECEIPTS
     end
     local problem = unknownFieldProblem(records, JOB) or unknownFieldProblem(receipts.entries, RECEIPT)
+        or rejectedProblem(rejected)
     if problem ~= nil then
         return nil, problem
     end
@@ -197,6 +214,9 @@ function BoardSave.write(board, xml, ledger)
     end
     for index, record in ipairs(receipts.entries) do -- bound: MAX_RECEIPTS
         writeRecord(xml, index, record, RECEIPT)
+    end
+    if rejected ~= nil then
+        xml.setInt(REJECTED_PATH, rejected == 0 and 0 or rejected)
     end
     xml.setInt(CHECKSUM_PATH, checksum(records, retired, receipts))
     xml.setInt(VERSION_PATH, BoardSave.FORMAT_VERSION)
@@ -287,7 +307,8 @@ local function readRetired(xml, count)
     return retired
 end
 
---- Check canonical board fields and, for version 2, the receipt records validated by replay.
+--- Check canonical board fields and, for version 2, the receipt records validated by replay; return nil and the
+-- stored checksum, or a reason.
 local function checksumProblem(xml, board, receipts)
     local stored = xml.getInt(CHECKSUM_PATH)
     if stored == nil then
@@ -300,7 +321,7 @@ local function checksumProblem(xml, board, receipts)
     if stored ~= checksum(records, retired, receipts) then
         return "the checksum of the save differs"
     end
-    return nil
+    return nil, stored
 end
 
 local function readLedger(xml, version)
@@ -323,7 +344,8 @@ local function readLedger(xml, version)
     return ledger, records
 end
 
---- Rebuild the board and ledger together. On failure only nil and a reason reach the caller.
+--- Rebuild the board and ledger together and return them with the stored checksum and any rejected checksum.
+-- On failure only nil and a reason reach the caller.
 function BoardSave.read(xml)
     local version = xml.getInt(VERSION_PATH)
     local problem = versionProblem(version)
@@ -354,11 +376,16 @@ function BoardSave.read(xml)
     if not ledger then
         return nil, receipts
     end
-    local mismatch = checksumProblem(xml, board, receipts)
+    local rejected = xml.getInt(REJECTED_PATH)
+    local badRejected = rejectedProblem(rejected)
+    if badRejected ~= nil then
+        return nil, badRejected
+    end
+    local mismatch, stored = checksumProblem(xml, board, receipts)
     if mismatch ~= nil then
         return nil, mismatch
     end
-    return board, ledger
+    return board, ledger, stored, rejected == 0 and 0 or rejected
 end
 
 --- Return the name of the first record field that differs between two records, or nil.
