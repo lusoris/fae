@@ -19,10 +19,14 @@ local expectEqual = Spec.expectEqual
 local realPrint = print
 
 local DIRECTORY = "/save"
+local TEMP_DIRECTORY = "/tempsavegame"
+local BACKUP_DIRECTORY = "/savegameBackup"
 local MOD_DIRECTORY = "/mod/"
 local DIALOG_NAME = "FaeBoardDialog"
 local PATH = DIRECTORY .. "/faeJobBoard.xml"
 local PREVIOUS = DIRECTORY .. "/faeJobBoardPrevious.xml"
+local TEMP_PATH = TEMP_DIRECTORY .. "/faeJobBoard.xml"
+local TEMP_PREVIOUS = TEMP_DIRECTORY .. "/faeJobBoardPrevious.xml"
 local LEAVE_HINT = "; the job board and saving are off; "
     .. "copy the file before the game saves, then leave without saving to keep it"
 
@@ -71,8 +75,9 @@ local function copy(values)
     return result
 end
 
---- Install XML stubs over `world.files`, keeping the open documents in `world.open`. `world.failSave` and
--- `world.damage` act on every path, or on `world.only` alone when a case sets it.
+--- Install XML and file stubs over `world.files`, keeping the open documents in `world.open`. `world.failSave` and
+-- `world.damage` act on every path, or on `world.only` alone when a case sets it; `copyFile` copies inside
+-- `world.files` without returning a value.
 local function stubXml(world)
     local nextId = 0
     --- Open a document over `values` for `path` and return its id.
@@ -106,6 +111,13 @@ local function stubXml(world)
         world.open[id] = nil
     end
     fileExists = function(path) return world.files[path] ~= nil end
+    copyFile = function(source, target, overwrite)
+        if world.files[source] == nil or (world.files[target] ~= nil and not overwrite) then
+            return
+        end
+        local item = world.files[source]
+        world.files[target] = type(item) == "table" and copy(item) or item
+    end
     local function set(id, path, value) world.open[id].values[path] = value end
     local function get(id, path) return world.open[id].values[path] end
     setXMLString, setXMLInt, getXMLString, getXMLInt = set, set, get, get
@@ -2162,6 +2174,370 @@ case("unread board toggle hides and shows the notice again while keeping the boa
     press(other, "FAE_BOARD_TOGGLE")
     press(other, "FAE_BOARD_TOGGLE")
     expectEqual(frame(other), "", "other notice stays hidden")
+end)
+
+--- Clear every file under `folder` from `files`, or move each file under `source` to `folder` when `source` is
+-- given.
+local function moveFolder(files, folder, source)
+    local paths = {}
+    for path in pairs(files) do -- bound: files in world
+        paths[#paths + 1] = path
+    end
+    local targetPrefix = folder .. "/"
+    for _, path in ipairs(paths) do -- bound: files in world
+        if string.sub(path, 1, #targetPrefix) == targetPrefix then
+            files[path] = nil
+        end
+    end
+    if source == nil then
+        return
+    end
+    local sourcePrefix = source .. "/"
+    for _, path in ipairs(paths) do -- bound: files in world
+        if string.sub(path, 1, #sourcePrefix) == sourcePrefix then
+            files[folder .. string.sub(path, #source + 1)] = files[path]
+            files[path] = nil
+        end
+    end
+end
+
+--- Save through a new empty folder, then move the career folder's old files to backup and put the new folder's files
+-- in place of the career folder unless the game's save itself failed or stopped.
+local function swapSave(world, targetDirectory)
+    local career = targetDirectory or DIRECTORY
+    moveFolder(world.files, TEMP_DIRECTORY)
+    FSCareerMissionInfo.saveToXMLFile({ savegameDirectory = TEMP_DIRECTORY })
+    if world.stopSave or (world.failSave and world.only == nil) then
+        return
+    end
+    moveFolder(world.files, BACKUP_DIRECTORY, career)
+    moveFolder(world.files, career, TEMP_DIRECTORY)
+end
+
+--- Report whether two flat tables exist and hold the exact same key-value pairs.
+local function sameTable(left, right)
+    if type(left) ~= "table" or type(right) ~= "table" then
+        return false
+    end
+    for key, value in pairs(left) do -- bound: keys of left
+        if right[key] ~= value then
+            return false
+        end
+    end
+    for key, value in pairs(right) do -- bound: keys of right
+        if left[key] ~= value then
+            return false
+        end
+    end
+    return true
+end
+
+--- Return the XML map of a valid saved board holding one open job with `cargo`.
+local function boardFileWith(cargo)
+    local board = Board.new()
+    assert(Board.add(board, { id = "job-1", cargo = cargo, quantity = 9, source = "A", destination = "B" }))
+    local values = {}
+    local function set(path, value) values[path] = value end
+    assert(FaeBoardSave.write(board, { setString = set, setInt = set }))
+    return values
+end
+
+--- Return a world that completed two swap saves: one job in the second file and two jobs in the board file.
+local function twiceSwapped()
+    local world = newWorld()
+    start(world)
+    addJob(world)
+    closeBoard(world)
+    swapSave(world)
+    addAnother(world)
+    swapSave(world)
+    return world
+end
+
+case("two swap saves with different jobs: second file holds the first board, board file the second", function()
+    local world = twiceSwapped()
+    expectEqual(jobs(world.files, PREVIOUS), 1, "second file count")
+    expectEqual(jobs(world.files, PATH), 2, "board file count")
+    expectEqual(world.files[PREVIOUS]["faeJobBoard.jobs.job(0)#cargo"], "Wheat", "first board cargo")
+    expectEqual(world.files[PREVIOUS]["faeJobBoard.jobs.job(1)#cargo"], nil, "first board has one job")
+    expectEqual(world.files[PATH]["faeJobBoard.jobs.job(0)#cargo"], "Wheat", "second board first cargo")
+    expectEqual(world.files[PATH]["faeJobBoard.jobs.job(1)#cargo"], "Barley", "second board second cargo")
+    noLeak(world)
+end)
+
+case("first save of a new career: board file only", function()
+    local empty = newWorld()
+    start(empty)
+    swapSave(empty)
+    expectEqual(jobs(empty.files, PATH), 0, "empty board file")
+    expectEqual(empty.files[PREVIOUS], nil, "no second file on empty career")
+    expectEqual(printed(empty, "earlier board"), 0, "no second file line on empty career")
+    expectEqual(frame(empty), "", "no notice on empty career")
+    noLeak(empty)
+    local withJob = newWorld()
+    start(withJob)
+    addJob(withJob)
+    closeBoard(withJob)
+    swapSave(withJob)
+    expectEqual(jobs(withJob.files, PATH), 1, "one-job board file")
+    expectEqual(withJob.files[PREVIOUS], nil, "no second file on first save")
+    expectEqual(printed(withJob, "earlier board"), 0, "no second file line")
+    expectEqual(frame(withJob), "", "no notice")
+    noLeak(withJob)
+end)
+
+case("load, change a job, save: second file holds the board as loaded, not the changed one", function()
+    local seed = newWorld()
+    start(seed)
+    addJob(seed)
+    closeBoard(seed)
+    swapSave(seed)
+    local world = newWorld(seed.files)
+    start(world)
+    press(world, "FAE_BOARD_TOGGLE")
+    world.gui.current:onClickAct()
+    addAnother(world)
+    swapSave(world)
+    expectEqual(jobs(world.files, PREVIOUS), 1, "second file count as loaded")
+    expectEqual(world.files[PREVIOUS]["faeJobBoard.jobs.job(0)#state"], "open", "second file job state as loaded")
+    expectEqual(jobs(world.files, PATH), 2, "board file count after change")
+    expectEqual(world.files[PATH]["faeJobBoard.jobs.job(0)#state"], "claimed", "board file job state changed")
+    press(world, "FAE_BOARD_TOGGLE")
+    world.gui.current.jobList:selectIndex(2)
+    world.gui.current:onClickAct()
+    closeBoard(world)
+    swapSave(world)
+    expectEqual(world.files[PREVIOUS]["faeJobBoard.jobs.job(1)#state"], "open", "stored after save stays separate")
+    expectEqual(world.files[PATH]["faeJobBoard.jobs.job(1)#state"], "claimed", "board file reflects second change")
+    noLeak(world)
+end)
+
+case("board file damaged after two saves: load gives the board before, with the notice; next swap save writes both",
+    function()
+        local saved = twiceSwapped()
+        saved.files[PATH] = {}
+        local world = newWorld(saved.files)
+        start(world)
+        expectEqual(printed(world, "FAE: job board ready, 1 jobs"), 1, "loaded from second file")
+        expectEqual(printed(world, "loaded from " .. PREVIOUS), 1, "named second file")
+        expectEqual(frame(world), FROM_PREVIOUS, "recovery notice")
+        addAnother(world)
+        swapSave(world)
+        expectEqual(jobs(world.files, PREVIOUS), 1, "second file holds recovered board")
+        expectEqual(jobs(world.files, PATH), 2, "board file holds updated live board")
+        expectEqual(frame(world), "", "notice cleared after save")
+        noLeak(world)
+    end)
+
+case("second file fails in a new folder: board saved, one line, stored still usable at the next save", function()
+    local faults = {
+        { false, nil, "the XML document could not be saved" },
+        { true, function(files) files[TEMP_PREVIOUS] = {} end, "cannot be read" },
+        { "raise", nil, "write broke" },
+    }
+    for index, fault in ipairs(faults) do -- bound: three faults
+        local world = newWorld()
+        start(world)
+        addJob(world)
+        closeBoard(world)
+        swapSave(world)
+        addAnother(world)
+        local broken = breakWrites(world, TEMP_PREVIOUS, 1, 1, fault[1], fault[2])
+        swapSave(world)
+        broken.restore()
+        expectEqual(jobs(world.files, PATH), 2, index .. " board saved despite second file failure")
+        expectEqual(printed(world, "FAE: the earlier board was not kept in " .. TEMP_PREVIOUS), 1, index .. " line")
+        expectEqual(printed(world, fault[3]), 1, index .. " reason")
+        expectEqual(printed(world, "the board was not saved"), 0, index .. " not reported as unsaved")
+        expectEqual(frame(world), "", index .. " no notice")
+        addAnother(world)
+        swapSave(world)
+        expectEqual(jobs(world.files, PREVIOUS), 2, index .. " stored usable at next save")
+        expectEqual(jobs(world.files, PATH), 3, index .. " third board saved")
+        noLeak(world)
+    end
+end)
+
+case("board file fails in a new folder: notice, next swap save writes the second file from the last good board",
+    function()
+        local faults = {
+            { false, nil },
+            { true, function(files) DAMAGED[1][2](files, TEMP_PATH) end },
+        }
+        for index, fault in ipairs(faults) do -- bound: two faults
+            local world = newWorld()
+            start(world)
+            addJob(world)
+            closeBoard(world)
+            swapSave(world)
+            addAnother(world)
+            local broken = breakWrites(world, TEMP_PATH, 1, 1, fault[1], fault[2])
+            swapSave(world)
+            broken.restore()
+            expectEqual(frame(world), NOT_SAVED, index .. " not saved notice")
+            expectEqual(printed(world, "FAE: the board was not saved to " .. TEMP_PATH), 1, index .. " failure line")
+            addAnother(world)
+            swapSave(world)
+            expectEqual(jobs(world.files, PREVIOUS), 1, index .. " second file from last good board")
+            expectEqual(jobs(world.files, PATH), 3, index .. " board file has live board")
+            expectEqual(frame(world), "", index .. " notice cleared")
+            noLeak(world)
+        end
+    end)
+
+case("241 case 1: save into a slot of another game: no job of that game in either file", function()
+    local otherSlot = "/other"
+    local otherMain = otherSlot .. "/faeJobBoard.xml"
+    local otherPrev = otherSlot .. "/faeJobBoardPrevious.xml"
+    local fresh = newWorld()
+    fresh.files[otherMain] = boardFileWith("Corn")
+    fresh.files[otherPrev] = boardFileWith("Oats")
+    start(fresh)
+    addJob(fresh)
+    closeBoard(fresh)
+    swapSave(fresh, otherSlot)
+    expectEqual(fresh.files[otherPrev], nil, "fresh career leaves no second file")
+    expectEqual(fresh.files[otherMain]["faeJobBoard.jobs.job(0)#cargo"], "Wheat", "fresh career board file")
+    local ongoing = newWorld()
+    start(ongoing)
+    addJob(ongoing)
+    closeBoard(ongoing)
+    swapSave(ongoing)
+    addAnother(ongoing)
+    ongoing.files[otherMain] = boardFileWith("Corn")
+    ongoing.files[otherPrev] = boardFileWith("Oats")
+    swapSave(ongoing, otherSlot)
+    expectEqual(ongoing.files[otherPrev]["faeJobBoard.jobs.job(0)#cargo"], "Wheat", "second file has own game only")
+    expectEqual(jobs(ongoing.files, otherPrev), 1, "second file count")
+    expectEqual(ongoing.files[otherMain]["faeJobBoard.jobs.job(0)#cargo"], "Wheat", "board file first job")
+    expectEqual(ongoing.files[otherMain]["faeJobBoard.jobs.job(1)#cargo"], "Barley", "board file second job")
+    noLeak(ongoing)
+end)
+
+case("241 case 3: save stops after the second file: career folder unchanged", function()
+    local world = twiceSwapped()
+    local beforeMain = copy(world.files[PATH])
+    local beforePrev = copy(world.files[PREVIOUS])
+    addAnother(world)
+    local goodCreate = createXMLFile
+    createXMLFile = function(name, path, root)
+        if path == TEMP_PATH then
+            world.stopSave = true
+            return 0
+        end
+        return goodCreate(name, path, root)
+    end
+    swapSave(world)
+    createXMLFile = goodCreate
+    expectEqual(jobs(world.files, TEMP_PREVIOUS), 2, "second file written in temp folder")
+    expectEqual(world.files[TEMP_PATH], nil, "board file not written before stop")
+    expectEqual(sameTable(world.files[PATH], beforeMain), true, "career board file unchanged")
+    expectEqual(sameTable(world.files[PREVIOUS], beforePrev), true, "career second file unchanged")
+    noLeak(world)
+end)
+
+case("241 case 4: every write of one save fails: career folder unchanged, next good save writes both files",
+    function()
+        local world = twiceSwapped()
+        local beforeMain = copy(world.files[PATH])
+        local beforePrev = copy(world.files[PREVIOUS])
+        addAnother(world)
+        world.failSave = true
+        swapSave(world)
+        expectEqual(frame(world), NOT_SAVED, "failed save notice")
+        expectEqual(sameTable(world.files[PATH], beforeMain), true, "career board file unchanged")
+        expectEqual(sameTable(world.files[PREVIOUS], beforePrev), true, "career second file unchanged")
+        world.failSave = false
+        swapSave(world)
+        expectEqual(jobs(world.files, PREVIOUS), 2, "next save second file")
+        expectEqual(jobs(world.files, PATH), 3, "next save board file")
+        expectEqual(frame(world), "", "notice cleared")
+        noLeak(world)
+    end)
+
+case("unread board, swap save: both files carried byte for byte; next load refuses again with the notice",
+    function()
+        local setups = {
+            function(files)
+                files[PATH] = { raw = "corrupt-main-bytes" }
+                files[PREVIOUS] = { raw = "corrupt-previous-bytes" }
+            end,
+            function(files) files[PATH]["faeJobBoard#formatVersion"] = 2 end,
+        }
+        for index, prepare in ipairs(setups) do -- bound: two refused setups
+            local files = twiceSaved()
+            prepare(files)
+            local beforeMain, beforePrev = copy(files[PATH]), copy(files[PREVIOUS])
+            local world = newWorld(files)
+            start(world)
+            expectEqual(frame(world), NOT_LOADED, index .. " refused at load")
+            press(world, "FAE_BOARD_TOGGLE")
+            swapSave(world)
+            expectEqual(frame(world), NOT_LOADED, index .. " notice stays NOT_LOADED")
+            expectEqual(sameTable(world.files[PATH], beforeMain), true, index .. " board file byte for byte")
+            expectEqual(sameTable(world.files[PREVIOUS], beforePrev), true, index .. " second file byte for byte")
+            expectEqual(printed(world, "was not carried"), 0, index .. " no carry failure")
+            local again = newWorld(world.files)
+            start(again)
+            expectEqual(frame(again), NOT_LOADED, index .. " next load refuses again")
+            expectEqual(printed(again, "job board ready"), 0, index .. " next load starts no board")
+            noLeak(again)
+        end
+    end)
+
+case("copyFile missing, raising, doing nothing: one line each, nothing raised", function()
+    local faults = {
+        { "missing", function() copyFile = nil end },
+        { "raising", function() copyFile = function() error("copy broke") end end },
+        { "doing nothing", function() copyFile = function() return true end end },
+    }
+    for _, entry in ipairs(faults) do -- bound: three copyFile faults
+        local label = entry[1]
+        local files = savedFiles()
+        files[PATH]["faeJobBoard#formatVersion"] = 2
+        local world = newWorld(files, entry[2])
+        start(world)
+        swapSave(world)
+        expectEqual(printed(world, "saving the job board failed"), 0, label .. " nothing raised")
+        expectEqual(frame(world), NOT_LOADED, label .. " notice stays NOT_LOADED")
+        expectEqual(world.files[PATH], nil, label .. " no rewritten fallback file")
+        expectEqual(world.files[BACKUP_DIRECTORY .. "/faeJobBoard.xml"] ~= nil, true, label .. " backup has file")
+        expectEqual(printed(world, PATH .. " was not carried"), 1, label .. " one line naming source")
+        expectEqual(printed(world, "savegameBackup"), 1, label .. " names savegameBackup")
+        if label == "missing" then
+            expectEqual(printed(world, "FAE: copyFile is missing in this game version, "), 1, "missing reported")
+        elseif label == "raising" then
+            expectEqual(printed(world, "copy broke"), 1, "raise reason logged")
+        end
+        noLeak(world)
+    end
+end)
+
+case("same directory as loaded: copyFile not called", function()
+    local calls = 0
+    local files = twiceSaved()
+    files[PATH]["faeJobBoard#formatVersion"] = 2
+    local world = newWorld(files, function(w)
+        local realCopy = copyFile
+        copyFile = function(...)
+            calls = calls + 1
+            return realCopy(...)
+        end
+        w.files["/other/faeJobBoard.xml"] = { kept = "already-there" }
+    end)
+    start(world)
+    save(world)
+    expectEqual(calls, 0, "same folder with files there")
+    world.files[PATH], world.files[PREVIOUS] = nil, nil
+    save(world)
+    expectEqual(calls, 0, "same folder after files moved away")
+    expectEqual(printed(world, "was not carried"), 0, "no carry error for same folder")
+    expectEqual(frame(world), NOT_LOADED, "notice stays NOT_LOADED")
+    world.files[PREVIOUS] = { raw = "second-file" }
+    FSCareerMissionInfo.saveToXMLFile({ savegameDirectory = "/other" })
+    expectEqual(calls, 1, "different folder skips file already held there")
+    expectEqual(world.files["/other/faeJobBoard.xml"].kept, "already-there", "target file untouched")
+    expectEqual(world.files["/other/faeJobBoardPrevious.xml"].raw, "second-file", "absent file carried")
 end)
 
 Spec.run()
