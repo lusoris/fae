@@ -33,6 +33,7 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <sourceFile filename="lua/fae/JobLifecycle.lua"/>
         <sourceFile filename="lua/fae/RoadGraph.lua"/>
         <sourceFile filename="lua/fae/RoadImport.lua"/>
+        <sourceFile filename="lua/fae/Guidance.lua"/>
         <sourceFile filename="lua/fae/JobBoard.lua"/>
         <sourceFile filename="lua/fae/BoardSave.lua"/>
         <sourceFile filename="lua/fae/BoardView.lua"/>
