@@ -393,10 +393,14 @@ case("already delivered jobs still check the world and accept corrected observat
     equal(step(drive, seen(20, 0, 100)).status, "driving", "corrected cargo")
 end)
 
+-- A detached yard beyond the main road's 250 m reach keeps the retarget genuinely unroutable.
+local function refusedRetarget()
+    local drive = start(seen(20, 0), lanes({ { "main", 0, 0, 400 }, { "yard", -300, -210, -190 } }))
+    return drive, step(drive, seen(-200, -300, 100))
+end
+
 case("a refused retarget waits five seconds before resuming", function()
-    local drive = start()
-    -- Within the 250 m planning radius but outside Guidance's 25 m snap radius.
-    local failed = step(drive, seen(100, -50, 100))
+    local drive, failed = refusedRetarget()
     equal(failed.status, "no_route", "retarget refused")
     close(failed.bearing, math.deg(math.atan(300 / 250)))
     equal(#failed.ahead, 0, "no old route")
@@ -408,8 +412,7 @@ case("a refused retarget waits five seconds before resuming", function()
 end)
 
 case("refused samples leave the leg and retry timer unchanged", function()
-    local drive = start()
-    step(drive, seen(100, -50, 100))
+    local drive = refusedRetarget()
     local bad = seen(0 / 0, 0)
     refused("", Drive.update(drive, bad, 5))
     bad = seen(20, 0)
@@ -459,6 +462,203 @@ local function translate(key)
     return formats[key]
 end
 
+local function siloTrip(load)
+    local world = lanes({ { "silo", 0, 0, 19 }, { "main", 43, 0, 400 }, { "terminal", 15, 312, 400 } })
+    local pair = { source = station("s", "Silo", 10, 0),
+        destination = station("d", "Grain Barge Terminal 02", 400, 15) }
+    return assert(Drive.start(world, JOB, pair, seen(10, 0, load), CAR))
+end
+
+case("the Silo bearing leads to the main road past both detached stubs", function()
+    local drive = siloTrip(100)
+    local report = step(drive, seen(10, 0, 100), 0)
+    equal(report.status, "direct", "approach")
+    close(report.bearing, 0)
+    close(report.metres, 43 + 390 + 28)
+    equal(drive.guidance, nil, "no live guidance")
+    equal(#report.ahead, 0, "no route points")
+    equal(report.turn, nil, "no turn")
+    local lines = assert(Drive.lines(report, translate))
+    equal(lines[2], "Direct 0", "bearing to the projection")
+    equal(#lines, 2, "no refusal")
+end)
+
+case("loading at the Silo retargets from the yard to the main road entry", function()
+    local drive = siloTrip(0)
+    assert(drive.guidance)
+    local report = step(drive, seen(10, 0, 100))
+    equal(report.status, "direct", "next leg")
+    equal(drive.guidance, nil, "old leg dropped")
+    close(report.bearing, 0)
+    close(report.metres, 43 + 390 + 28)
+end)
+
+case("a broken route replans to a road entry", function()
+    local world = lanes({ { "old", 0, 0, 400 }, { "main", 43, 0, 400 } })
+    local drive = pickup(world, seen(10, 0))
+    assert(Roads.closeEdge(world.graph, "old"))
+    local report = step(drive, seen(10, 0))
+    equal(report.status, "direct", "replan")
+    close(report.bearing, 0)
+    close(report.metres, 43 + 390 + 43)
+end)
+
+case("entry bearing and distance follow the driver without planning between retries", function()
+    local drive, calls, original = siloTrip(100), 0, Guidance.start
+    Guidance.start = function(...)
+        calls = calls + 1
+        return original(...)
+    end
+    local moved = step(drive, seen(40, 3, 100), 4.9)
+    local before = calls
+    local fresh = step(drive, seen(40, 3, 100), 0.1)
+    Guidance.start = original
+    equal(before, 0, "no search between retries")
+    equal(calls, 2, "try both endpoints at five seconds")
+    close(moved.bearing, 360 - math.deg(math.atan(30 / 40)))
+    close(moved.metres, 50 + 390 + 28)
+    close(fresh.bearing, 0)
+    close(fresh.metres, 40 + 360 + 28)
+end)
+
+case("a retry at exactly 25 m starts normal guidance and clears the entry", function()
+    local drive = siloTrip(100)
+    assert(drive.entry)
+    local report = step(drive, seen(10, 18, 100), 5)
+    equal(report.status, "driving", "snap")
+    equal(drive.entry, nil, "entry cleared")
+    equal(drive.retry, nil, "no retry")
+    close(report.metres, 390 + 28)
+    close(report.bearing, math.deg(math.atan(150 / 25)))
+    close(report.ahead[1].north, 43)
+end)
+
+case("the barn to Silo trip goes straight to the station", function()
+    local world = lanes({ { "yard", 48, 0, 19 }, { "main", 76, 0, 400 } })
+    local pair = places()
+    pair.source = station("s", "Silo", 14, 48)
+    local drive = assert(Drive.start(world, JOB, pair, seen(0, 0), CAR))
+    local report = step(drive, seen(0, 0))
+    equal(drive.entry, nil, "skip the yard detour")
+    equal(report.status, "direct", "short trip")
+    close(report.metres, 50)
+    close(report.bearing, math.deg(math.atan(14 / 48)))
+end)
+
+case("equal direct and off-road distances favour the station", function()
+    local world = lanes({ { "main", 50, 400, 600 } })
+    local drive = pickup(world, seen(400, 0), 100)
+    equal(drive.entry, nil, "tie")
+    close(step(drive, seen(400, 0)).metres, 100)
+end)
+
+case("the entry search includes 250 m and stops there", function()
+    local world = lanes({ { "main", 250, 0, 400 } })
+    local exact = step(pickup(world, seen(10, 0), 250), seen(10, 0))
+    equal(exact.status, "direct", "at reach")
+    close(exact.bearing, 0)
+    close(exact.metres, 250 + 390)
+    local beyond = step(pickup(world, seen(10, -1), 250), seen(10, -1))
+    equal(beyond.status, "direct", "no road")
+    close(beyond.bearing, math.deg(math.atan(390 / 251)))
+    close(beyond.metres, math.sqrt(390^2 + 251^2))
+end)
+
+case("detached roads at both ends still show no route", function()
+    local world = lanes({ { "start", 0, 0, 19 }, { "finish", 0, 312, 400 } })
+    local report = step(pickup(world, seen(10, 0)), seen(10, 0))
+    equal(report.status, "no_route", "disconnected")
+    close(report.bearing, 90)
+    equal(assert(Drive.lines(report, translate))[3], "No route", "third line")
+end)
+
+case("a new target discards the previous entry", function()
+    local drive = siloTrip(100)
+    assert(drive.entry)
+    local report = step(drive, seen(10, -300))
+    equal(report.phase, "to_source", "empty")
+    equal(drive.entry, nil, "target changed")
+    close(report.metres, 300)
+end)
+
+case("loading clears the entry", function()
+    local drive = pickup(lanes({ { "main", 43, 0, 400 } }), seen(10, 0))
+    assert(drive.entry)
+    equal(step(drive, seen(400, 0)).phase, "loading", "at source")
+    equal(drive.entry, nil, "loading")
+end)
+
+case("unloading clears the entry", function()
+    local drive = siloTrip(100)
+    assert(drive.entry)
+    equal(step(drive, seen(400, 15, 100)).phase, "unloading", "at destination")
+    equal(drive.entry, nil, "unloading")
+end)
+
+case("completion clears the entry", function()
+    local drive = siloTrip(100)
+    assert(drive.entry)
+    equal(step(drive, seen(10, 0, 0, 0, 100)).phase, "done", "delivered")
+    equal(drive.entry, nil, "done")
+end)
+
+case("stop clears the entry immediately", function()
+    local drive = siloTrip(100)
+    assert(drive.entry)
+    assert(Drive.stop(drive))
+    equal(drive.entry, nil, "stopped")
+end)
+
+case("rebase drops the entry on the old graph", function()
+    local drive = siloTrip(100)
+    assert(drive.entry)
+    assert(Drive.rebase(drive, emptyMap()))
+    equal(drive.entry, nil, "old graph")
+    close(step(drive, seen(10, 0, 100), 0).metres, math.sqrt(390^2 + 15^2))
+end)
+
+case("a retry tries at most eight components twice at both ends", function()
+    local rows = {}
+    for i = 1, 9 do -- bound: nine roads too narrow for the vehicle
+        rows[i] = { "road" .. i, i, 0, 400, nil, 1 }
+    end
+    local drive, calls, original = pickup(lanes(rows), seen(10, 0)), 0, Guidance.start
+    Guidance.start = function(...)
+        calls = calls + 1
+        return original(...)
+    end
+    local report = step(drive, seen(10, 0), 5)
+    Guidance.start = original
+    equal(report.status, "no_route", "too narrow")
+    equal(calls, 32, "two searches of eight endpoint pairs")
+end)
+
+case("a live plan at 25 m wins without a wider search", function()
+    local world = lanes({ { "near", 25, 0, 400, 500 }, { "fast", 26, 0, 400 } })
+    local original, calls = Guidance.start, 0
+    Guidance.start = function(...)
+        calls = calls + 1
+        return original(...)
+    end
+    local drive = pickup(world, seen(10, 0))
+    Guidance.start = original
+    equal(calls, 2, "only the near road")
+    equal(drive.entry, nil, "no approach")
+    local report = step(drive, seen(10, 0))
+    equal(report.phase, "to_source", "pickup")
+    equal(report.place, "Silo", "station")
+    equal(report.status, "driving", "live guidance")
+    equal(report.turn, nil, "no turn")
+    close(report.left, 100)
+    close(report.bearing, math.deg(math.atan(120 / 25)))
+    close(report.metres, 487.5 + 25)
+    equal(#report.ahead, 2, "projection and lookahead")
+    close(report.ahead[1].east, 10)
+    close(report.ahead[1].north, 25)
+    close(report.ahead[2].east, 130)
+    close(report.ahead[2].north, 25)
+end)
+
 case("lines round metres and kilometres and show the next turn", function()
     local drive = start(seen(20, 0, 10))
     local report = step(drive, seen(25, 0, 10))
@@ -471,7 +671,7 @@ case("lines round metres and kilometres and show the next turn", function()
     lines = assert(Drive.lines(far, translate))
     equal(lines[1], "From Farm 1.3 km 100 l", "tenths of km")
     equal(lines[2], "Direct 90", "bearing")
-    local blocked = step(start(), seen(100, -50, 100))
+    local _, blocked = refusedRetarget()
     lines = assert(Drive.lines(blocked, translate))
     equal(#lines, 3, "line limit")
     equal(lines[3], "No route", "failure shown")

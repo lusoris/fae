@@ -189,7 +189,7 @@ local function chooseGoal(world, place, from, vehicle, options, retarget)
             end
         end
     end
-    if best then return best, nil, plan end
+    if best then return best, nil, plan, starts[component], total end
     return nil, NO_ROUTE
 end
 
@@ -237,9 +237,23 @@ local function nextPhase(drive, seen, source, destination)
     return near and "loading" or "to_source", drive.source
 end
 
---- A leg change checks the wider planning radius but must still start within the live snap limit.
+--- Keep just the entry point and the distance from there to the station until the next retry.
+local function planEntry(drive, target, seen, options, retarget)
+    options.within = REACH
+    local wide, _, _, hit, total = chooseGoal(drive.world, target, seen.position, drive.vehicle, options, retarget)
+    if not wide then return false end
+    -- Skip the detour when the two off-road stretches alone cover the direct trip.
+    local direct = Units.distance(seen.position, target)
+    if direct and direct > hit.off + wide.off then
+        drive.entry = { east = hit.east, north = hit.north, remaining = total - hit.off }
+    end
+    return true
+end
+
+--- A leg change ignores heading. Only a plan within the live snap limit can start guidance.
 -- Keep refused same-graph retargets only for another attempt. Replans always use the latest world.
 local function planLeg(drive, target, seen, replan)
+    drive.entry = nil
     local retarget = not replan and (drive.guidance ~= nil or drive.hadLeg == true)
     local options = { within = Guidance.DEFAULT_WITHIN }
     if not retarget then options.heading = seen.heading end
@@ -251,11 +265,12 @@ local function planLeg(drive, target, seen, replan)
         drive.guidance, drive.off, drive.retry, drive.routeIndex = guidance, goal.off, nil, 1
         drive.hadLeg = true
     else
-        if replan or (drive.guidance and drive.guidance.graph ~= drive.world.graph) then
+        local wide = not goal and planEntry(drive, target, seen, options, retarget)
+        if wide or replan or (drive.guidance and drive.guidance.graph ~= drive.world.graph) then
             drive.guidance, drive.routeIndex = nil, nil
         end
         drive.retry = RETRY
-        drive.fallback = reason == NO_ROAD and "direct" or "no_route"
+        drive.fallback = (wide or reason == NO_ROAD) and "direct" or "no_route"
     end
 end
 
@@ -278,6 +293,7 @@ local function roadStep(drive, target, phase, seen, seconds, previousSeen)
     local rebased = drive.rebased
     drive.rebased = nil
     if phase == "done" or phase == "stopped" then
+        drive.entry = nil
         return { status = phase == "stopped" and "stopped" or "direct" }
     end
     local needPlan = not drive.guidance and not drive.retry and phase ~= "loading" and phase ~= "unloading"
@@ -293,6 +309,7 @@ local function roadStep(drive, target, phase, seen, seconds, previousSeen)
         drive.retry = drive.retry - seconds
     end
     if phase == "loading" or phase == "unloading" then
+        drive.entry = nil
         return { status = "direct" }
     end
     if drive.retry then
@@ -330,16 +347,21 @@ function JobDrive.update(drive, seen, seconds)
     if not road then
         return nil, reason
     end
-    drive.seen = copySeen(seen)
-    drive.phase, drive.target = phase, target
     local ahead = road.ahead or {}
     local metres = target == drive.source and source or destination
     if road.remaining then
         metres = road.remaining + drive.off
+    elseif drive.entry then
+        local approach = Units.distance(seen.position, drive.entry)
+        if not approach or not finite(approach + drive.entry.remaining) then return nil, NO_POSITION end
+        metres = approach + drive.entry.remaining
     end
+    drive.seen = copySeen(seen)
+    drive.phase, drive.target = phase, target
     return {
         phase = phase, place = target.name, status = road.status, metres = metres + 0.0,
-        turn = road.next, ahead = ahead, bearing = bearing(seen.position, ahead[2] or ahead[1] or target),
+        turn = road.next, ahead = ahead,
+        bearing = bearing(seen.position, ahead[2] or ahead[1] or drive.entry or target),
         left = math.max(0.0, drive.job.quantity - seen.delivered - seen.carried),
     }
 end
@@ -467,6 +489,7 @@ function JobDrive.stop(drive)
         return nil, NO_ROUTE
     end
     drive.stopped = true
+    drive.entry = nil
     return true
 end
 

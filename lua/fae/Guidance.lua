@@ -573,6 +573,8 @@ local function scoreCandidate(id, edge, shape, pos, spec)
         edge = id,
         metres = metres,
         off = proj.off,
+        east = proj.east,
+        north = proj.north,
         against = (cosAngle < 0.0),
         onRoute = (spec.routeSet[id] == true),
         cosAngle = cosAngle,
@@ -628,7 +630,7 @@ function Guidance.locate(graph, index, position, near)
     return locate(graph, index, position, near)
 end
 
---- Return the best open road hit per weak component for a plan or replan.
+--- Return the best open road hit per weak component, including the projected east and north coordinates.
 function Guidance.byComponent(graph, index, position, near)
     return locate(graph, index, position, near, nil, true)
 end

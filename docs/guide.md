@@ -117,10 +117,15 @@ without ever steering your vehicle:
   The second line shows the next road turn (`Turn left in <distance>`,
   `Turn right in <distance>`, `↶ <distance>`, or `Straight ahead`), or
   `Direct · <degrees>°` off the road network. FAE can skip a short yard road
-  and guide you along a nearby main road. It tries up to eight road networks
+  and guide you to a nearby main road. It tries up to eight road networks
   near both you and the station, starting with the shortest combined access
-  distance. If line 3 shows `No route`, follow the direct bearing where safe
-  and move within 25 m of a through road. FAE retries after 5 seconds.
+  distance. If no route starts within 25 m, FAE looks up to 250 m away.
+  `Direct` then points to where you can join the road. The map marker stays
+  on the station. FAE checks every 5 seconds and starts road directions
+  once you are within 25 m of a usable road.
+  `Direct` points to the station instead if no route works or if going
+  straight there takes no more driving than the two off-road stretches alone.
+  A third line, `No route`, means FAE found roads but could not connect them.
   Drive the last stretch from the road to the station yourself.
 - When a station name or cargo does not match, FAE shows the station name you
   typed and the reason, such as `Silo: Station not found`,

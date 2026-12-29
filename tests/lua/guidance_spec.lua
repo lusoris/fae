@@ -100,6 +100,16 @@ local function besideStub()
     return graph, assert(Guidance.index(graph, shapes, 50))
 end
 
+case("component hits include the projection on each road shape", function()
+    local graph, index = besideStub()
+    local hits = assert(Guidance.byComponent(graph, index, at(30, 5), 25))
+    local main, stub = hits[index.componentOf.A], hits[index.componentOf.X]
+    expectClose(main.east, 30, "inside the main road")
+    expectClose(main.north, 18, "main road north")
+    expectClose(stub.east, 19, "clamped to stub end")
+    expectClose(stub.north, 0, "stub north")
+end)
+
 case("start and retarget use the goal component even beside a closer stub", function()
     local graph, index = besideStub()
     local state = assert(Guidance.start(graph, index, at(10, 0), "B", CAR))

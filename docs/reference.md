@@ -135,7 +135,7 @@ foot (`lua/fae/FaeMod.lua`). `DriveShell` converts coordinates through
 `metresPerUnit = 1`. While a station target is active, `lua/fae/FaeMod.lua`
 places one `PlaceableHotspot` with the station’s name on `source` (`to_source`,
 `loading`) or `destination` (`to_destination`, `unloading`, `done`) and removes
-it when idle, during a retry wait, or on hotspot failure. The hotspot gets the
+it when idle, during a shell retry, or on hotspot failure. The hotspot gets the
 type `PlaceableHotspot.TYPE.UNLOADING` through `setPlaceableType` before
 `addMapHotspot`; the game cannot draw a hotspot without a type. If
 `setPlaceableType` or `PlaceableHotspot.TYPE.UNLOADING` (a number) is missing,
@@ -200,15 +200,16 @@ running helper polls active.
 On each plan or replan, `JobDrive` looks for roads near the driver and the
 current station. For each connected part of the map (a component), it keeps
 the nearest open edge at each end. The station limit is 250 m inclusive.
-The driver's initial snap and replans use 25 m and prefer a road aligned
-with the driver's heading. `JobDrive.goal` allows 250 m at both ends.
-A leg change looks up roads within 250 m of the driver, then requires a
-start within 25 m without a heading preference.
+Live guidance first requires a start within 25 m. Initial plans and
+replans prefer a road aligned with the driver's heading. A leg change
+looks up roads within 250 m and applies the 25 m limit without a heading
+preference. If no goal qualifies, the same search allows a start up to
+250 m away. `JobDrive.goal` always allows 250 m at both ends.
 
 Only components near both ends qualify. `JobDrive` tries at most eight,
 ordered by the sum of the two straight distances to the nearest edges,
 then by component number. It calls `Guidance.start` for both endpoints of
-each station edge (at most 16 calls). A shared component can still have
+each station edge (at most 16 calls per search). A shared component can still have
 a closed road, a wrong-way stretch or too little clearance. Guidance
 checks the directed route and skips any endpoint it cannot reach.
 
@@ -219,12 +220,25 @@ then the lower component number. A short yard road can win a local trip
 without blocking a longer trip on a nearby main road. Guidance never adds
 a turn across a gap. It keeps the chosen route between plans.
 
+When only the wider search succeeds, `Direct` points to the driver's
+projection on the chosen road. The marker stays on the station. Each frame
+updates the bearing and adds the distance to that entry point to the
+remaining road distance and the last stretch. There are no turns or
+lookahead points yet. If the station is no farther away than the two
+off-road stretches combined, `Direct` points straight to the station instead.
+
+Guidance retries every 5 seconds and starts giving road directions as soon
+as a retry finds a plan within 25 m. Each retry makes at most 32 calls to
+`Guidance.start` across both searches. Frames between retries make none
+unless a new leg or a road edit triggers a new plan.
+
 If either end lacks an open road in range, `JobDrive.goal` returns
-`fae_drive_no_road` and live guidance uses `Direct`. With roads at both ends
+`fae_drive_no_road` and live guidance points to the station. With roads at both ends
 but no usable connection among the eight candidates, `JobDrive.goal` returns
-`fae_drive_no_route`. Live guidance shows `No route` on line 3 with `Direct`.
-A leg change can also show this when the driver has a road within 250 m
-but none within 25 m.
+`fae_drive_no_route`. If both searches fail, live guidance keeps the first
+search's result. It shows `Direct` to the station and adds `No route` on
+line 3 when both ends had roads in range but no route worked. On a leg
+change the driver lookup covers 250 m even in the first search.
 
 An invalid world or index on start or rebase, or an invalid vehicle on
 start, also returns `fae_drive_no_road`. An invalid drive on rebase or
