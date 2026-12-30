@@ -105,6 +105,34 @@ case("full delivery credits only the measured cargo", function()
     totals(ledger, 0, 0, 0, 0, "other")
 end)
 
+case("saved short loads allow a full unload without changing credited totals", function()
+    local saved = { scope = SCOPE, entries = {} }
+    for i = 1, 2 do -- bound: two loads, each one litre short at the station
+        saved.entries[i] = transfer({ id = JOB .. "/" .. i, tolerance = 1, carrierBefore = 100 * (i - 1),
+            carrierAfter = 100 * i, placeBefore = 1000 - 99 * (i - 1), placeAfter = 1000 - 99 * i,
+            state = "verified", quantity = 99 })
+    end
+    refuse(fresh(), unload(200, 0), "exceeds")
+    local ledger = assert(Receipts.fromRecords(saved, SCOPE))
+    equalRecords(Receipts.toRecords(ledger), saved)
+    totals(ledger, 198, 0, 198, 0)
+    local out = unload(202, 0)
+    out.id, out.tolerance = JOB .. "/3", 1
+    refuse(ledger, out, "exceeds")
+    out.carrierBefore, out.placeAfter = 200, 2200
+    record(ledger, out, "verified", 200)
+    local replay = assert(Receipts.fromRecords(Receipts.toRecords(ledger), SCOPE))
+    totals(replay, 198, 200, 0, 0)
+    local extra = unload(3, 0)
+    extra.id = JOB .. "/4"
+    refuse(replay, extra, "exceeds")
+    local back = assert(Receipts.fromRecords(saved, SCOPE))
+    out.kind, out.place = "giveBack", "silo"
+    record(back, out, "verified", 200)
+    refuse(back, extra, "exceeds")
+    totals(back, -2, 0, 0, 0)
+end)
+
 case("a full destination accepts 3000 and the remaining 5000 arrive later", function()
     local ledger = loadedLedger()
     record(ledger, unload(8000, 5000), "verified", 3000)

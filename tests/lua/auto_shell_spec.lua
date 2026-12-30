@@ -377,6 +377,9 @@ case("idle refusals respect job vehicle and check order without writes", functio
     equal(assert(Shell.plan(w.shell)).capacity, 0, "no cargo space")
     refusal(w, "fae_auto_check", w.shell, "player", w.rig)
     w.capacity = 100
+    -- A plan already showing zero capacity must refuse before another flush can change the reading.
+    refusal(w, "fae_auto_check", w.shell, "player", w.rig)
+    equal(assert(Shell.plan(w.shell)).capacity, 0, "no flush on an invalid plan")
     tick(w)
     refusal(w, "fae_auto_job", w.shell, "other", w.rig)
     equal(w.checks, 0, "before driver check")
@@ -386,6 +389,38 @@ case("idle refusals respect job vehicle and check order without writes", functio
     equal(w.starts, 0, "never started")
     tick(w, 10)
     equal(Auto.line(w.auto), nil, "refusal expired")
+end)
+
+case("handoff counts trips with the capacity read during flush", function()
+    local w = fixture(101)
+    tick(w)
+    w.capacity = 50
+    assert(toggle(w))
+    equal(w.checked.trips, 3, "fresh capacity")
+    equal(w.plan.trips, 3, "driver received fresh count")
+end)
+
+case("a trailer losing all capacity during flush cannot start", function()
+    local w = fixture()
+    tick(w)
+    w.capacity = 0
+    refused("fae_auto_check", toggle(w))
+    equal(w.checks, 0, "no check with zero capacity")
+    equal(w.job.claimEpoch, w.epoch, "no handoff")
+end)
+
+case("handoff refuses a guided claim that changed during flush", function()
+    for _, field in ipairs({ "claimant", "epoch" }) do -- bound: two claim fields
+        local w = fixture()
+        tick(w)
+        w.shell.engine.place = function()
+            w.shell.trip[field] = field == "epoch" and w.epoch + 1 or "other"
+            return w.rig.position
+        end
+        refused("fae_auto_job", toggle(w))
+        equal(w.checks, 0, field .. " changed")
+        equal(w.job.claimant, "player", "original holder")
+    end
 end)
 
 case("trip count includes cargo aboard once at the capacity boundary", function()

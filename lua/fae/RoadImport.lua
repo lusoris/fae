@@ -3,9 +3,10 @@
 
 --- Import game road splines into a FaeRoadGraph, detect edits and compare routes (work package P06, issues 154, 157).
 --
--- `fingerprint` builds an order-independent digest of `splines` using at most five engine calls per spline
--- (`getSplineLength`, `getIsSplineClosed`, and `getSplinePosition` at `t = 0`, `0.5` and `1`), applying the same
--- `engine` and `splines` checks, `MAX_ROADS` bound and skip/error rules as `read` without full spline sampling.
+-- `fingerprint` builds an order-independent digest of `splines` using at most seven engine calls per spline
+-- (`getSplineLength`, `getIsSplineClosed`, `getUserAttribute` for both clearances and `getSplinePosition`
+-- at `t = 0`, `0.5` and `1`). It shares the metadata checks and `MAX_ROADS` bound with `read` and marks
+-- missing clearances separately from explicit values. Edits between the three positions can go unnoticed.
 --
 -- `read` samples the road spline table from the mission's AI system through an engine adapter table
 -- `{ getSplineLength, getSplinePosition, getIsSplineClosed, getUserAttribute }`, calling every engine function
@@ -236,8 +237,8 @@ local function sampleSpline(engine, id, length, step, closed)
     return points
 end
 
---- Read one spline entry through `engine`; returns `{ length, road }`, or nil, kind ("cap"|"error"|"skip"), reason.
-local function readOneSpline(engine, id, cfg)
+--- Read the shared spline metadata. The fingerprint uses a fixed marker for each absent clearance.
+local function splineInfo(engine, id, cfg)
     if not isFinite(id) then
         return nil, "skip", "spline id is not finite"
     end
@@ -271,11 +272,21 @@ local function readOneSpline(engine, id, cfg)
     if height == nil then
         return nil, "skip", hReason
     end
-    local points, kind, reason = sampleSpline(engine, id, length * 1.0, cfg.step, closed)
-    if points == nil then
+    return { length = length * 1.0, closed = closed, width = width, height = height }
+end
+
+--- Read one spline entry through `engine`; returns `{ length, road }`, or nil, kind ("cap"|"error"|"skip"), reason.
+local function readOneSpline(engine, id, cfg)
+    local info, kind, reason = splineInfo(engine, id, cfg)
+    if not info then
         return nil, kind, reason
     end
-    return { length = length * 1.0, road = { points = points, width = width, height = height, closed = closed } }
+    local points, problem, why = sampleSpline(engine, id, info.length, cfg.step, info.closed)
+    if not points then
+        return nil, problem, why
+    end
+    return { length = info.length, road = { points = points, width = info.width,
+        height = info.height, closed = info.closed } }
 end
 
 --- Compare two 3D game points by `x`, then `z`, then `y`; returns -1, 1 or 0.
@@ -1124,26 +1135,20 @@ local function floatText(value)
     return string.format("%.17g", num)
 end
 
---- Read cheap identity and three sample points of one spline (at most five engine calls).
+local ABSENT = { width = "-", height = "-" }
+
+local function clearanceText(value)
+    return value == "-" and value or floatText(value)
+end
+
+--- Read spline identity, clearances and three sample points in at most seven engine calls.
 local function fingerprintOneSpline(engine, id)
-    if not isFinite(id) then
-        return nil, "skip"
+    local info, kind, reason = splineInfo(engine, id, ABSENT)
+    if not info then
+        return nil, kind, reason
     end
-    local okLen, length = pcall(engine.getSplineLength, id)
-    if not okLen then
-        return nil, "error", "getSplineLength failed: " .. tostring(length)
-    end
-    if not isPositive(length) then
-        return nil, "skip"
-    end
-    local okClosed, closed = pcall(engine.getIsSplineClosed, id)
-    if not okClosed then
-        return nil, "error", "getIsSplineClosed failed: " .. tostring(closed)
-    end
-    if type(closed) ~= "boolean" then
-        return nil, "error", "getIsSplineClosed must return a boolean"
-    end
-    local parts = { floatText(id), floatText(length), closed and "1" or "0" }
+    local parts = { floatText(id), floatText(info.length), info.closed and "1" or "0",
+        clearanceText(info.width), clearanceText(info.height) }
     for _, t in ipairs({ 0.0, 0.5, 1.0 }) do -- bound: three fixed sample positions
         local okPos, x, y, z = pcall(engine.getSplinePosition, id, t)
         if not okPos then
@@ -1157,7 +1162,7 @@ local function fingerprintOneSpline(engine, id)
     return table.concat(parts, ":")
 end
 
---- Build an order-independent digest of `splines` using at most five engine calls per spline.
+--- Build an order-independent digest of `splines` using at most seven engine calls per spline.
 -- Returns the digest string, or `nil` and the failure reason.
 function RoadImport.fingerprint(engine, splines)
     local problem = engineProblem(engine)

@@ -67,8 +67,8 @@ local RoadGraph = FaeRoadGraph or error("load lua/fae/RoadGraph.lua before lua/f
 
 local Guidance = {}
 
---- Most points one edge shape polyline may hold.
-Guidance.MAX_SHAPE_POINTS = 4096
+--- RoadImport can add a distinct merged node at each end of its MAX_SAMPLES (4096) points.
+Guidance.MAX_SHAPE_POINTS = 4098
 --- Most grid cell-segment slots one spatial index may allocate.
 Guidance.MAX_INDEX_CELLS = 262144
 --- Default road snap radius in metres.

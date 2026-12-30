@@ -42,6 +42,10 @@ menu buttons are expected to do the same, though not yet tried in the game):
 | **Back** (`Esc`, menu back) | Close the board dialog |
 | `Left Ctrl + K` (`Helper: hand over or take back the job`) | Hand your guided job in your vehicle to AutoDrive or the game's own helper, or take it back (when no menu is open) |
 
+If another job disappears, **Claim**, **Start**, **Finish** and **Hand back**
+still act on the job you selected in the dialog. If that job disappears,
+FAE refreshes the list and reports `There is no job`.
+
 For a gamepad or steering wheel, bind **Job board** once in the game's control
 settings to open the dialog; the game's own menu buttons (including menu back
 to close it) are then expected to work inside the dialog, though neither device
@@ -148,8 +152,11 @@ without ever steering your vehicle:
 - While a guided job is held, FAE checks the map's road splines every 10
   seconds, and also checks before planning when you pick up a job again after
   being idle (`lua/fae/DriveShell.lua`, `lua/fae/RoadImport.lua`; no road reads
-  run while no job is guided). If a road on your remaining route is removed,
-  moved, closed, split by a new junction or narrowed below your vehicle, FAE
+  run while no job is guided). The check includes width and height limits,
+  even when the road stays in place. It samples the start, middle and end,
+  so it can miss edits between those points. If FAE detects that a road on
+  your remaining route was removed, moved, closed, split by a new junction
+  or made too narrow or too low for the route, FAE
   replans at once on the updated roads (or falls back to `Direct · <degrees>°`
   or `No route` until a passable road returns, without changing your job, phase
   or counted litres, `lua/fae/JobDrive.lua`). Edits to roads off your remaining
@@ -176,6 +183,13 @@ twice a second. When you load more than 1 litre and the reading stays steady
 for 2 seconds (or you drive past 60 metres), FAE records a load receipt. If the
 job was still `claimed`, that counted load (or a counted unload, after you
 claimed the job again with cargo still aboard) moves it to `active` by itself.
+
+If more than 1.5 seconds pass between readings, FAE starts counting a load,
+return or delivery only if the earlier baseline already showed the same
+station at the same end of the job. Otherwise it starts fresh from the new
+reading and logs changes over 1 litre without changing your on-screen
+notice. A transfer already in progress continues as usual. This rule has
+not been tried in the game.
 
 Once your load fills the trailer, covers what the job needs, or leaves 60
 metres from the source, the map marker moves to the destination and the
@@ -216,6 +230,11 @@ receipt:
   trailer change disagree by more than 1 litre, FAE shows
   `Amounts disagree: not counted`. If a transfer is refused, such as unloading
   cargo that was not loaded under the job, FAE shows `Transfer not counted`.
+
+When the station and trailer changes agree to within 1 litre, FAE credits
+the smaller change. It remembers the full gain in your trailer on each
+counted load, so small differences across several loads still allow you
+to unload the full amount. This has not been tried in the game.
 
 When a station name or cargo did not match, or when you deliver without
 measured receipts, open the board, select the job, and activate **Finish** by
@@ -276,6 +295,10 @@ These four conditions let you hand over the job.
    `Helper cannot take this vehicle or route`. If the game supplies a validation
    message, up to 80 characters follow on the same line. A failed start shows
    `Helper could not start, try again on a clear road`.
+
+Before handover, FAE closes any open transfer and checks your claim and
+vehicle capacity again. It uses the latest readings to work out how many
+trips remain.
 
 Once the helper starts, the `Claimant` column on the board shows `helper`, and
 the line below guidance says who drives while the board is closed.

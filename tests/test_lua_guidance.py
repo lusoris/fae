@@ -14,6 +14,7 @@ GUIDANCE = lua_spec.ROOT / "lua" / "fae" / "Guidance.lua"
 
 # Each mutant plants one defect in Guidance.lua the spec must catch: (name, original text, replacement).
 GUIDANCE_MUTANTS = (
+    ("extra shape point", "#raw > Guidance.MAX_SHAPE_POINTS", "#raw > Guidance.MAX_SHAPE_POINTS + 1"),
     (
         "allow an unrelated heading to displace the active route",
         "local routeHit = locate(state.graph, state.index, pos,\n"
@@ -168,6 +169,7 @@ GUIDANCE_LUA54_MUTANTS = (
 
 # The spec case each planted defect must fail.
 GUIDANCE_CASES = {
+    "extra shape point": "guidance indexes a full spline with both endpoints merged",
     "allow an unrelated heading to displace the active route":
         "a disconnected lane facing the driver cannot pull tracking off the chosen road",
     "snap back to the nearest component on start":

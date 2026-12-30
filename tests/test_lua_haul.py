@@ -11,6 +11,8 @@ HAUL = SOURCE / "Haul.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("gap ignored", "seconds > haul.gap", "false",
+     "a gap without a matching baseline skips the change and rebases once"),
     ("borrowed stock", "source = station(reading.source)", "source = reading.source",
      "readings retain their values when the caller reuses tables"),
     ("exact finish only", "delivered >= job.quantity - 0.5", "delivered >= job.quantity",

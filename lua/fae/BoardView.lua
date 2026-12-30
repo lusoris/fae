@@ -341,6 +341,7 @@ local function jobRow(view, job, translate)
         claimant = BoardView.text("fae_claimant_helper", translate)
     end
     return {
+        id = job.id,
         cargo = job.cargo,
         quantity = string.format("%.14g", job.quantity),
         source = job.source,
@@ -350,7 +351,7 @@ local function jobRow(view, job, translate)
     }
 end
 
---- Return all jobs as an array of { cargo, quantity, source, destination, state, claimant } strings,
+--- Return all jobs as an array of { id, cargo, quantity, source, destination, state, claimant } strings,
 -- in board order without cutting at MAX_LINES, or nil and the reason.
 function BoardView.rows(view, translate)
     if type(translate) ~= "function" then

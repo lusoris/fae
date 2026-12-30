@@ -7,7 +7,10 @@
 -- Ground tipping leaves no receipt. Disputes stay in the ledger without changing custody. Counted
 -- receipts retain full readings even if custody is capped or the board refuses an update. A counted
 -- load or unload starts a claimed job; a giveBack does not.
--- Defaults are one litre and two seconds. In FS25 1.26.0.0 run 5, the 8000 l load and unload
+-- After a gap longer than 1.5 seconds, a new transfer needs the same station at the same end in the
+-- baseline. Otherwise rebase without a receipt and log changes above tolerance. This gap rule has
+-- not been tried in the game. The default tolerance is one litre and the settling time is two seconds.
+-- In FS25 1.26.0.0 run 5, the 8000 l load and unload
 -- matched within the default tolerance. Exact game quantisation remains unmeasured.
 -- Load JobBoard and Receipts first. source() defines FaeHaul and dofile also returns it.
 
@@ -18,7 +21,7 @@ local Haul = {}
 function Haul.new(ledger, options)
     options = options or {}
     return { ledger = ledger, tolerance = options.tolerance or 1.0, settle = options.settle or 2.0,
-        log = options.log or print }
+        gap = options.gap or 1.5, log = options.log or print }
 end
 
 --- Forget readings and notices on leaving a trip, even if the same claim is selected again.
@@ -164,7 +167,8 @@ function Haul.observe(haul, board, job, reading, seconds)
         rebase(haul, seen)
         return
     end
-    if haul.kind and extend(haul, board, job, seen, seconds) then
+    local open = haul.kind ~= nil
+    if open and extend(haul, board, job, seen, seconds) then
         return
     end
     local change = seen.litres - haul.base.litres
@@ -173,10 +177,21 @@ function Haul.observe(haul, board, job, reading, seconds)
         rebase(haul, seen)
         return
     end
+    local above = math.abs(change) > haul.tolerance
+    if not open and seconds > haul.gap then
+        local before = place(haul.base, kind)
+        if not before or before.name ~= place(seen, kind).name then
+            if above then
+                pcall(haul.log, string.format("FAE: cargo changed between readings, not counted: %+g l", change))
+            end
+            rebase(haul, seen)
+            return
+        end
+    end
     haul.last = seen
     -- A short tip can end between samples, leaving only the initial discharge state as evidence.
     haul.ground = change < 0 and (haul.base.ground or haul.ground or seen.ground)
-    if math.abs(change) > haul.tolerance then
+    if above then
         haul.kind = kind
     end
 end

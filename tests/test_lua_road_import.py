@@ -14,6 +14,8 @@ IMPORT = lua_spec.ROOT / "lua" / "fae" / "RoadImport.lua"
 
 # Each mutant plants one defect in RoadImport.lua the spec must catch: (name, original text, replacement).
 IMPORT_MUTANTS = (
+    ("width omitted", "clearanceText(info.width)", '"-"'),
+    ("height omitted", "clearanceText(info.height)", '"-"'),
     (
         "discard node labels after counting components",
         "graph.componentOf, components = labelNodes(state.adj, state.nodeOrder)",
@@ -187,7 +189,7 @@ IMPORT_MUTANTS = (
     ),
     (
         "fingerprint ignores closed flag",
-        'closed and "1" or "0"',
+        'info.closed and "1" or "0"',
         '"0"',
     ),
     (
@@ -238,6 +240,8 @@ IMPORT_LUA54_MUTANTS = (
 
 # The spec case each planted defect must fail.
 IMPORT_CASES = {
+    "width omitted": "fingerprint tracks parsed width and height including missing attributes",
+    "height omitted": "fingerprint tracks parsed width and height including missing attributes",
     "discard node labels after counting components":
         "the graph keeps weak component numbers in node order",
     "join limit doubled":
@@ -303,11 +307,11 @@ IMPORT_CASES = {
     "compare vehicle metatable read":
         "RoadImport refuses metatables and bad arguments across read, build and compare",
     "order of the list counts":
-        "fingerprint ignores spline order and uses at most five calls per spline",
+        "fingerprint ignores spline order and uses at most seven calls per spline",
     "fingerprint ignores closed flag":
-        "fingerprint ignores spline order and uses at most five calls per spline",
+        "fingerprint ignores spline order and uses at most seven calls per spline",
     "fingerprint skips middle position":
-        "fingerprint ignores spline order and uses at most five calls per spline",
+        "fingerprint ignores spline order and uses at most seven calls per spline",
     "all edges closed":
         "closeChanged closes only altered edges on the old graph and leaves the new graph untouched",
     "none closed":

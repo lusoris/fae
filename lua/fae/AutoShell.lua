@@ -2,6 +2,7 @@
 -- SPDX-License-Identifier: EUPL-1.2
 
 --- Follow the guided job across manual and helper claims. Load JobBoard, DriveShell and Handover first.
+-- Recheck the guided claim and capacity after flushing before calculating the helper's trip count.
 -- Keep sampling for up to three seconds after the helper ends so a final transfer can settle.
 -- Pass the counted cargo aboard after the player's final sample to the driver, or nil if unknown.
 -- Driving text uses fae_auto_driving for native and fae_auto_driving_<name> for other drivers.
@@ -131,10 +132,14 @@ function AutoShell.toggle(auto, shell, claimant, vehicle)
     if not vehicle then return notice(auto, AUTO .. "vehicle") end
     if not trip or trip.capacity <= 0 then return notice(auto, AUTO .. "check") end
     local aboard = flush(auto, shell)
+    local current, waiting = DriveShell.plan(shell)
     local job = Board.get(auto.board, trip.job)
-    if not held(job, trip) then
+    if not held(job, trip) or (current and current.claimant or waiting) ~= claimant
+        or (current and (current.job ~= trip.job or current.epoch ~= trip.epoch)) then
         return notice(auto, AUTO .. "job", job)
     end
+    if not current or current.capacity <= 0 then return notice(auto, AUTO .. "check") end
+    trip = current
     local plan = { vehicle = vehicle, source = trip.source, destination = trip.destination, cargo = trip.cargo,
         aboard = aboard, trips = math.max(1, math.ceil((job.quantity - job.delivered) / trip.capacity)) }
     for i, name in ipairs(auto.names) do -- bound: registered driver count

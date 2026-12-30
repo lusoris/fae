@@ -187,9 +187,15 @@ distinct reason and starts on an empty `RoadGraph` (`lua/fae/RoadGraph.lua`)
 with direct compass bearings. While a guided trip is held, `DriveShell`
 compares `RoadImport.fingerprint` every `10` s of tick time and before planning
 when a trip is picked up again after an idle period (making no spline calls
-while idle). Equal fingerprints leave the graph untouched. Changed fingerprints
-(and retries after a failed import) run `RoadImport.read`,
-`RoadImport.build` and `Guidance.index` in one protected call and log
+while idle). The fingerprint includes the spline ID, length, closed flag,
+both clearance attributes and positions at the start, midpoint and end.
+A missing clearance has a fixed marker. Numeric text and its equivalent
+number compare equal. Invalid clearances exclude the spline. A raised
+attribute read fails the check. Edits between the three sampled positions
+can escape detection. Equal fingerprints leave the graph untouched.
+When the fingerprint differs from both the loaded and last failed versions,
+FAE runs `RoadImport.read`, `RoadImport.build` and `Guidance.index` in one
+protected call. On success it logs
 `FAE: roads <R>, nodes <N>, edges <E>, components <C>, skipped <S>, gaps <G>`,
 where `<S>` counts splines `RoadImport.read` skipped plus closed roads
 `RoadImport.build` left out because they lie wholly within one join radius
@@ -330,8 +336,9 @@ because the ledger holds one cargo name per job (`lua/fae/Receipts.lua`).
   capacity `<= 0.5` l, or distance from `source > 60.0` m; otherwise it targets
   `source`.
 - **Road graph and index bounds:** up to `16,384` splines
-  (`RoadImport.MAX_ROADS`), at most `5` engine calls per spline in
-  `RoadImport.fingerprint` (`getSplineLength`, `getIsSplineClosed`, and
+  (`RoadImport.MAX_ROADS`), at most `7` engine calls per spline in
+  `RoadImport.fingerprint` (`getSplineLength`, `getIsSplineClosed`,
+  `getUserAttribute` for `maxWidth` and `maxHeight`, and
   `getSplinePosition` at `t = 0`, `0.5`, `1`), `4,096` samples per spline
   (`RoadImport.MAX_SAMPLES`, up to `MAX_SAMPLES + 2` shape points with node
   endpoints in `RoadImport.closeChanged`), `2.0` m horizontal merge radius
@@ -339,7 +346,7 @@ because the ledger holds one cargo name per job (`lua/fae/Receipts.lua`).
   (`RoadImport.DEFAULT_RISE`) in `lua/fae/RoadImport.lua`; up to `65,536` nodes
   (`RoadGraph.MAX_NODES`) and `262,144` edges (`RoadGraph.MAX_EDGES`) in
   `lua/fae/RoadGraph.lua`; `50` m grid cells (`CELL = 50` in
-  `lua/fae/DriveShell.lua`), up to `4,096` polyline points per edge
+  `lua/fae/DriveShell.lua`), up to `4,098` polyline points per edge
   (`Guidance.MAX_SHAPE_POINTS`) and `262,144` grid entries
   (`Guidance.MAX_INDEX_CELLS`) in `lua/fae/Guidance.lua`.
 - **Vehicle clearance.** Every 0.5 seconds, `DriveShell` samples the guided
@@ -465,7 +472,16 @@ numbered `<jobId>/1`, `<jobId>/2`, and so on:
   within `60` m of `source` (while outside `60` m of `destination`). Reduces
   ledger `loaded` and `onCarrier` without adding to `delivered`.
 
-An open transfer closes and writes a receipt when carrier litres stay unchanged
+When no transfer is open and more than `1.5` seconds have passed since the
+last reading, `Haul.observe` checks the baseline before starting a transfer.
+It must name the same source for a load or return, or the same destination
+for an unload. Otherwise FAE uses the new reading as its baseline, keeps
+the current notice and logs the signed change only if it exceeds the
+tolerance in magnitude. At or below the time limit, a transfer can start
+without a station in the baseline. The gap check leaves open transfers
+alone. This rule has not been tried in the game.
+
+An open transfer closes when carrier litres stay unchanged
 for `2.0` s (`settle`), when the vehicle leaves `60` m of that station (or the
 station name changes), when the cargo change reverses direction, when the root
 `carrier` or coupled `chain` ID list changes (closing against the old chain
@@ -493,6 +509,15 @@ under the present claim and starts the job first, so an `unload` that
 completes it also finishes it; a counted `giveBack` records custody and leaves
 the job `claimed` (`lua/fae/Haul.lua`).
 
+For each job, `Receipts` keeps a separate balance called `aboard` for
+checking unloads and returns. Each counted load adds the full carrier gain.
+Each counted unload or return subtracts its receipt quantity, down to zero.
+Disputes leave the balance unchanged. Two loads that each add 100 l to the
+carrier and remove 99 l from the station credit 198 l but allow a 200 l
+unload. The reported `onCarrier` remains `max(0, loaded - delivered)`.
+Replaying the readings rebuilds `aboard` without a new save field. This
+handling of accumulated differences has not been tried in the game.
+
 After a new claim, **Start** can confirm the previous cargo amounts and
 carrier even when neither station resolves. This confirmation writes no
 receipt and counts no litres. A later counted unload uses the existing
@@ -510,15 +535,16 @@ guidance returns to `source` for the next load.
 
 ### What does not count and haul texts
 
-Carrier changes of `1.0` l or less (`|change| <= tolerance`), changes outside
-`60` m of the relevant station, changes on an already `finished` job, and cargo
+Small movements at a station can accumulate against the baseline until the
+change exceeds `1.0` l. Changes outside `60` m of the relevant station,
+changes on an already `finished` job, and cargo
 already aboard when selecting a claim or coupling a different vehicle chain are
 rebased without writing a receipt or showing a haul notice (`lua/fae/Haul.lua`).
 If `Dischargeable.DISCHARGE_STATE_GROUND` is missing in the game version,
 `lua/fae/FaeMod.lua` logs that ground discharge detection is off once and
 cannot distinguish ground tipping from a regular drop (`lua/fae/GameCargo.lua`).
 
-An uncounted transfer at a station sets one `fae_haul_*` notice
+A ground discharge, dispute or refused receipt sets one `fae_haul_*` notice
 (`mod/modDesc.xml`), drawn below the guidance lines while the board is closed
 until the next counted receipt on that trip or a trip reset
 (`lua/fae/Haul.lua`, `lua/fae/DriveShell.lua`):
@@ -527,12 +553,19 @@ until the next counted receipt on that trip or a trip reset
 | --- | --- | --- |
 | `fae_haul_ground` | `Tipped on the ground: not counted` | During an `unload` or `giveBack`, a vehicle in the chain reported `Dischargeable.DISCHARGE_STATE_GROUND` (`lua/fae/GameCargo.lua`). Writes no receipt and changes no custody (`lua/fae/Haul.lua`). |
 | `fae_haul_disputed` | `Amounts disagree: not counted` | Both carrier and station stock were read, and their changes differed by more than `1.0` l (`tolerance`). Recorded in the ledger as `state = "mismatch"` (`quantity = 0`) without updating job custody (`lua/fae/Receipts.lua`, `lua/fae/Haul.lua`). |
-| `fae_haul_refused` | `Transfer not counted` | `Receipts.nextId` or `Receipts.record` refused the transfer, including when an `unload` or `giveBack` exceeds the job’s recorded `onCarrier` balance by more than `1.0` l (such as unloading cargo loaded before the job) or when the save reaches `10,000` receipts (`lua/fae/Receipts.lua`, `lua/fae/Haul.lua`). |
+| `fae_haul_refused` | `Transfer not counted` | `Receipts.nextId` or `Receipts.record` refused the transfer. |
+
+FAE refuses an `unload` or `giveBack` whose quantity exceeds `aboard` by
+more than the tolerance (normally 1 l). This can happen when unloading
+cargo picked up before the job. FAE also refuses new receipts once the
+save holds 10,000 entries (`lua/fae/Receipts.lua`, `lua/fae/Haul.lua`).
 
 ### Measured delivery tolerances and limits
 
 - **Transfer and verification tolerance:** `tolerance = 1.0` l (`Haul.new` in
   `lua/fae/Haul.lua`, checked in `lua/fae/Receipts.lua`).
+- **Gap between readings:** `options.gap` defaults to `1.5` s in `Haul.new`
+  (`lua/fae/Haul.lua`).
 - **Transfer settle delay:** `settle = 2.0` s without carrier change
   (`Haul.new` in `lua/fae/Haul.lua`).
 - **Job completion threshold:** `0.5` l (`delivered >= job.quantity - 0.5` in
@@ -646,8 +679,10 @@ dialog refuses with `fae_shared_taken` (`lua/fae/SharedBoard.lua`);
   capacity for the cargo only when `getFillUnitSupportsFillType(unit, fillType)`
   is true
   (a missing function adds nothing), so a fuel tank never counts
-  (`lua/fae/GameCargo.lua`). `AutoShell`
-  sets `trips = max(1, ceil((quantity - delivered) / totalCapacity))`. The
+  (`lua/fae/GameCargo.lua`). After flushing, `AutoShell` reads the plan again,
+  checks the same job, claimant and epoch and requires positive capacity.
+  It uses the latest available capacity and delivered amount when it sets
+  `trips = max(1, ceil((quantity - delivered) / totalCapacity))`. The
   native `LOAD_AND_DELIVER` job loops when `trips > 1` (`lua/fae/AutoShell.lua`,
   `lua/fae/HelperDriver.lua`).
 - For the native helper, the AI and cargo names checked by `fillNative` and
@@ -978,6 +1013,11 @@ any white `fae_auto_*` helper line):
    (`MENU_ACTIVATE`), and `Remove finished` (`MENU_EXTRA_1`). Every visible
    caption is set from Lua via `setText`.
 
+For a job step or **Hand back**, `BoardDialog` passes the ID from the selected
+row to `FaeMod`, which finds its current position before acting. If the ID
+has disappeared, the action stops with `fae_reason_no_job` and the rows
+refresh. **Remove finished** still applies to all finished jobs.
+
 ### Fallback text board (while open)
 
 Used only when the menu dialog could not be loaded or opened, toggled open and
@@ -1073,6 +1113,7 @@ cannot start a forged log line.
 | `FAE: PlaceableHotspot.icon is missing in this game version, the guidance marker is off` | No full-size icon. |
 | `FAE: guidance position read failed` | Reading or converting the guided vehicle or player position failed (logged once per map, `lua/fae/DriveShell.lua`). |
 | `FAE: cargo read failed, keeping the last reading` | Reading vehicle cargo failed during a `0.5` s sample (logged once per map, `lua/fae/DriveShell.lua`). |
+| `FAE: cargo changed between readings, not counted: <+/-litres> l` | The station was unconfirmed after a gap. |
 | `FAE: receipt <id> <kind> <quantity> l at <place>, <state>` | `Haul` recorded a `verified` or `observed` transfer receipt (`lua/fae/Haul.lua`). |
 | `FAE: receipt refused: <reason>` | `Receipts` refused a transfer (`lua/fae/Haul.lua`). |
 | `FAE: board refused <id>: <problem>` | Updating board custody, `start` or `finish` after a counted receipt was refused (`lua/fae/Haul.lua`). |

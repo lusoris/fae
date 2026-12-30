@@ -567,10 +567,12 @@ MOD_CASES = {
 
 # Each mutant plants one defect in BoardDialog.lua the spec must catch: (name, original text, replacement).
 DIALOG_MUTANTS = (
-    ("wrong index passed to the hook", "hooks.act(selectedIndex(self))", "hooks.act(1)"),
+    ("act by index", "hooks.act(selectedId(self))", "hooks.act(selectedIndex(self))"),
+    ("release by index", "hooks.release(selectedId(self))", "hooks.release(selectedIndex(self))"),
+    ("wrong index passed to the hook", "hooks.act(selectedId(self))", "hooks.act(self.items[1].id)"),
     ("missing refresh",
-     "    function Dialog:onClickAct()\n        hooks.act(selectedIndex(self))\n        self:refresh()\n",
-     "    function Dialog:onClickAct()\n        hooks.act(selectedIndex(self))\n"),
+     "    function Dialog:onClickAct()\n        hooks.act(selectedId(self))\n        self:refresh()\n",
+     "    function Dialog:onClickAct()\n        hooks.act(selectedId(self))\n"),
     ("closed hook not called", "        hooks.closed()\n", ""),
     ("empty list keeps act enabled", "setDisabled(self.actButton, not hasJobs)", "setDisabled(self.actButton, false)"),
     ("selection callback empty",
@@ -582,6 +584,8 @@ DIALOG_MUTANTS = (
 )
 
 DIALOG_CASES = {
+    "act by index": "dialog actions follow the displayed job when an earlier row disappears",
+    "release by index": "dialog actions follow the displayed job when an earlier row disappears",
     "wrong index passed to the hook": "each button acts once on the selected job",
     "missing refresh": "each button acts once on the selected job",
     "closed hook not called": "close through back sets view.open false",

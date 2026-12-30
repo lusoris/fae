@@ -15,6 +15,8 @@ DEFECTS = (
      "the handover uses freshly measured job cargo only"),
     ("missing cargo in driver plan", "aboard = aboard, ", "",
      "native delivery after a player load adds only an unload and settles before release"),
+    ("stale capacity", "local current, waiting = DriveShell.plan(shell)", "local current, waiting = trip, pending",
+     "handoff counts trips with the capacity read during flush"),
     ("last refusal silent", "if auto.refused and auto.log then",
      "if i < #auto.names and auto.refused and auto.log then",
      "all refuse once per toggle and only the last reason shows"),

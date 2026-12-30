@@ -16,7 +16,8 @@
 --
 -- Hosts load and save the job board with the savegame. All players open it as a menu dialog through
 -- lua/fae/BoardDialog.lua (mod/gui/FaeProfiles.xml and mod/gui/FaeBoardDialog.xml) when the game's GUI classes are
--- there. If setup or opening fails (including onCreate or onOpen), one fallback line names the reason. The mod
+-- there. A step or hand back follows the displayed job id even when earlier rows disappear.
+-- If setup or opening fails (including onCreate or onOpen), one fallback line names the reason. The mod
 -- uses lua/fae/BoardView.lua for the text board, closing a possibly shown menu and opening the text board immediately
 -- on an opening failure. Missing engine names checked by present switch off the affected feature and log once per
 -- name. A saved file is read back and compared with the board; one that does not read back the same
@@ -900,10 +901,26 @@ local function releaseJob(view)
     return BoardView.release(view)
 end
 
---- Select `index` on the live view and run `fn(view)`, storing any refusal on the view's message line.
-local function actAt(index, fn)
+--- Resolve the displayed id against the current board before running a single-job action.
+local function actAt(id, fn)
     local view = currentView()
     if view == nil then
+        return
+    end
+    local jobs, reason = JobBoard.list(view.board)
+    if not jobs then
+        BoardView.say(view, reason)
+        return
+    end
+    local index
+    for i, job in ipairs(jobs) do -- bound: JobBoard.MAX_JOBS
+        if job.id == id then
+            index = i
+            break
+        end
+    end
+    if not index then
+        BoardView.say(view, "fae_reason_no_job")
         return
     end
     local selected, problem = BoardView.select(view, index)
@@ -995,8 +1012,8 @@ local function dialogHooks()
         end,
         message = dialogMessage,
         labels = dialogLabels,
-        act = function(index) actAt(index, stepJob) end,
-        release = function(index) actAt(index, releaseJob) end,
+        act = function(id) actAt(id, stepJob) end,
+        release = function(id) actAt(id, releaseJob) end,
         add = dialogAdd,
         clear = clearAt,
         opened = function()
