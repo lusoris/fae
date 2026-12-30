@@ -326,6 +326,31 @@ case("road edits count replans without replacing the first planned distance", fu
         "leg to Silo: planned 140 m, driven 100 m, replanned 2 times", "original plan")
 end)
 
+case("a road refresh and movement onto the new road count one replan", function()
+    local world = lanes({ { "old", 0, 0, 400 } })
+    local drive = pickup(world, seen(260, 0))
+    assert(Roads.closeEdge(world.graph, "old"))
+    assert(Drive.rebase(drive, lanes({ { "new", 40, 0, 400 } })))
+    assert(drive.retry, "old position outside the new road snap limit")
+    equal(step(drive, seen(260, 40), 0).status, "driving", "new position on road")
+    equal(drive.leg.replans, 1, "one route change")
+    step(drive, seen(310, 40))
+    step(drive, seen(360, 40))
+    equal(step(drive, seen(400, 40)).legLine,
+        "leg to Silo: planned 140 m, driven 180 m, replanned 1 time", "one successful replan on arrival")
+end)
+
+case("failed road searches after a refresh and movement never count", function()
+    local world = lanes({ { "old", 0, 0, 400 } })
+    local drive = pickup(world, seen(260, 0))
+    assert(Roads.closeEdge(world.graph, "old"))
+    assert(Drive.rebase(drive, emptyMap()))
+    equal(step(drive, seen(300, 0), 0).status, "direct", "still roadless after moving")
+    equal(drive.leg.replans, 0, "two failed searches")
+    step(drive, seen(330, 0), 5)
+    equal(step(drive, seen(360, 0)).legLine, "leg to Silo: planned 140 m, driven 100 m", "failed retry")
+end)
+
 case("height changes survive retargeting and preserve the original leg", function()
     local drive = start(seen(110, 0))
     local first = drive.guidance
@@ -336,7 +361,7 @@ case("height changes survive retargeting and preserve the original leg", functio
     size.height = 3
     equal(step(drive, seen(150, 0)).status, "no_route", "height alone invalidates plan")
     equal(step(drive, seen(170, 0)).legLine,
-        "leg to Farm: planned 100 m, driven 60 m, replanned 1 time", "first plan and both steps")
+        "leg to Farm: planned 100 m, driven 60 m", "first plan and both steps after failed search")
     equal(step(drive, seen(200, 0, 100)).status, "no_route", "new leg keeps height")
     assert(Drive.resize(drive, CAR))
     equal(step(drive, seen(200, 0, 100)).status, "driving", "smaller vehicle clears retry")

@@ -15,6 +15,13 @@ DRIVE = LUA / "JobDrive.lua"
 # Each row names the defect, its anchor, its replacement and the case that must fail.
 DEFECTS = (
     (
+        "count failed searches",
+        "    if guidance then\n",
+        "    if replan and not guidance and drive.leg then drive.leg.replans = drive.leg.replans + 1 end\n"
+        "    if guidance then\n",
+        "failed road searches after a refresh and movement never count",
+    ),
+    (
         "delivery and pickup amounts swapped",
         "delivery and report.aboard or report.left",
         "delivery and report.left or report.aboard",

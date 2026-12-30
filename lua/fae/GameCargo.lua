@@ -12,6 +12,7 @@
 -- read. Only find returns a game object. A failed read gives nil and a reason, except that stations
 -- reports failures alongside the stations it could read. Limit each station, storage or fill type
 -- table to 5000 entries. Larger tables fail the read that needs them.
+-- Cargo and clearance share the 200-vehicle limit. Combined clearance has not been tried in the game yet.
 -- Loaded with source() this defines FaeGameCargo. With dofile it also returns the table.
 
 local GameCargo = {}
@@ -51,22 +52,6 @@ end
 local function finite(value, what)
     assert(type(value) == "number" and value > -math.huge and value < math.huge, what .. " must be finite")
     return value * 1.0
-end
-
-local function readSize(vehicle, metresPerUnit)
-    local width, _, _, _, height = call(vehicle, "getAIAgentSize")
-    if width == nil and height == nil then return nil end
-    local scale = finite(metresPerUnit, "metres per unit")
-    width = finite(finite(width, "vehicle width") * scale, "width in metres")
-    height = finite(finite(height, "vehicle height") * scale, "height in metres")
-    assert(scale > 0 and width > 0 and height > 0, "invalid vehicle dimensions")
-    return { width = width, height = height }
-end
-
---- AIDrivable includes attached tools. Its unit is undocumented, so use the position scale.
--- No AI agent gives nil without a reason. A missing method or invalid size gives nil and a reason.
-function GameCargo.vehicleSize(vehicle, metresPerUnit)
-    return guarded(readSize, vehicle, metresPerUnit)
 end
 
 local function litres(value, what)
@@ -278,6 +263,55 @@ local function listSize(list, limit, what)
     return size
 end
 
+--- Visit each listed vehicle once. Report whether the list included the towing vehicle.
+local function visitVehicles(vehicle, visit)
+    local children, seen = call(vehicle, "getChildVehicles"), {}
+    local count = listSize(children, MAX_VEHICLES, "vehicles")
+    for i = 1, count do -- bound: MAX_VEHICLES
+        local child = children[i]
+        if not seen[child] then
+            seen[child] = true
+            visit(child)
+        end
+    end
+    return seen[vehicle], count
+end
+
+local function readSize(vehicle, metresPerUnit)
+    local widest, tallest = 0, 0
+    local function include(width, height)
+        width, height = finite(width, "vehicle width"), finite(height, "vehicle height")
+        assert(width > 0 and height > 0, "invalid vehicle dimensions")
+        widest, tallest = math.max(widest, width), math.max(tallest, height)
+    end
+    local function memberSize(member)
+        local size = member.size
+        if type(size) == "table" then include(size.width, size.height) end
+    end
+    local listed, count = visitVehicles(vehicle, memberSize)
+    if not listed then
+        assert(count < MAX_VEHICLES, "too many vehicles")
+        memberSize(vehicle)
+    end
+    if vehicle.getAIAgentSize ~= nil then
+        local width, _, _, _, height = call(vehicle, "getAIAgentSize")
+        if width ~= nil or height ~= nil then include(width, height) end
+    end
+    if widest == 0 then return nil end
+    local scale = finite(metresPerUnit, "metres per unit")
+    local width = finite(widest * scale, "width in metres")
+    local height = finite(tallest * scale, "height in metres")
+    assert(scale > 0 and width > 0 and height > 0, "invalid vehicle dimensions")
+    return { width = width, height = height }
+end
+
+--- Take the largest single width and height independently, including any AI agent size, at the position scale.
+-- An off-centre or folded-out tool can reach beyond its stated width. Skip members without a size table.
+-- No dimensions give nil without a reason. Invalid dimensions or a failed read give nil and a reason.
+function GameCargo.vehicleSize(vehicle, metresPerUnit)
+    return guarded(readSize, vehicle, metresPerUnit)
+end
+
 local function addFree(result, vehicle, i, index, name)
     local free = litres(call(vehicle, "getFillUnitFreeCapacity", i, index), "free capacity")
     result.free[name] = finite((result.free[name] or 0) + free, "total free capacity")
@@ -316,22 +350,17 @@ local function readCarried(vehicle, game, cargo)
     if game.groundDischarge ~= nil then
         result.ground = false
     end
-    local children, seen = call(vehicle, "getChildVehicles"), {}
-    for i = 1, listSize(children, MAX_VEHICLES, "vehicles") do -- bound: MAX_VEHICLES
-        local child = children[i]
-        if not seen[child] then
-            seen[child] = true
-            addUnits(result, child, game, wanted)
-            local id = child == vehicle and carrier or call(child, "getUniqueId")
-            assert(isText(id), "missing vehicle id")
-            if not included[id] then
-                ids[#ids + 1], included[id] = id, true
-            end
-            if result.ground == false and child.getDischargeState ~= nil then
-                result.ground = call(child, "getDischargeState") == game.groundDischarge
-            end
+    visitVehicles(vehicle, function(child)
+        addUnits(result, child, game, wanted)
+        local id = child == vehicle and carrier or call(child, "getUniqueId")
+        assert(isText(id), "missing vehicle id")
+        if not included[id] then
+            ids[#ids + 1], included[id] = id, true
         end
-    end
+        if result.ground == false and child.getDischargeState ~= nil then
+            result.ground = call(child, "getDischargeState") == game.groundDischarge
+        end
+    end)
     table.sort(ids)
     result.chain = table.concat(ids, "|")
     return result

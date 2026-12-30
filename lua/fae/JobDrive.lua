@@ -12,8 +12,8 @@
 -- unaffected route without a jump until the next leg or off-route replan (which uses the newest network) and
 -- planning at once on the new network when the remaining route fails or no route was active, leaving phase,
 -- cargo readings, job and places unchanged. Without a nearby road, show a direct bearing.
--- A clearance change invalidates the plan. Track the first distance and actual steps across replans,
--- returning one legLine on arrival for the caller to log. Keep these measurements only on the drive.
+-- A clearance change of at least 5 cm invalidates the plan. Track the first distance, actual steps and
+-- successful replans on this drive. Return one legLine on arrival for the caller to log.
 -- Load Units, RoadGraph, Guidance and GameCargo first. source() defines FaeJobDrive, dofile also returns it.
 
 local Units = FaeUnits or error("load lua/fae/Units.lua before lua/fae/JobDrive.lua")
@@ -274,11 +274,10 @@ local function planLeg(drive, target, seen, replan)
     if goal and retarget and drive.guidance and drive.guidance.graph == drive.world.graph then
         guidance = Guidance.retarget(drive.guidance, seen.position, goal.node)
     end
-    -- Count forced replans and successful retries, never a repeated failed search for the same road.
-    if drive.leg and target == drive.target and (replan or guidance) then
-        drive.leg.replans = drive.leg.replans + 1
-    end
     if guidance then
+        if drive.leg and target == drive.target then
+            drive.leg.replans = drive.leg.replans + 1
+        end
         drive.guidance, drive.off, drive.retry, drive.routeIndex = guidance, goal.off, nil, 1
         drive.hadLeg = true
     else

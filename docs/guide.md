@@ -138,8 +138,11 @@ without ever steering your vehicle:
   `Direct` points to the station instead if no route works or if going
   straight there takes no more driving than the two off-road stretches alone.
   A third line, `No route`, means FAE found roads but could not connect them.
-  If your vehicle and its tools are too wide or too high for the available roads,
-  the `Direct` pointer leads you to the station.
+  FAE uses the largest reported width and the largest reported height of
+  your vehicle and its attached tools. A trailer can set the width while
+  another sets the height. A tool mounted off-centre or folded out can
+  reach beyond that single width. This combined size has not been tried
+  in the game yet. If no road fits, the `Direct` pointer leads you to the station.
   Drive the last stretch from the road to the station yourself.
 - When a station name or cargo does not match, FAE shows the station name you
   typed and the reason, such as `Silo: Station not found`,

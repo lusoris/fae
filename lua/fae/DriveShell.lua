@@ -8,9 +8,10 @@
 -- previous network only while a drive still rides it, keep the current network on a failed refresh (logging
 -- once per distinct reason), and retry a failed import only once its fingerprint changes; a failure before any
 -- fingerprint is read retries at every check. Not tried in the game yet.
--- Sample vehicle clearance, cargo and reachable station stock every half second. Log size fallback,
--- refused routes and JobDrive's arrival distances for the player or helper. Haul records transfers in the
--- ledger and updates the board. The caller supplies plain engine functions, including the log.
+-- Sample vehicle and tool clearance, cargo and reachable station stock every half second. Keep the last valid
+-- size for the same vehicle on this trip if a read fails. Combined clearance has not been tried in the game yet.
+-- Log size warnings, refused routes and JobDrive's arrival distances for the player or helper.
+-- Haul records transfers in the ledger and updates the board. The caller supplies engine functions, including the log.
 -- A handover flush reports counted cargo aboard only when the fresh sample succeeds.
 -- The typed cargo resolves to an engine name (GameCargo.resolve) at each station scan; stations, readings, the plan
 -- and new receipts use that name, the board keeps the typed text. A station refusal names the typed station.
@@ -258,12 +259,18 @@ local function sampleSize(shell, trip, vehicle)
     end
     local size, reason = Cargo.vehicleSize(vehicle, FRAME.metresPerUnit)
     if not size then
-        if not reason and same and trip.hasSize then return end
+        local keep = same and trip.hasSize
+        if keep and not reason then return end
         if not shell.sizeWarned then
-            log(shell, string.format("vehicle size unavailable, using %g m wide and %g m high",
-                DEFAULT_SIZE.width, DEFAULT_SIZE.height))
+            if keep then
+                log(shell, "vehicle size unavailable, keeping the last size")
+            else
+                log(shell, string.format("vehicle size unavailable, using %g m wide and %g m high",
+                    DEFAULT_SIZE.width, DEFAULT_SIZE.height))
+            end
             shell.sizeWarned = true
         end
+        if keep then return end
     end
     trip.size, trip.hasSize = size or DEFAULT_SIZE, size ~= nil
     if trip.drive then assert(Drive.resize(trip.drive, trip.size)) end

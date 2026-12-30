@@ -21,6 +21,7 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
     )
     MUTATED = SHELL
     MUTANTS = (
+        ("bad reading resets size", "if keep then return end", ""),
         ("size read once", "if scheduled and ok then sampleSize",
          "if scheduled and ok and not trip.drive then sampleSize"),
         ("free only", "capacity = trip.litres + trip.capacity", "capacity = trip.capacity"),
@@ -73,6 +74,7 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
         ("station unnamed", "        if trip.station then\n", "        if false then\n"),
     )
     MUTANT_CASES = {
+        "bad reading resets size": "a failed reading keeps the last size and route until the vehicle changes",
         "size read once": "a trailer changes the plan once and the road edit uses its size",
         "free only": "plan needs a current claim two station ids and a cargo reading",
         "no destination id": "plan needs a current claim two station ids and a cargo reading",
@@ -119,7 +121,7 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
     }
 
     def test_agent_dimensions(self) -> None:
-        """The first and fifth agent results determine clearance independently of length."""
+        """The first and fifth agent results contribute to clearance independently of length."""
         self.MUTATED = SOURCE / "GameCargo.lua"
         case = "live clearance takes the wider detour only above the road limit"
         self.MUTANT_CASES = {"swapped dimensions": case, "length as height": case}

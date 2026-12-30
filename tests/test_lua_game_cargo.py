@@ -12,6 +12,11 @@ GAME_CARGO = lua_spec.ROOT / "lua" / "fae" / "GameCargo.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("tractor alone", "local size = member.size", "local size = vehicle.size",
+     "clearance takes width and height from different trailers without an agent"),
+    ("height from widest member", "widest, tallest = math.max(widest, width), math.max(tallest, height)",
+     "if width > widest then widest, tallest = width, height end",
+     "clearance takes width and height from different trailers without an agent"),
     ("unsorted chain", "table.sort(ids)", "",
      "chain sorts distinct ids and ground follows any counted vehicle"),
     ("ground overwritten", "result.ground == false", "result.ground ~= nil",

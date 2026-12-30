@@ -353,13 +353,23 @@ because the ledger holds one cargo name per job (`lua/fae/Receipts.lua`).
   (`Guidance.MAX_SHAPE_POINTS`) and `262,144` grid entries
   (`Guidance.MAX_INDEX_CELLS`) in `lua/fae/Guidance.lua`.
 - **Vehicle clearance.** Every 0.5 seconds, `DriveShell` samples the guided
-  vehicle, including attached tools. `GameCargo.vehicleSize` reads width and
-  height from the first and fifth results of `AIDrivable:getAIAgentSize()`.
-  The unit is undocumented. FAE treats both values as game units and applies
-  the same `metresPerUnit` scale as for positions. A missing or failed method,
-  a non-finite or non-positive dimension, or an absent first reading gives a
-  fallback of 3 m wide and 4 m high. During a gap on foot or a temporary
-  lack of an AI agent, FAE keeps the last size for that vehicle on this trip.
+  vehicle and its attached tools. `GameCargo.vehicleSize` reads `size.width`
+  and `size.height` from the vehicle and its `getChildVehicles()` list,
+  up to 200 vehicles in all. It skips members without a `size` table.
+  It also uses the first and fifth results of `getAIAgentSize()` when
+  available. The chain alone suffices if the method is missing or returns
+  no size. FAE takes the largest width and largest height independently
+  and applies the same `metresPerUnit` scale as for positions. A tool mounted
+  off-centre or folded out can reach beyond the largest single width.
+  This combined size has not been tried in the game yet.
+
+  A non-numeric, non-finite or non-positive dimension invalidates the
+  whole reading. If a read fails or gives no size, FAE keeps the last
+  valid size for the same vehicle on this trip without replanning.
+  A gap on foot also preserves that size. Without a valid reading for
+  the current vehicle on this trip, FAE uses 3 m wide and 4 m high.
+  FAE logs one size warning until the vehicle changes. A missing size
+  after a good reading is silent unless the read failed.
   An edge at the exact limit is usable. If either dimension changes by at
   least 0.05 m from the size used to plan, `JobDrive.resize` discards the old
   route. Guidance replans with the new size and keeps the job, phase and
@@ -369,10 +379,13 @@ because the ledger holds one cargo name per job (`lua/fae/Receipts.lua`).
   first guidance distance for each trip to pick up or deliver cargo.
   The log gives this distance in whole metres before display rounding.
   If the leg starts without a road plan, the log says `no road route`.
-  FAE sums horizontal steps between observations through arrival within
-  40 m of the station. A step over 50 m is skipped and adds `, incomplete`
-  to the line. Forced replans and successful retries add a count such as
-  `, replanned 2 times`. Repeated failed retries do not add to the count.
+  A handover between player and helper or loading the savegame starts
+  a new measurement at that point. The arrival line then covers the rest
+  of the leg. FAE sums horizontal steps between observations, including
+  steps on foot, through arrival within 40 m of the station. A step over
+  50 m is skipped and adds `, incomplete` to the line. The line counts
+  successful replans, for example `, replanned 2 times`. Failed searches
+  do not count.
   These measurements appear only in the log and stay out of the board file.
 - **Road snap, corridor and arrival:** `REACH = 250.0` m
   (`lua/fae/JobDrive.lua`) from a station to an open road edge (and for driver
@@ -1114,7 +1127,8 @@ cannot start a forged log line.
 | `FAE: using direct guidance: <reason>` | Road spline import failed with no road network loaded yet; guidance uses direct bearings on an empty road graph (logged once per distinct reason, `lua/fae/DriveShell.lua`). |
 | `FAE: road import failed, keeping current roads: <reason>` | A `10` s or post-idle road spline refresh failed while a road network was already loaded; guidance keeps the current road network (logged once per distinct reason, `lua/fae/DriveShell.lua`). |
 | `FAE: guidance <phase> <place>, <metres> m` | Guidance entered a new phase for `<place>` (`lua/fae/DriveShell.lua`). |
-| `FAE: vehicle size unavailable, using 3 m wide and 4 m high` | FAE logs this once until the vehicle changes. |
+| `FAE: vehicle size unavailable, using 3 m wide and 4 m high` | FAE has no valid size for this vehicle on this trip. |
+| `FAE: vehicle size unavailable, keeping the last size` | A read failed. FAE kept the last size for this vehicle. |
 | `FAE: no road route for a vehicle 6.4 m wide and 3.9 m high` | FAE logs the size once per size and trip. |
 | `FAE: leg to Farm Silo: planned 702 m, driven 731 m` | FAE logs the first plan and measured distance on arrival. |
 | `FAE: leg to Farm Silo: no road route, driven 731 m` | The leg began with direct guidance alone. |

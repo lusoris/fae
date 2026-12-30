@@ -24,14 +24,16 @@ local function station(name, z)
     return item
 end
 
-local function rig(w)
+local function rig(w, width, height)
+    width, height = width or 3, height or 4
     return {
-        getAIAgentSize = function(self)
+        size = { width = width, height = height },
+        getAIAgentSize = function()
             w.sizeReads = (w.sizeReads or 0) + 1
-            return self.width or 3, 12, 1, 2, self.height or 4
+            return width, 12, 1, 2, height
         end,
         getUniqueId = function() return "tractor" end,
-        getChildVehicles = function(self) return { self } end,
+        getChildVehicles = function(self) return { self, self.trailer } end,
         getFillUnits = function() return { {} } end,
         getFillUnitFillType = function() return w.litres > 0 and 1 or 0 end,
         getFillUnitSupportsFillType = function(_, _, index) return index == 1 end,
@@ -698,7 +700,7 @@ local function fork(width)
         { from = { x = 90, z = -300 }, to = { x = 10, z = -300 } },
     })
     priorLoad(w, 60)
-    w.litres, w.vehicle.width, w.vehicle.height = 60, width, 3.9
+    w.litres, w.vehicle = 60, rig(w, width, 3.9)
     return w
 end
 
@@ -710,7 +712,7 @@ case("live clearance takes the wider detour only above the road limit", function
     equal(wide.shell.trip.report.metres, 540, "one centimetre wider takes detour")
     equal(wide.shell.trip.drive.guidance.route.height, 3.9, "height from fifth return")
     local tall = fork(3)
-    tall.vehicle.height = 4.01
+    tall.vehicle = rig(tall, 3, 4.01)
     tick(tall)
     equal(tall.shell.trip.report.metres, 540, "low bridge avoided")
     local scaled = assert(FaeGameCargo.vehicleSize(wide.vehicle, 2))
@@ -728,10 +730,10 @@ case("a trailer changes the plan once and the road edit uses its size", function
         return original(...)
     end
     local ok, err = pcall(function()
-        w.vehicle.width = 4.049
+        w.vehicle.trailer = { size = { width = 4.049, height = 3 }, getUniqueId = function() return "trailer" end }
         tick(w, 0.5)
         equal(calls, 0, "below threshold")
-        w.vehicle.width = 4.05
+        w.vehicle.trailer.size.width = 4.05
         tick(w, 0.499)
         equal(calls, 0, "before sample")
         tick(w, 0.001)
@@ -749,12 +751,51 @@ case("a trailer changes the plan once and the road edit uses its size", function
         w.order = { 1, 2, 3 }
         tick(w, 8.5)
         equal(lines(w)[3], "fae_drive_no_route", "edited road still too narrow")
+        equal(drive.leg.replans, 1, "failed search after the road edit does not count")
+        w.vehicle.trailer = nil
+        tick(w, 0.5)
+        equal(drive.vehicle.width, 4, "tractor width restored")
+        equal(w.shell.trip.report.metres, 380, "shortcut restored")
+        equal(drive.leg.replans, 2, "one replan each for attaching and detaching")
+        tick(w, 0.5)
+        equal(drive.leg.replans, 2, "no repeat after detaching")
     end)
     FaeGuidance.start = original
     assert(ok, err)
 end)
 
 local fallbackLine = "FAE: vehicle size unavailable, using 3 m wide and 4 m high"
+
+case("a failed reading keeps the last size and route until the vehicle changes", function()
+    local w = fork(5)
+    tick(w)
+    local drive = w.shell.trip.drive
+    local route = drive.guidance.route
+    w.vehicle.getAIAgentSize = function() error("failed read") end
+    tick(w, 0.5)
+    tick(w, 0.5)
+    equal(drive.vehicle.width, 5, "last width retained")
+    equal(drive.vehicle.height, 3.9, "last height retained")
+    equal(drive.guidance.route, route, "same route")
+    equal(drive.leg.replans, 0, "no replan")
+    equal(logCount(w, "FAE: vehicle size unavailable, keeping the last size"), 1, "one warning")
+    equal(logCount(w, fallbackLine), 0, "no fallback")
+    Shell.clear(w.shell)
+    tick(w)
+    drive = w.shell.trip.drive
+    equal(drive.vehicle.width, 3, "new trip fallback width")
+    equal(drive.vehicle.height, 4, "new trip fallback height")
+    equal(logCount(w, fallbackLine), 0, "same vehicle already warned")
+    w.vehicle.getAIAgentSize = nil
+    tick(w, 0.5)
+    equal(drive.vehicle.width, 5, "chain alone restores the size")
+    w.vehicle = rig(w, 5, 6)
+    w.vehicle.size.height = 0 / 0
+    tick(w, 0.5)
+    equal(drive.vehicle.width, 3, "new vehicle fallback width")
+    equal(drive.vehicle.height, 4, "new vehicle fallback height")
+    equal(logCount(w, fallbackLine), 1, "new vehicle warning")
+end)
 
 case("invalid agent sizes fall back once per vehicle", function()
     local w = fixture()
@@ -765,6 +806,7 @@ case("invalid agent sizes fall back once per vehicle", function()
     }
     for i, reader in ipairs(readers) do -- bound: seven invalid agent readings
         w.vehicle = rig(w)
+        w.vehicle.size = nil
         w.vehicle.getAIAgentSize = reader or nil
         tick(w, 0.5)
         tick(w, 0.5)
@@ -776,8 +818,8 @@ end)
 
 case("a gap preserves clearance and no route logs once per size and trip", function()
     local w = fixture()
-    local vehicle = w.vehicle
-    vehicle.width, vehicle.height = 6.36, 3.9
+    local vehicle = rig(w, 6.36, 3.9)
+    w.vehicle = vehicle
     tick(w)
     local line = "FAE: no road route for a vehicle 6.4 m wide and 3.9 m high"
     equal(lines(w)[3], "fae_drive_no_route", "too wide")
@@ -786,24 +828,26 @@ case("a gap preserves clearance and no route logs once per size and trip", funct
     w.vehicle = nil
     tick(w, 0.5)
     w.vehicle = vehicle
-    local read = vehicle.getAIAgentSize
+    local read, size = vehicle.getAIAgentSize, vehicle.size
+    vehicle.size = nil
     vehicle.getAIAgentSize = function() return nil, nil, nil, nil, nil end
     tick(w, 5)
     equal(logCount(w, fallbackLine), 0, "gap after valid read")
     equal(lines(w)[3], "fae_drive_no_route", "last size retained")
-    vehicle.getAIAgentSize, vehicle.width = read, 6.6
+    vehicle.getAIAgentSize, vehicle.size, size.width = read, size, 6.6
     tick(w, 0.5)
     equal(logCount(w, "FAE: no road route for a vehicle 6.6 m wide and 3.9 m high"), 1, "new size")
-    vehicle.width = 6.36
+    size.width = 6.36
     tick(w, 0.5)
     equal(logCount(w, line), 1, "same size suppressed")
-    vehicle.width = 6.44
+    size.width = 6.44
     tick(w, 0.5)
     equal(logCount(w, line), 2, "distinct sizes can round to the same text")
     Shell.clear(w.shell)
     tick(w)
     equal(logCount(w, line), 3, "new trip")
     w.vehicle = rig(w)
+    w.vehicle.size = nil
     w.vehicle.getAIAgentSize = nil
     tick(w, 0.5)
     equal(lines(w)[2], "fae_drive_straight", "new vehicle uses fallback")
