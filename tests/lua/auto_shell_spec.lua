@@ -225,6 +225,19 @@ case("the handover uses freshly measured job cargo only", function()
     equal(w.plan.aboard, 10, "less aboard than recorded")
 end)
 
+--- The same fresh handover reading supplies both the counted amount and full unload coverage.
+case("the plan distinguishes a counted load from a partial share", function()
+    for _, prior in ipairs({ 10, 0 }) do -- bound: uncounted wheat or an empty trailer
+        local w = fixture()
+        w.litres = prior
+        tick(w)
+        w.litres, w.farm.stock = prior + 40, w.farm.stock - 40
+        assert(toggle(w))
+        equal(w.plan.aboard, 40, "only the fresh gain counts")
+        equal(w.plan.covered, prior == 0, "coverage after flush")
+    end
+end)
+
 --- A stale positive capacity must never reach a driver.
 case("failed handoff reading refuses the old capacity", function()
     local w = fixture()

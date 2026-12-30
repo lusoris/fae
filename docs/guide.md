@@ -315,6 +315,9 @@ because the source is empty, FAE checks whether you already carry recorded
 cargo for this job. FAE tries one direct delivery only if it finds at least
 one unloadable compartment and every such compartment contains the job crop.
 An empty compartment, another crop or an incomplete reading rules it out.
+Even the same crop can rule out direct delivery. FAE keeps the loading
+refusal if any trailer carries more than one litre beyond its recorded share
+of the job. This check has not been tried in the game yet.
 Tractor fuel tanks without a discharge node do not count.
 If delivery is unavailable or fails validation, you see the original refusal.
 Drive that trip by hand then.

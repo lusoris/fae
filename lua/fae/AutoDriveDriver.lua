@@ -118,15 +118,11 @@ local function restoreFill(trip)
         local ids = state:getSelectedFillTypes()
         if state:getFillType() ~= trip.fill or #ids ~= 1 or ids[1] ~= trip.fill then return end
     end
-    local wanted = {}
-    for _, id in ipairs(trip.oldSelection) do -- bound: original selection length
-        wanted[id] = true
-    end
-    local first = trip.oldSelection[1]
-    if first then state:setFillType(first) end
-    state:setSelectedFillTypes(trip.oldSelection)
+    -- Changing the active crop can replace the list. Removing it last keeps it active while the list is empty.
     state:setFillType(trip.oldFill)
-    trim(state, wanted)
+    trim(state, { [trip.oldFill] = true })
+    if trip.oldSelection[1] ~= trip.oldFill then trim(state, {}) end
+    state:setSelectedFillTypes(trip.oldSelection)
 end
 
 --- Restore independently on the first observation of inactivity. A later run belongs to the player.

@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: EUPL-1.2
 
 --- Native helper adapter for Handover. GIANTS script documentation v1.20.0.0.
--- Plans give the vehicle, station ids, cargo name, trips and optional counted litres aboard.
+-- Plans give the vehicle, station ids, cargo name, trips, counted litres aboard and per-vehicle coverage.
 -- After LOAD_AND_DELIVER fails validation with counted cargo aboard, try DELIVER once without looping
 -- only when engine.canDeliver confirms every discharge unit holds the job crop and at least one exists.
 -- Keep the original refusal if that fails. Starting DELIVER through this mod is untried in the game.
@@ -48,7 +48,7 @@ local function deliver(engine, vehicle, farm, destination, cargo)
     if job:validate(farm) == true then return job end
 end
 
---- Validate loading first and retain its message if delivery is unavailable.
+--- Validate loading first. Keep its refusal unless the entire load is covered and delivery validates.
 local function prepare(engine, plan)
     local vehicle = plan.vehicle
     available(engine, vehicle)
@@ -71,7 +71,7 @@ local function prepare(engine, plan)
     local valid, message = job:validate(farm)
     if valid ~= true then
         local aboard, delivery = plan.aboard
-        if type(aboard) == "number" and aboard > 0 and aboard < math.huge then
+        if plan.covered == true and type(aboard) == "number" and aboard > 0 and aboard < math.huge then
             delivery = guarded(nil, deliver, engine, vehicle, farm, destination, cargo)
         end
         local reason = type(message) == "string" and message or "invalid helper job"

@@ -163,7 +163,7 @@ local function trailer(level, index)
     }
 end
 
---- The native adapter checks the current chain through GameCargo.
+--- Supply a fully counted load and let the native adapter check the current chain through GameCargo.
 local function loaded()
     local w = fixture()
     w.trailers = { trailer(25, 11) }
@@ -172,7 +172,7 @@ local function loaded()
     function w.vehicle:getChildVehicles() return w.trailers end
     -- This tractor has no discharge nodes.
     function w.vehicle:getDischargeNodeByIndex() return nil end
-    w.plan.aboard, w.plan.trips = 25, 3
+    w.plan.aboard, w.plan.trips, w.plan.covered = 25, 3, true
     w.valid, w.message = false, "Loading station is empty!"
     w.deliverIndex, w.deliver = 4, makeJob(w)
     w.deliver.loadingStationParameter, w.deliver.fillTypeParameter = nil, nil
@@ -191,6 +191,24 @@ local function start(w)
     assert(w.driver.check(w.plan))
     assert(w.driver.start(w.plan, token()))
 end
+
+--- A partial share cannot authorise emptying the trailer, even when all of it is wheat.
+case("uncounted wheat keeps the loading refusal and prevents delivery", function()
+    local w = loaded()
+    w.trailers[1] = trailer(50, 11)
+    w.plan.aboard, w.plan.covered = 40, false
+    local ok, detail, message = w.driver.check(w.plan)
+    refused(w.message, ok, detail)
+    equal(message, w.message, "original player message")
+    equal(w.calls[#w.calls], "validate", "no delivery job created")
+    w.plan.covered = nil
+    refused(w.message, w.driver.check(w.plan))
+    equal(w.calls[#w.calls], "validate", "no delivery without coverage")
+    w.plan.covered, w.valid = false, true
+    start(w)
+    equal(w.starts, 1, "ordinary loading still starts")
+    equal(w.values.setIsLooping, true, "ordinary loading still loops")
+end)
 
 --- Do not reuse the previous successful check when a trailer has changed.
 case("delivery refuses an empty second trailer", function()
