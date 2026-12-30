@@ -32,6 +32,7 @@ position.
 from __future__ import annotations
 
 import cProfile
+import contextlib
 import itertools
 import math
 import pathlib
@@ -40,8 +41,9 @@ import sys
 import tempfile
 import time
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from functools import partial
+from typing import Any
 from unittest import mock
 
 try:
@@ -82,6 +84,149 @@ def _restore_profiler(previous: Callable[..., object] | cProfile.Profile | None)
         sys.setprofile(previous)
     else:
         previous.enable()
+
+
+def _subject_length(subject: object) -> int:
+    """Return the character count for str and the byte count for a bytes-like buffer."""
+    if isinstance(subject, (str, bytes, bytearray)):
+        return len(subject)
+    with memoryview(subject) as view:  # type: ignore[arg-type]
+        return view.nbytes
+
+
+def _slice_bounds(subject: object, pos: int = 0, endpos: int = sys.maxsize) -> tuple[int, int]:
+    """Clamp pos and endpos to the subject bounds the way CPython's regex engine does."""
+    total = _subject_length(subject)
+    start = min(max(pos, 0), total)
+    end = min(max(endpos, start), total)
+    return start, end
+
+
+class _FinditerStandIn:
+    """Yield matches from Pattern.finditer and add each scanned subject span as iteration advances."""
+
+    __slots__ = ("_iterator", "_cursor", "_end", "_extra")
+
+    def __init__(self, iterator: Iterator[re.Match[Any]], start: int, end: int, extra: list[int]) -> None:
+        """Start tracking scanned subject elements from the clamped pos offset toward endpos."""
+        self._iterator = iterator
+        self._cursor = start
+        self._end = end
+        self._extra = extra
+
+    def __iter__(self) -> _FinditerStandIn:
+        """Return the iterator itself."""
+        return self
+
+    def __next__(self) -> re.Match[Any]:
+        """Advance one match and count through match.end(), or through endpos when exhausted."""
+        try:
+            match = next(self._iterator)
+        except StopIteration:
+            self._extra[0] += self._end - self._cursor
+            self._cursor = self._end
+            raise
+        stop = min(max(match.end(), self._cursor), self._end)
+        self._extra[0] += stop - self._cursor
+        self._cursor = stop
+        return match
+
+
+class _PatternStandIn:
+    """Delegate re.Pattern operations and record subject lengths during _call_count."""
+
+    __slots__ = ("_pattern", "_extra")
+
+    def __init__(self, pattern: re.Pattern[Any], extra: list[int]) -> None:
+        """Wrap one compiled pattern and accumulate subject lengths into extra[0]."""
+        self._pattern = pattern
+        self._extra = extra
+
+    def __getattr__(self, name: str) -> object:
+        """Forward remaining attributes to the underlying re.Pattern."""
+        return getattr(self._pattern, name)
+
+    def _call_slice(
+        self, method: Callable[[Any, int, int], Any], string: Any, pos: int = 0, endpos: int = sys.maxsize,
+    ) -> Any:
+        """Run a bounded Pattern method first so invalid arguments raise before adding slice length."""
+        result = method(string, pos, endpos)
+        start, end = _slice_bounds(string, pos, endpos)
+        self._extra[0] += end - start
+        return result
+
+    def search(self, string: Any, pos: int = 0, endpos: int = sys.maxsize) -> re.Match[Any] | None:
+        """Delegate Pattern.search and add the clamped [pos:endpos] subject length."""
+        return self._call_slice(self._pattern.search, string, pos, endpos)
+
+    def match(self, string: Any, pos: int = 0, endpos: int = sys.maxsize) -> re.Match[Any] | None:
+        """Delegate Pattern.match and add the clamped [pos:endpos] subject length."""
+        return self._call_slice(self._pattern.match, string, pos, endpos)
+
+    if hasattr(re.Pattern, "prefixmatch"):
+        def prefixmatch(self, string: Any, pos: int = 0, endpos: int = sys.maxsize) -> re.Match[Any] | None:
+            """Delegate Pattern.prefixmatch and add the clamped [pos:endpos] subject length."""
+            return self._call_slice(self._pattern.prefixmatch, string, pos, endpos)
+
+    def fullmatch(self, string: Any, pos: int = 0, endpos: int = sys.maxsize) -> re.Match[Any] | None:
+        """Delegate Pattern.fullmatch and add the clamped [pos:endpos] subject length."""
+        return self._call_slice(self._pattern.fullmatch, string, pos, endpos)
+
+    def findall(self, string: Any, pos: int = 0, endpos: int = sys.maxsize) -> list[Any]:
+        """Delegate Pattern.findall and add the clamped [pos:endpos] subject length."""
+        return self._call_slice(self._pattern.findall, string, pos, endpos)
+
+    def finditer(self, string: Any, pos: int = 0, endpos: int = sys.maxsize) -> _FinditerStandIn:
+        """Delegate Pattern.finditer and count scanned spans lazily as the iterator advances."""
+        iterator = self._pattern.finditer(string, pos, endpos)
+        start, end = _slice_bounds(string, pos, endpos)
+        return _FinditerStandIn(iterator, start, end, self._extra)
+
+    def split(self, string: Any, maxsplit: int = 0) -> list[Any]:
+        """Delegate Pattern.split and add the full subject length."""
+        result = self._pattern.split(string, maxsplit)
+        self._extra[0] += _subject_length(string)
+        return result
+
+    def sub(self, repl: Any, string: Any, count: int = 0) -> Any:
+        """Delegate Pattern.sub and add the full subject length."""
+        result = self._pattern.sub(repl, string, count)
+        self._extra[0] += _subject_length(string)
+        return result
+
+    def subn(self, repl: Any, string: Any, count: int = 0) -> tuple[Any, int]:
+        """Delegate Pattern.subn and add the full subject length."""
+        result = self._pattern.subn(repl, string, count)
+        self._extra[0] += _subject_length(string)
+        return result
+
+
+_STAND_IN_CODES = frozenset((
+    _subject_length.__code__,
+    _slice_bounds.__code__,
+    *(
+        member.__code__
+        for cls in (_FinditerStandIn, _PatternStandIn)
+        for member in vars(cls).values()
+        if hasattr(member, "__code__")
+    ),
+))
+
+
+@contextlib.contextmanager
+def _measured_patterns(extra: list[int]) -> Iterator[None]:
+    """Wrap this module's compiled regex patterns for one measured run and restore them on exit."""
+    namespace = globals()
+    # Bound: module globals dictionary entries at measurement start.
+    saved = [(name, value) for name, value in namespace.items() if isinstance(value, (re.Pattern, _PatternStandIn))]
+    for name, value in saved:  # bound: module Pattern globals
+        raw = value._pattern if isinstance(value, _PatternStandIn) else value
+        namespace[name] = _PatternStandIn(raw, extra)
+    try:
+        yield
+    finally:
+        for name, value in saved:  # bound: module Pattern globals
+            namespace[name] = value
 
 
 def guard_numeric_scalar(node: yaml.ScalarNode, *, role: str) -> None:
@@ -1382,17 +1527,33 @@ class WorkflowPinTest(unittest.TestCase):
         return lambda: [pin_faults(text, "ok.yml") for text in texts], [([], count)] * len(texts)
 
     def _call_count(self, sample: _Sample) -> int:
-        """Count Python and C calls plus the length of each str or bytes receiver on a C call.
+        """Count Python and C calls plus str or bytes C-call receivers and module regex subjects.
 
-        A regex Pattern method exposes the pattern as its receiver, so the subject length is invisible.
-        Restore the profiler even on error and check the result on success.
+        Stand-ins around this module's compiled patterns (PINNED, VERSION_COMMENT, LOCAL, COMMENT,
+        YAML_BREAK, SHARED_LINE, VALUE_SEPARATOR) keep each pattern call at one C call and add the
+        clamped subject length (between pos and endpos when passed) on eager calls. For finditer,
+        creating the iterator adds no subject characters; each yielded match adds the advance from
+        pos (or the previous match end) to match.end(), and exhausting the iterator adds the
+        remaining characters through endpos. This module, tests/unique_yaml.py and PyYAML make no
+        direct re.<function> match calls; compiled patterns outside this module's globals that
+        measured operations reach (tests/unique_yaml.py's BOOL_SPELLING, CORE_INTS, CORE_FLOAT,
+        CORE_FLOAT_SPECIAL, SIGNED_LEADING_DOT and _UniqueKeyLoader.yaml_implicit_resolvers,
+        PyYAML's Reader.NON_PRINTABLE and SafeLoader.yaml_implicit_resolvers, or a pattern method
+        bound before _call_count runs) keep re.Pattern as their C receiver and are not weighted by
+        subject length. Subject length also cannot measure backtracking within one match. Restore
+        the profiler and module patterns even on error and check the result on success.
         """
         operation, expected = sample
         calls = 0
+        subject_chars = [0]
 
-        def count_call(_frame, event, arg):
-            """Count call and c_call events and add the str or bytes receiver length on each c_call."""
+        def count_call(frame, event, arg):
+            """Count call and c_call events outside stand-in frames and add str or bytes receiver lengths."""
             nonlocal calls
+            if frame.f_code in _STAND_IN_CODES:
+                if event == "c_call" and isinstance(getattr(arg, "__self__", None), re.Pattern):
+                    calls += 1
+                return
             if event in ("call", "c_call"):
                 calls += 1
             if event == "c_call":
@@ -1400,13 +1561,14 @@ class WorkflowPinTest(unittest.TestCase):
                 if isinstance(receiver, (str, bytes)):
                     calls += len(receiver)
 
-        previous = sys.getprofile()
-        sys.setprofile(count_call)
-        try:
-            result = operation()
-            measured = calls  # Exclude the call that restores the profiler.
-        finally:
-            _restore_profiler(previous)
+        with _measured_patterns(subject_chars):
+            previous = sys.getprofile()
+            sys.setprofile(count_call)
+            try:
+                result = operation()
+                measured = calls + subject_chars[0]  # Exclude the call that restores the profiler.
+            finally:
+                _restore_profiler(previous)
         self.assertEqual(result, expected)
         return measured
 
@@ -1430,6 +1592,85 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertEqual(self._call_count((lambda: "abc".count("x"), 0)), 2 + 3)
         self.assertEqual(self._call_count((lambda: b"abcd".find(b"x"), -1)), 2 + 4)
         self.assertEqual(self._call_count((lambda: "".find("x"), -1)), 2)
+
+    def test_call_count_weights_compiled_pattern_calls(self) -> None:
+        """Include subject lengths for eager compiled-pattern methods, and zero for empty subjects."""
+        cases: tuple[tuple[str, _Sample, int], ...] = (
+            ("search_miss", (lambda: PINNED.search("abcd"), None), 2 + 4),
+            ("search_hit", (lambda: VALUE_SEPARATOR.search("a: b").span(), (1, 3)), 3 + 4),  # type: ignore[union-attr]
+            ("match_miss", (lambda: VALUE_SEPARATOR.match("a: b"), None), 2 + 4),
+            ("match_hit", (lambda: VALUE_SEPARATOR.match(":  b").span(), (0, 3)), 3 + 4),  # type: ignore[union-attr]
+            ("fullmatch", (lambda: VALUE_SEPARATOR.fullmatch(": ").span(), (0, 2)), 3 + 2),  # type: ignore[union-attr]
+            ("findall", (lambda: VALUE_SEPARATOR.findall("a: b c: d"), [": ", ": "]), 2 + 9),
+            ("split", (lambda: VALUE_SEPARATOR.split("a: b"), ["a", "b"]), 2 + 4),
+            ("sub", (lambda: VALUE_SEPARATOR.sub("=", "a: b"), "a=b"), 2 + 4),
+            ("subn", (lambda: VALUE_SEPARATOR.subn("=", "a: b"), ("a=b", 1)), 2 + 4),
+            ("empty_search", (lambda: PINNED.search(""), None), 2),
+            ("empty_match", (lambda: VALUE_SEPARATOR.match(""), None), 2),
+            ("empty_sub", (lambda: VALUE_SEPARATOR.sub("=", ""), ""), 2),
+        )
+        for label, sample, expected_count in cases:  # bound: twelve fixed cases
+            with self.subTest(case=label):
+                self.assertEqual(self._call_count(sample), expected_count)
+
+    def test_call_count_weights_pattern_pos_endpos_and_finditer(self) -> None:
+        """Weight bounded [pos:endpos] slices and count finditer spans lazily as matches are consumed."""
+        def collect_spans(text: str, pos: int = 0, endpos: int = sys.maxsize) -> list[tuple[int, int]]:
+            """Collect VALUE_SEPARATOR match spans with an explicit loop across Python versions."""
+            found: list[tuple[int, int]] = []
+            for match in VALUE_SEPARATOR.finditer(text, pos, endpos):  # bound: len(text) + 1 matches
+                found.append(match.span())
+            return found
+
+        cases: tuple[tuple[str, _Sample, int], ...] = (
+            ("search_slice", (lambda: VALUE_SEPARATOR.search("xxa: byy", 2, 6).span(), (3, 5)), 3 + 4),  # type: ignore[union-attr]
+            ("search_kwargs", (lambda: VALUE_SEPARATOR.search("xxa: byy", pos=2, endpos=6).span(), (3, 5)), 3 + 4),  # type: ignore[union-attr]
+            ("match_slice", (lambda: VALUE_SEPARATOR.match("xx:  byy", 2, 5).span(), (2, 5)), 3 + 3),  # type: ignore[union-attr]
+            ("clamped_slice", (lambda: VALUE_SEPARATOR.search("a: b", -3, 99).span(), (1, 3)), 3 + 4),  # type: ignore[union-attr]
+            ("empty_slice", (lambda: PINNED.search("abcd", 2, 2), None), 2),
+            ("reversed_slice", (lambda: VALUE_SEPARATOR.search("a: b", 3, 1), None), 2),
+            ("negative_endpos", (lambda: VALUE_SEPARATOR.search("a: b", 0, -1), None), 2),
+            ("finditer_unconsumed", (lambda: YAML_BREAK.finditer("ab\ncd\n") and None, None), 2),
+            ("finditer_first", (lambda: next(YAML_BREAK.finditer("ab\ncdefgh")).span(), (2, 3)), 4 + 3),
+            ("finditer_first_slice", (lambda: next(YAML_BREAK.finditer("xxab\ncdyy", 2, 7)).span(), (4, 5)), 4 + 3),
+            ("finditer_miss_slice", (lambda: next(YAML_BREAK.finditer("xxabcdyy", 2, 6), None), None), 3 + 4),
+            ("finditer_all", (lambda: collect_spans("a: b c: d"), [(1, 3), (6, 8)]), 7 + 9),
+            ("finditer_all_slice", (lambda: collect_spans("xxa: byy", 2, 6), [(3, 5)]), 5 + 4),
+            ("finditer_empty", (lambda: collect_spans(""), []), 3),
+        )
+        for label, sample, expected_count in cases:  # bound: fourteen fixed cases
+            with self.subTest(case=label):
+                self.assertEqual(self._call_count(sample), expected_count)
+
+    def test_call_count_restores_compiled_patterns_on_error(self) -> None:
+        """Install stand-ins during measurement and restore every module pattern on return or exception."""
+        expected_names = {"PINNED", "VERSION_COMMENT", "LOCAL", "COMMENT", "YAML_BREAK", "SHARED_LINE",
+                          "VALUE_SEPARATOR"}
+        originals = {name: getattr(sys.modules[__name__], name) for name in expected_names}
+        for pattern in originals.values():  # bound: seven module patterns
+            self.assertIsInstance(pattern, re.Pattern)
+
+        def inspect_active() -> tuple[str, int, bool]:
+            """Read delegated attributes while stand-ins are active inside _call_count."""
+            active = all(isinstance(globals()[name], _PatternStandIn) for name in expected_names)
+            return VALUE_SEPARATOR.pattern, VALUE_SEPARATOR.flags, active
+
+        self._call_count((inspect_active, (originals["VALUE_SEPARATOR"].pattern,
+                                           originals["VALUE_SEPARATOR"].flags, True)))
+        for name, original in originals.items():  # bound: seven module patterns
+            self.assertIs(globals()[name], original)
+
+        def fail_after_search() -> None:
+            """Run one counted regex search and raise so cleanup must restore module globals."""
+            VALUE_SEPARATOR.search("a: b")
+            raise RuntimeError("boom")
+
+        with self.assertRaisesRegex(RuntimeError, "boom"):
+            self._call_count((fail_after_search, None))
+        with self.assertRaises(TypeError):
+            self._call_count((lambda: VALUE_SEPARATOR.search(None), None))  # type: ignore[arg-type]
+        for name, original in originals.items():  # bound: seven module patterns
+            self.assertIs(globals()[name], original)
 
     def test_call_count_preserves_active_cprofile(self) -> None:
         """Check that cProfile records calls after success and after the original exception propagates."""
@@ -1512,6 +1753,24 @@ class WorkflowPinTest(unittest.TestCase):
             with self.subTest(method=method), self.assertRaisesRegex(AssertionError, "call ratio"):
                 self._assert_call_growth(sample(512, method), sample(2048, method), limit=6)
 
+    def test_quadratic_step_walk_with_regex_search_is_rejected(self) -> None:
+        """Reject a full compiled-pattern search on the workflow text per local step."""
+        def sample(count: int) -> _Sample:
+            """Build a planted walk that searches the full workflow text once per step."""
+            text = "- uses: ./.github/actions/setup\n" * count
+            root = compose_source(text).root
+
+            def walk():
+                """Run PINNED.search on the full workflow text once per step before walking uses."""
+                for _ in range(count):
+                    PINNED.search(text)
+                return _walk_uses(text, root, "ok.yml")
+
+            return walk, ([], count)
+
+        with self.assertRaisesRegex(AssertionError, "call ratio"):
+            self._assert_call_growth(sample(512), sample(2048), limit=6)
+
     def test_quadratic_parse_is_rejected(self) -> None:
         """Repeated rescans breach the plain scalar parse's call limit at eight times the input."""
         samples = []
@@ -1522,7 +1781,11 @@ class WorkflowPinTest(unittest.TestCase):
             self._assert_call_growth(*samples, limit=16, strict=True)
 
     def _paired_thread_cpu_min(self, small: _Sample, large: _Sample) -> tuple[float, float]:
-        """Alternate small and large runs for three rounds and check each result after timing."""
+        """Alternate small and large runs for three rounds and check each result after timing.
+
+        Thread CPU time stays for single-match backtracking checks such as test_version_comment_digit_run_growth,
+        because _call_count weights a regex call by subject length and cannot see backtracking inside one match.
+        """
         samples = (small, large)
         best = [float("inf"), float("inf")]
         for _ in range(3):
