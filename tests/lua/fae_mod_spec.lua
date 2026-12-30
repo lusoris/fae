@@ -1951,6 +1951,53 @@ case("rows match the board for 0, 1 and 40 jobs", function()
     end
 end)
 
+case("dialog actions follow the displayed job when an earlier row disappears", function()
+    for _, release in ipairs({ false, true }) do -- bound: claim and hand back
+        local w = newWorld()
+        start(w)
+        seedJobs(w, 3)
+        local view = w.mod.state.view
+        for _ = 1, 3 do -- bound: claim, start, finish A
+            assert(View.act(view))
+        end
+        if release then
+            assert(View.select(view, 2))
+            assert(View.act(view))
+        end
+        press(w, "FAE_BOARD_TOGGLE")
+        local dialog = assert(w.gui.current)
+        dialog.jobList:selectIndex(2)
+        expectEqual(dialog.jobList.cells[2].attributes.cargo.text, "Cargo2", "B displayed")
+        expectEqual(View.clear(view), 1, "A removed behind dialog")
+        if release then dialog:onClickRelease() else dialog:onClickAct() end
+        expectEqual(Board.get(view.board, "job-2").state, release and "open" or "claimed", "B acted on")
+        expectEqual(Board.get(view.board, "job-3").state, "open", "C untouched")
+        expectEqual(#dialog.jobList.cells, 2, "rows refreshed")
+        expectEqual(dialog.items[1].id, "job-2", "B moved to first row")
+    end
+end)
+
+case("a vanished dialog job refuses both actions and refreshes the rows", function()
+    for _, button in ipairs({ "onClickAct", "onClickRelease" }) do -- bound: two single-job buttons
+        local w = newWorld()
+        start(w)
+        seedJobs(w, 2)
+        local view = w.mod.state.view
+        press(w, "FAE_BOARD_TOGGLE")
+        local dialog = assert(w.gui.current)
+        dialog.jobList:selectIndex(1)
+        for _ = 1, 3 do -- bound: claim, start, finish A
+            assert(View.act(view))
+        end
+        expectEqual(View.clear(view), 1, "displayed job gone")
+        dialog[button](dialog)
+        expectEqual(dialog.messageText.text, "<fae_reason_no_job>", "missing job notice")
+        expectEqual(Board.get(view.board, "job-2").state, "open", "replacement untouched")
+        expectEqual(#dialog.jobList.cells, 1, "only B remains")
+        expectEqual(dialog.jobList.cells[1].attributes.cargo.text, "Cargo2", "replacement displayed")
+    end
+end)
+
 case("each button acts once on the selected job", function()
     local world = newWorld()
     start(world)
@@ -3540,10 +3587,12 @@ case("helper limit reached; not the server; each engine name missing", function(
         entry[2]()
         local before = #w.printed
         press(w, "FAE_HELPER")
-        -- Without the lookup, the first flush loses empty-unit capacity. The next press reaches no driver.
-        local checks = name == "g_fillTypeManager.getFillTypeIndexByName" and 1 or 2
+        -- Without the lookup the flush loses empty-unit capacity, so neither press reaches a driver.
+        local missingLookup = name == "g_fillTypeManager.getFillTypeIndexByName"
+        local checks = missingLookup and 0 or 2
         local plan = assert(FaeDriveShell.plan(w.mod.state.drive))
-        expectEqual(plan.capacity, checks == 1 and 0 or 100, name .. " capacity after flush")
+        expectEqual(plan.capacity, missingLookup and 0 or 100, name .. " capacity after flush")
+        expectEqual(printed(w, "FAE: native refused: "), checks / 2, name .. " checks after first press")
         press(w, "FAE_HELPER")
         expectEqual(w.helperStarts, 0, name .. " refused")
         expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "player", name .. " claimant")
@@ -4377,26 +4426,36 @@ case("a failed mark write logs once and leaves a readable second or main board f
     noLeak(badMark)
 end)
 
---- Run `sequence(world)` and interrupt right after the `stopAt`-th `saveXMLFile` call finishes.
-local function runUntilWrite(stopAt, sequence)
-    local world = twiceSwapped()
-    addAnother(world)
-    local good, writes = saveXMLFile, 0
+--- Snapshot every file immediately after the chosen write. Later repairs and folder swaps run on live files only.
+local function filesAfterWrite(world, stopAt, sequence)
+    local write, writes, snapshot = saveXMLFile, 0, nil
     saveXMLFile = function(id)
-        local result = good(id)
+        local result = write(id)
         writes = writes + 1
         if writes == stopAt then
-            world.stopSave = true
-            error("power lost", 0)
+            snapshot = cloneFiles(world.files)
         end
         return result
     end
-    pcall(sequence, world, good)
-    saveXMLFile = good
-    return world
+    sequence(world)
+    saveXMLFile = write
+    return assert(snapshot, "missing write " .. stopAt)
 end
 
---- Run one in-place good save clearing a matching `cleared` mark and stop right after write `stopAt`.
+--- Fail the first temporary main write, leaving a readable wrong board, then save normally.
+local function runUntilWrite(stopAt, empty)
+    local world = twiceSwapped()
+    addAnother(world)
+    local broken = breakWrites(world, TEMP_PATH, 1, 1, false, function(files) files[TEMP_PATH] = copy(empty) end)
+    local snapshot = filesAfterWrite(world, stopAt, function(w)
+        swapSave(w)
+        swapSave(w)
+    end)
+    broken.restore()
+    return snapshot
+end
+
+--- Snapshot the in-place save that clears a matching rejection mark just after write `stopAt`.
 local function stopInPlaceClear(cleared, stopAt)
     local seed = newWorld()
     start(seed)
@@ -4410,48 +4469,27 @@ local function stopInPlaceClear(cleared, stopAt)
     local resumed = newWorld(cloneFiles(seed.files))
     start(resumed)
     finishAndClearFirst(resumed)
-    local good, writes = saveXMLFile, 0
-    saveXMLFile = function(id)
-        local result = good(id)
-        writes = writes + 1
-        if writes == stopAt then error("power lost", 0) end
-        return result
-    end
-    save(resumed)
-    saveXMLFile = good
-    return resumed
+    return filesAfterWrite(resumed, stopAt, save)
 end
 
 case("stopping after each single write of a failed save and the good save after it loads a good board", function()
     local empty, cleared = emptyBoardFile(), clearedOneJobFile()
     for stopAt = 1, 5 do -- bound: three writes in failed swap save plus two in good swap save
-        local world = runUntilWrite(stopAt, function(w, good)
-            local real = saveXMLFile
-            saveXMLFile = function(id)
-                if w.open[id].path == TEMP_PATH then
-                    w.files[TEMP_PATH] = copy(empty)
-                    local _, err = pcall(real, id)
-                    if err then
-                        w.files[TEMP_PATH] = copy(empty)
-                        error(err, 0)
-                    end
-                    return false
-                end
-                return real(id)
-            end
-            swapSave(w)
-            saveXMLFile, w.stopSave = real, false
-            swapSave(w)
-            saveXMLFile = good
-        end)
-        local again = newWorld(cloneFiles(world.files))
+        local files = runUntilWrite(stopAt, empty)
+        expectEqual(jobs(files, TEMP_PREVIOUS), 2, "temporary backup at cutoff " .. stopAt)
+        expectEqual(jobs(files, PATH), stopAt <= 3 and 2 or 0, "career at cutoff " .. stopAt)
+        local temporary = { [2] = 0, [3] = 0, [5] = 3 }
+        expectEqual(jobs(files, TEMP_PATH), temporary[stopAt], "temporary main at cutoff " .. stopAt)
+        expectEqual(files[TEMP_PREVIOUS]["faeJobBoard#rejected"] ~= nil, stopAt == 3, "mark at cutoff " .. stopAt)
+        local again = newWorld(files)
         start(again)
         expectEqual(#assert(Board.list(again.mod.state.view.board)) >= 2, true, "swap stop " .. stopAt)
         noLeak(again)
     end
     for stopAt = 1, 2 do -- bound: two writes of an in-place good save clearing a matching mark
-        local resumed = stopInPlaceClear(cleared, stopAt)
-        local restarted = newWorld(cloneFiles(resumed.files))
+        local files = stopInPlaceClear(cleared, stopAt)
+        expectEqual(files[PREVIOUS]["faeJobBoard#rejected"] ~= nil, stopAt == 1, "in-place mark " .. stopAt)
+        local restarted = newWorld(files)
         start(restarted)
         local expectedJobs = stopAt == 1 and 1 or 0
         expectEqual(#assert(Board.list(restarted.mod.state.view.board)), expectedJobs, "in-place stop " .. stopAt)

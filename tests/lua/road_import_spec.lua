@@ -730,7 +730,30 @@ case("large integer coordinates and spans do not wrap on Lua 5.4", function()
     expectEqual(report.joins .. "," .. report.components, "2,1", "wide span still splits at T junction")
 end)
 
-case("fingerprint ignores spline order and uses at most five calls per spline", function()
+case("fingerprint tracks parsed width and height including missing attributes", function()
+    local road = { length = 30, from = pt(0, 0, 0), to = pt(30, 0, 0) }
+    local engine = mockEngine({ road })
+    local function digest() return assert(RoadImport.fingerprint(engine, { 1 })) end
+    local absent = digest()
+    for _, key in ipairs({ "maxWidth", "maxHeight" }) do -- bound: two clearance attributes
+        road[key] = "4.5"
+        local present = digest()
+        expectEqual(present ~= absent, true, key .. " appeared")
+        road[key] = 4.5
+        expectEqual(digest(), present, "equivalent number")
+        road[key] = 4
+        expectEqual(digest() ~= present, true, key .. " changed")
+        road[key] = 0
+        expectEqual(digest(), "", "invalid road skipped")
+        road[key] = nil
+        expectEqual(digest(), absent, "fixed marker")
+        engine.getUserAttribute = function(_, name) if name == key then error("clearance", 0) end end
+        expectRefused("getUserAttribute failed: clearance", RoadImport.fingerprint(engine, { 1 }))
+        engine = mockEngine({ road })
+    end
+end)
+
+case("fingerprint ignores spline order and uses at most seven calls per spline", function()
     local arch = 0
     local catalog = {
         [10] = { length = 40, closed = false, at = function(t) return 40 * t, 0, t == 0.5 and arch or 0 end },
@@ -763,7 +786,7 @@ case("fingerprint ignores spline order and uses at most five calls per spline", 
     end
     overList[RoadImport.MAX_ROADS + 1] = RoadImport.MAX_ROADS + 1
     assert(RoadImport.fingerprint(counted, maxList))
-    expectEqual(calls, 5 * RoadImport.MAX_ROADS, "five engine calls per spline at MAX_ROADS")
+    expectEqual(calls, 7 * RoadImport.MAX_ROADS, "seven engine calls per spline at MAX_ROADS")
     expectRefused("MAX_ROADS", RoadImport.fingerprint(counted, overList))
     counted.getSplinePosition = function() error("spline fault") end
     expectRefused("spline fault", RoadImport.fingerprint(counted, { 1 }))

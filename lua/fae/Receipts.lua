@@ -5,7 +5,9 @@
 --
 -- A load moves cargo from a place to a carrier. An unload takes it to a destination and a giveBack
 -- returns it to the source. The amount on the carrier must change by more than the caller's tolerance
--- in that direction. An outbound receipt may exceed the job's remaining cargo only within tolerance.
+-- in that direction. Counted loads add the full carrier gain to a separate outbound balance. Counted
+-- unloads and returns spend their receipt quantity, allowing the tolerance and flooring the balance at zero.
+-- Replay rebuilds this balance from the readings. Accumulated shortfalls have not been tried in the game.
 -- With no place stock readings the carrier change alone is observed. When the two changes agree within
 -- tolerance the smaller change is verified. A mismatch counts only as a dispute. The original readings,
 -- including the amount left on the carrier, are evidence and never adjusted to match the totals.
@@ -135,7 +137,7 @@ local function measure(entry)
     local direction = entry.kind == "load" and 1.0 or -1.0
     local moved = direction * ((entry.carrierAfter + 0.0) - entry.carrierBefore)
     if moved <= entry.tolerance then
-        return "no carrier effect above tolerance in the transfer direction"
+        return nil, "no carrier effect above tolerance in the transfer direction"
     end
     if entry.placeBefore == nil then
         entry.state, entry.quantity = "observed", moved
@@ -147,32 +149,37 @@ local function measure(entry)
             entry.state, entry.quantity = "verified", math.min(moved, change)
         end
     end
-    return nil
+    return moved
 end
 
 --- Compute the next job totals without changing the current ones.
-local function updatedJob(job, entry)
+local function updatedJob(job, entry, moved)
     if job.unit ~= entry.unit or job.cargo ~= entry.cargo then
         return nil, "unit and cargo must stay the same for a job"
     end
     local loaded, delivered, disputed = job.loaded, job.delivered, job.disputed
+    local aboard = job.aboard
     if entry.state == "mismatch" then
         disputed = disputed + 1
     elseif entry.kind == "load" then
         loaded = loaded + entry.quantity
-    elseif entry.quantity - job.onCarrier > entry.tolerance then
+        aboard = aboard + moved
+    elseif entry.quantity - job.aboard > entry.tolerance then
         return nil, "transfer exceeds the amount on the carrier"
-    elseif entry.kind == "giveBack" then
-        loaded = loaded - entry.quantity
     else
-        delivered = delivered + entry.quantity
+        aboard = math.max(0.0, aboard - entry.quantity)
+        if entry.kind == "giveBack" then
+            loaded = loaded - entry.quantity
+        else
+            delivered = delivered + entry.quantity
+        end
     end
     if math.abs(loaded) == math.huge or delivered == math.huge then
         return nil, "job totals must stay finite"
     end
     return { unit = entry.unit, cargo = entry.cargo, loaded = loaded, delivered = delivered,
         onCarrier = math.max(0.0, loaded - delivered), disputed = disputed,
-        highest = highestNumber(job.highest, entry) }
+        aboard = aboard, highest = highestNumber(job.highest, entry) }
 end
 
 local function copyReceipt(entry)
@@ -218,16 +225,16 @@ local function append(ledger, given, saved)
     if entry == nil then
         return nil, invalid
     end
-    problem = measure(entry)
-    if problem ~= nil then
-        return nil, problem
+    local moved, issue = measure(entry)
+    if not moved then
+        return nil, issue
     end
     if saved and (given.state ~= entry.state or given.quantity ~= entry.quantity) then
         return nil, "saved state or quantity disagrees with measurements"
     end
     local job = ledger.jobs[entry.job] or { unit = entry.unit, cargo = entry.cargo, loaded = 0.0,
-        delivered = 0.0, onCarrier = 0.0, disputed = 0, highest = "0" }
-    local updated, reason = updatedJob(job, entry)
+        delivered = 0.0, onCarrier = 0.0, aboard = 0.0, disputed = 0, highest = "0" }
+    local updated, reason = updatedJob(job, entry, moved)
     if updated == nil then
         return nil, reason
     end

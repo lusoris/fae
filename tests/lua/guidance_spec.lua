@@ -50,6 +50,27 @@ local function buildNetwork(nodes, edges, customShapes)
     return graph, shapes
 end
 
+case("guidance indexes a full spline with both endpoints merged", function()
+    local import = FaeRoadImport
+    local length = 5 * (4096 - 1)
+    local engine = {
+        getSplineLength = function() return length end,
+        getIsSplineClosed = function() return false end,
+        getUserAttribute = function() return nil end,
+        getSplinePosition = function(id, t) return length * t + id - 2, 0, 0 end,
+    }
+    local roads = assert(import.read(engine, { 1, 2 }, { width = 6, height = 5 }))
+    expectEqual(#roads[2].points, 4096, "full sample count")
+    local frame = assert(FaeUnits.frame({ east = "x", north = "z", metresPerUnit = 1, source = "fixture" }))
+    local graph, report = assert(import.build("map-1", roads, { frame = frame, direction = "forward" }))
+    local shape = report.shapes[roads[2].id]
+    expectEqual(#shape, 4098, "two distinct node positions")
+    assert(Guidance.index(graph, report.shapes, 50))
+    expectEqual(Guidance.MAX_SHAPE_POINTS, import.MAX_SAMPLES + 2, "import and guidance limits")
+    shape[#shape + 1] = at(length + 1, 0)
+    expectRefused("exceeds 4098 points", Guidance.index(graph, report.shapes, 50))
+end)
+
 --- Build a straight eastbound three-edge road A(0,0) -> B(100,0) -> C(200,0) -> D(300,0).
 local function straightCorridor()
     local nodes = { { "A", at(0, 0) }, { "B", at(100, 0) }, { "C", at(200, 0) }, { "D", at(300, 0) } }

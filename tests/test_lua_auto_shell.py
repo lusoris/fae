@@ -11,6 +11,8 @@ AUTO = SOURCE / "AutoShell.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("stale capacity", "local current, waiting = DriveShell.plan(shell)", "local current, waiting = trip, pending",
+     "handoff counts trips with the capacity read during flush"),
     ("last refusal silent", "if auto.refused and auto.log then",
      "if i < #auto.names and auto.refused and auto.log then",
      "all refuse once per toggle and only the last reason shows"),
