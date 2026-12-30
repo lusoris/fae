@@ -5,7 +5,7 @@
 -- Keep the settled reading through small steps. Close a transfer on settling, departure, reversal,
 -- chain change or flush. A direct handover keeps only the closing reading for the new holder.
 -- Both readings must cover the same job, carrier, chain and station at the same end within the gap.
--- A release breaks continuity even if no sample sees the open job. This has not been tried in the game yet.
+-- A release breaks continuity even if no sample sees the open job.
 -- Ground tipping leaves no receipt. Disputes stay in the ledger without changing custody. Counted
 -- receipts retain full readings even if custody is capped or the board refuses an update. A counted
 -- load or unload starts a claimed job; a giveBack does not.

@@ -5,7 +5,6 @@
 -- One shell per map. Keep the road index across claims. On a direct handover in either direction,
 -- pass the fresh closing reading and elapsed time to Haul for the same job. Failed reads add to the
 -- interval. An idle tick, a failed closing read or clearing guidance drops the reading.
--- This correction has not been tried in the game yet.
 -- Check the road spline fingerprint every ten seconds while a trip is held and before planning after an idle
 -- period (no spline reads while idle); rebuild on change, close altered old edges, rebase JobDrive, keep the
 -- previous network only while a drive still rides it, keep the current network on a failed refresh (logging
