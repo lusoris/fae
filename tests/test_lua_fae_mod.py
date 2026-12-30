@@ -13,15 +13,16 @@ LIFECYCLE = SOURCE / "JobLifecycle.lua"
 BOARD = SOURCE / "JobBoard.lua"
 SAVE = SOURCE / "BoardSave.lua"
 VIEW = SOURCE / "BoardView.lua"
+DIALOG = SOURCE / "BoardDialog.lua"
 MOD = SOURCE / "FaeMod.lua"
 
 # Each mutant plants one defect in FaeMod.lua the spec must catch: (name, original text, replacement).
 MOD_MUTANTS = (
     ("document not released", "    delete(id)\n", ""),
-    ("refused load starts empty", 'leave without saving to keep it")\n        return\n',
-     'leave without saving to keep it")\n        ready(JobBoard.new(), true, false)\n        return\n'),
-    ("refused load gives no hint", '"copy the file before the game saves, then leave without saving to keep it"',
-     '""'),
+    ("refused load starts empty", 'back it up before you repair or remove it")\n        return\n',
+     'back it up before you repair or remove it")\n        ready(JobBoard.new(), true, false)\n        return\n'),
+    ("refused load gives no hint",
+     '"a career save carries the file over unchanged; back it up before you repair or remove it"', '""'),
     ("key flags changed", "callback, false, true, false, true)", "callback, false, true, true, true)"),
     ("refused key unreported", "if registered == false then", "if false then"),
     ("unknown result reported as refusal", "if registered == false then", "if registered ~= true then"),
@@ -38,7 +39,7 @@ MOD_MUTANTS = (
      'if not present(binding.registerActionEvent, "g_inputBinding.registerActionEvent", what) then', "if false then"),
     ("unread board overwritten", "if held then", "if false then"),
     ("second file not guarded", " or fileExists(previous) and previous or nil", " or nil"),
-    ("mark ignored", "if not state.marked[path] then", "if true then"),
+    ("mark ignored", "if state.marked[path] or not fileExists(path) then", "if not fileExists(path) then"),
     ("mark never cleared", "state.marked[path] = not written or nil",
      "state.marked[path] = state.marked[path] or not written or nil"),
     ("failed write unmarked", "state.marked[path] = not written or nil",
@@ -54,21 +55,21 @@ MOD_MUTANTS = (
     ("control characters printed", 'string.gsub(line, "%c",', 'string.gsub(line, "$^",'),
     ("raising write unmarked", "local function writeAndCheck(board, path)\n",
      "local function writeAndCheck(board, path)\n    local function pcall(fn) return true, fn() end\n"),
-    ("written file not checked", "written, reason = checkWritten(board, path)", "written = true"),
+    ("written file not checked", "written, reason, stored = checkWritten(board, path)", "written = true"),
     ("absent written file not named", "if not fileExists(path) then\n        return nil,",
      "if false then\n        return nil,"),
     ("unreadable written file accepted", 'return nil, "the written file cannot be read: " .. tostring(reason)',
      "return true"),
     ("own bad file blocks the retry", "        state.wrote[path] = there\n", ""),
     ("ownership taken without a file", "state.wrote[path] = there", "state.wrote[path] = true"),
-    ("earlier board not kept", "local kept, why, tried = keepPrevious(path, previous)",
-     "local kept, why, tried = true, nil, nil"),
+    ("earlier board not kept", "local kept, why, copied = keepPrevious(state, path, previous)",
+     "local kept, why, copied = true, nil, nil"),
     ("failed second file ignored", "    if not kept then\n", "    if false then\n"),
     ("second file not checked", "local kept, why = writeAndCheck(earlier, previous)",
      "local kept, why = writeBoard(earlier, previous)"),
     ("raising second file read stops the save", "local function olderBoard(previous)\n",
      "local function olderBoard(previous)\n    local function pcall(fn) return true, fn() end\n"),
-    ("no put-back after a failed copy", "            putBack(tried, path, previous)\n", ""),
+    ("no put-back after a failed copy", "        putBack(copied, path, previous)\n", ""),
     ("no put-back after an unchanged board file", "            recover(state, copied, path, previous)\n", ""),
     ("put-back without the match check", "if not holds(copied.board, path) then", "if false then"),
     ("mark not cleared after the put-back", "    state.marked[path] = nil\n", ""),
@@ -78,7 +79,8 @@ MOD_MUTANTS = (
     ("second write over a readable second file",
      "if failed and not holds(copied.board, previous) and not holds(copied.older, previous) then",
      "if failed then"),
-    ("written file not compared", "return BoardSave.matches(board, stored)", "return true"),
+    ("written file not compared", "local same, mismatch = BoardSave.matches(board, stored)",
+     "local same, mismatch = true, nil"),
     ("second file never loaded", "local board, why = readBoard(previous)", "local board, why = nil, nil"),
     ("unreadable second file unsaid",
      '            log("FAE: " .. previous .. " was not read: " .. tostring(why))\n', ""),
@@ -96,8 +98,7 @@ MOD_MUTANTS = (
     ("keys act on a closed board", 'if view == nil or (name ~= "FAE_BOARD_TOGGLE" and not view.open) then',
      "if view == nil then"),
     ("refusal not shown", "    BoardView.say(view, reason)\nend", "end"),
-    ("state kept after deleteMap", "function Mod.deleteMap()\n    Mod.state = nil\n",
-     "function Mod.deleteMap()\n"),
+    ("state kept after deleteMap", "    Mod.state = nil\n", ""),
     ("failed save ignored", "if not saveXMLFile(id) then", "saveXMLFile(id)\n        if false then"),
     ("missing name printed each time", "        Mod.reported[name] = true\n", ""),
     ("cancel ignored", "    if not clickOk then\n", "    if false then\n"),
@@ -114,7 +115,19 @@ MOD_MUTANTS = (
     ("refused write unsaid", "tostring(reason))\n        state.notice = NOT_SAVED\n", "tostring(reason))\n"),
     ("raising save unsaid", "        Mod.state.notice = NOT_SAVED\n", ""),
     ("good save keeps the notice", "    state.notice = nil\nend", "end"),
-    ("toggle keeps the notice", "        Mod.state.notice = nil\n", ""),
+    ("good save clears every message", "if state.openNotice ~= nil and state.view.message == state.openNotice then",
+     "if true then"),
+    ("refresh inside save",
+     '    if not guarded("saving the job board", save, missionInfo) and Mod.state ~= nil then\n'
+     "        Mod.state.notice = NOT_SAVED\n"
+     "    elseif dialogOpen(Mod.state) and Mod.state.notice == nil then\n"
+     '        guarded("refreshing the menu board", function() Mod.state.dialog:refresh() end)\n',
+     '    if not guarded("saving the job board", function()\n'
+     "        save(missionInfo)\n"
+     "        if dialogOpen(Mod.state) and Mod.state.notice == nil then Mod.state.dialog:refresh() end\n"
+     "    end) and Mod.state ~= nil then\n"
+     "        Mod.state.notice = NOT_SAVED\n"),
+    ("toggle keeps the notice", "            Mod.state.notice = nil\n", ""),
     ("toggle without a board keeps the notice", 'if name == "FAE_BOARD_TOGGLE" and Mod.state ~= nil then',
      'if name == "FAE_BOARD_TOGGLE" and Mod.state ~= nil and Mod.state.view ~= nil then'),
     ("unsavable session unsaid", "if not canSave or not Mod.saveHooked then", "if not Mod.saveHooked then"),
@@ -131,6 +144,63 @@ MOD_MUTANTS = (
     ("new savegame noticed as unread", "if nameMissing and Mod.state.notice == nil then",
      "if Mod.state.notice == nil then"),
     ("missing name hides save off", "if nameMissing and Mod.state.notice == nil then", "if nameMissing then"),
+    ("fallback log line removed",
+     '    log("FAE: menu board unavailable (" .. tostring(part) .. "), the text board is used")\n', ""),
+    ("profile failure ignored", "if g_gui:loadProfiles(base .. PROFILES_XML) == false then",
+     "g_gui:loadProfiles(base .. PROFILES_XML)\n        if false then"),
+    ("showDialog raise escapes", "pcall(function() return g_gui:showDialog(DIALOG_NAME) end)",
+     "true, g_gui:showDialog(DIALOG_NAME)"),
+    ("nil dialog accepted", "elseif shown == nil then", "elseif false then"),
+    ("failed creation accepted", " or created.faeFailure ~= nil", ""),
+    ("failed opening accepted", "if state.dialog.faeFailure ~= nil then", "if false then"),
+    ("partial menu left open", "if openingFailed or dialogOpen(state) then", "if dialogOpen(state) then"),
+    ("only last component restored", "Mod.state.hiddenKeys or setmetatable", "setmetatable"),
+    ("visibility error stops restoration",
+     'guarded("restoring key help", binding.setActionEventTextVisibility, binding, id, true)',
+     "binding:setActionEventTextVisibility(id, true)"),
+    ("reopen removed", "        state.reopen = true\n", ""),
+    ("view.open left true after close", "                view.open = false\n", ""),
+    ("wrong index passed to select", "local selected, problem = BoardView.select(view, index)",
+     "local selected, problem = BoardView.select(view, 1)"),
+    ("visible menu ignored on toggle", 'if name == "FAE_BOARD_TOGGLE" and guiBlocksToggle() then', "if false then"),
+    ("deleteMap leaves dialog open", '        guarded("closing the menu board", closeDialog, state)\n', ""),
+    ("pending notice omitted from dialog", "openDialog(Mod.state, notice)", "openDialog(Mod.state, nil)"),
+    ("dialog title keeps plural", 'word or BoardView.text("fae_jobs", translate)',
+     'BoardView.text("fae_jobs", translate)'),
+    ("visibility swapped", 'binding:setActionEventTextVisibility(eventId, name == "FAE_BOARD_TOGGLE")',
+     'binding:setActionEventTextVisibility(eventId, name ~= "FAE_BOARD_TOGGLE")'),
+    ("refused key still sets visibility", "elseif canHide and eventId ~= nil then",
+     "end\n            if canHide and eventId ~= nil then"),
+    ("text board hides key help",
+     "local hideOthers = Mod.state == nil or Mod.state.view == nil or Mod.state.dialog ~= nil",
+     "local hideOthers = true"),
+    ("nil state shows all keys", "local hideOthers = Mod.state == nil or ", "local hideOthers = "),
+    ("unread board shows all keys", "or Mod.state.view == nil or", "or"),
+    ("menu board shows all keys", "or Mod.state.view == nil or Mod.state.dialog ~= nil",
+     "or Mod.state.view == nil"),
+    ("notice dropped on first press", "            Mod.state.unreadNotice = true\n", ""),
+    ("stored is the live board", "stored = stored, canSave = canSave",
+     "stored = stored and board, canSave = canSave"),
+    ("stored not updated after a save", "    state.stored = stored\n", ""),
+    ("second file skipped in a new folder", "if state.stored ~= nil then", "if false then"),
+    ("second file failure stops the save",
+     'log("FAE: the earlier board was not kept in " .. previous .. ": " .. tostring(why))\n',
+     'log("FAE: the earlier board was not kept in " .. previous .. ": " .. tostring(why))\n'
+     "                return nil, why\n"),
+    ("carry-over removed", "        carryUnread(state, missionInfo)\n", ""),
+    ("absent target unnoticed", "if not (copied and fileExists(target)) then", "if not copied then"),
+    ("carry-over into the same folder", " or directory == state.directory", ""),
+    ("kept copy unavailable", "state.kept[name] = target", "state.kept[name] = nil"),
+    ("stale copy accepted", "local target = unusedPath(folder, name)", "local target = folder .. name"),
+    ("old name reused for carry", "state.kept[name] = target", "state.kept[name] = folder .. name"),
+    ("folder refusal ignored", 'assert(createFolder(path) ~= false, "could not create " .. path)',
+     "createFolder(path)"),
+    ("missing profile unreported", 'not present(getUserProfileAppPath, "getUserProfileAppPath", what)',
+     "getUserProfileAppPath == nil"),
+    ("wrong carry source logged", 'source .. " was not carried to "',
+     'state.directory .. "/" .. name .. " was not carried to "'),
+    ("failed copy stops both files", "    state.kept = {}\n",
+     "    state.kept = {}\n    local function guarded(_, fn) fn() end\n"),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -214,6 +284,8 @@ MOD_CASES = {
     "refused write unsaid": "a save that leaves the board out says so while the board is closed",
     "raising save unsaid": "a save that leaves the board out says so while the board is closed",
     "good save keeps the notice": "a good save clears the notice and a later failed one sets it again",
+    "good save clears every message": "a good save keeps the refusal that replaced the warning",
+    "refresh inside save": "a refresh error cannot turn a good save into a failed save",
     "toggle keeps the notice": "the toggle hides a notice and still toggles the board",
     "toggle without a board keeps the notice": "a refused read says so without a board until the toggle",
     "unsavable session unsaid": "a session without the file calls says from load that it cannot save",
@@ -226,6 +298,75 @@ MOD_CASES = {
     "missing savegame name unsaid": "an absent missionInfo is a missing name",
     "new savegame noticed as unread": "a new savegame without a folder starts empty and reports no missing name",
     "missing name hides save off": "a session that cannot save says that before a missing savegame name",
+    "fallback log line removed": "loadGui nil -> text board plus log line",
+    "profile failure ignored": "loadProfiles false stops setup before creating or loading the dialog",
+    "showDialog raise escapes": "showDialog raises or returns nil after opening: text board takes over once",
+    "nil dialog accepted": "showDialog raises or returns nil after opening: text board takes over once",
+    "failed creation accepted": "onCreate failure selects the text board before registration",
+    "failed opening accepted": "onOpen failure closes the shown menu before and after the opened hook",
+    "partial menu left open": "onOpen failure closes the shown menu before and after the opened hook",
+    "only last component restored": "fallback restores the latest hidden keys of each component",
+    "visibility error stops restoration": "missing or raising key help cannot interrupt fallback",
+    "reopen removed": "add closes, asks, reopens",
+    "view.open left true after close": "close through back sets view.open false",
+    "wrong index passed to select": "each button acts once on the selected job",
+    "visible menu ignored on toggle": "toggle does nothing while another menu is visible",
+    "deleteMap leaves dialog open": "second loadMap",
+    "pending notice omitted from dialog": "damaged board file notice visible in the dialog",
+    "dialog title keeps plural": "titles of both boards use singular for one job and plural for zero and two",
+    "visibility swapped": "key help shows only the open key when the menu dialog is in use",
+    "refused key still sets visibility": "key help shows only the open key when the menu dialog is in use",
+    "text board hides key help": "key help shows only the open key when the menu dialog is in use",
+    "nil state shows all keys": "key help hides other keys when no board view is loaded",
+    "unread board shows all keys": "key help hides other keys when no board view is loaded",
+    "menu board shows all keys": "key help shows only the open key when the menu dialog is in use",
+    "notice dropped on first press":
+        "unread board toggle hides and shows the notice again while keeping the board off",
+    "stored is the live board":
+        "load, change a job, save: second file holds the board as loaded, not the changed one",
+    "stored not updated after a save":
+        "two swap saves with different jobs: second file holds the first board, board file the second",
+    "second file skipped in a new folder":
+        "two swap saves with different jobs: second file holds the first board, board file the second",
+    "second file failure stops the save":
+        "second file fails in a new folder: board saved, one line, stored still usable at the next save",
+    "carry-over removed":
+        "unread board, swap save: both files carried byte for byte; next load refuses again with the notice",
+    "absent target unnoticed": "copyFile missing, raising, doing nothing: one line each, nothing raised",
+    "carry-over into the same folder": "same directory as loaded: copyFile not called",
+    "kept copy unavailable": "two unread files survive a failed carry and the next folder swap",
+    "stale copy accepted": "a stale profile file cannot supply a new session after a failed copy",
+    "old name reused for carry": "a fresh copy beside an old one supplies only the new bytes",
+    "folder refusal ignored": "missing or failed folder creation leaves normal carry available",
+    "missing profile unreported": "missing profile logs once and the loaded folder still supplies the carry",
+    "wrong carry source logged": "failed carry from the kept copy names that copy",
+    "failed copy stops both files": "profile failure on one file leaves the other available for the next save",
+}
+
+# Each mutant plants one defect in BoardDialog.lua the spec must catch: (name, original text, replacement).
+DIALOG_MUTANTS = (
+    ("wrong index passed to the hook", "hooks.act(selectedIndex(self))", "hooks.act(1)"),
+    ("missing refresh",
+     "    function Dialog:onClickAct()\n        hooks.act(selectedIndex(self))\n        self:refresh()\n",
+     "    function Dialog:onClickAct()\n        hooks.act(selectedIndex(self))\n"),
+    ("closed hook not called", "        hooks.closed()\n", ""),
+    ("empty list keeps act enabled", "setDisabled(self.actButton, not hasJobs)", "setDisabled(self.actButton, false)"),
+    ("selection callback empty",
+     "        local labels = hooks.labels(index) or {}\n        setText(self.actButton, labels.act)\n", ""),
+    ("callback calls refresh",
+     "        local labels = hooks.labels(index) or {}\n        setText(self.actButton, labels.act)",
+     "        self:refresh()"),
+    ("empty list changes label", "        if #self.items == 0 then\n            return\n        end\n", ""),
+)
+
+DIALOG_CASES = {
+    "wrong index passed to the hook": "each button acts once on the selected job",
+    "missing refresh": "each button acts once on the selected job",
+    "closed hook not called": "close through back sets view.open false",
+    "empty list keeps act enabled": "rows match the board for 0, 1 and 40 jobs",
+    "selection callback empty": "selection change updates the act label without reloading or changing the board",
+    "callback calls refresh": "selection change updates the act label without reloading or changing the board",
+    "empty list changes label": "selection change updates the act label without reloading or changing the board",
 }
 
 
@@ -233,10 +374,20 @@ class FaeModSpecTest(lua_spec.LuaSpecCase):
     """The shell spec passes on the module and fails on every planted defect."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "fae_mod_spec.lua"
-    MODULES = (LIFECYCLE, BOARD, SAVE, VIEW, MOD)
+    MODULES = (LIFECYCLE, BOARD, SAVE, VIEW, DIALOG, MOD)
     MUTATED = MOD
     MUTANTS = MOD_MUTANTS
     MUTANT_CASES = MOD_CASES
+
+
+class BoardDialogSpecTest(lua_spec.LuaSpecCase):
+    """The shell spec fails on every planted defect in BoardDialog.lua."""
+
+    SPEC = FaeModSpecTest.SPEC
+    MODULES = FaeModSpecTest.MODULES
+    MUTATED = DIALOG
+    MUTANTS = DIALOG_MUTANTS
+    MUTANT_CASES = DIALOG_CASES
 
 
 if __name__ == "__main__":
