@@ -2,6 +2,9 @@
 .config/scope-owners.txt text eol=lf
 tests/fixtures/scope_owners/*.txt text eol=lf
 
+# Compared with .github/workflows/lua.yml by tests/test_lua_runtimes.py.
+tests/fixtures/lua_workflow.json text eol=lf
+
 # BEGIN praetor managed attributes (praetorctl adopt)
 # praetorctl audit hashes these files; keep their checkout bytes the same on every platform.
 .devcontainer/Dockerfile.praetor text eol=lf
