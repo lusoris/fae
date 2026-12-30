@@ -315,7 +315,10 @@ local function stubGui(world)
     g_currentModDirectory = MOD_DIRECTORY
     stubDialogClasses(world)
     g_gui = {
-        loadProfiles = function(_, path) world.gui.profiles[#world.gui.profiles + 1] = path end,
+        loadProfiles = function(_, path)
+            world.gui.profiles[#world.gui.profiles + 1] = path
+            return world.profileResult
+        end,
         loadGui = function(_, path, name, controller)
             if world.failLoadGui then
                 return nil
@@ -2111,6 +2114,38 @@ case("toggle does nothing while another menu is visible", function()
     expectEqual(world.gui.current ~= nil, true, "stays open while itself visible")
 end)
 
+case("loadProfiles false stops setup before creating or loading the dialog", function()
+    local world = newWorld()
+    world.profileResult = false
+    local create, calls = Class, 0
+    Class = function(...)
+        calls = calls + 1
+        return create(...)
+    end
+    start(world)
+    expectEqual(#world.gui.loaded, 0, "loadGui calls after profile failure")
+    expectEqual(calls, 0, "dialog classes created")
+    expectEqual(world.mod.state.dialog, nil, "no menu")
+    local path = "gui/FaeProfiles.xml"
+    expectEqual(world.gui.profiles[1], MOD_DIRECTORY .. path, "profile load path")
+    expectEqual(printed(world, "menu board unavailable (" .. path .. "), the text board is used"), 1, "profile path")
+    expectEqual(#world.printed, 2, "board ready and one fallback line")
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(frame(world):find("<fae_title>", 1, true) ~= nil, true, "text board opens")
+end)
+
+case("loadProfiles nil and true both allow the menu to open", function()
+    for _, result in ipairs({ {}, { value = true } }) do -- bound: nil and true
+        local world = newWorld()
+        world.profileResult = result.value
+        start(world)
+        press(world, "FAE_BOARD_TOGGLE")
+        expectEqual(#world.gui.loaded, 1, "dialog loaded")
+        expectEqual(world.gui.currentName, DIALOG_NAME, "menu opened")
+        expectEqual(printed(world, "the text board is used"), 0, "no fallback")
+    end
+end)
+
 case("loadGui nil -> text board plus log line", function()
     local world = newWorld(nil, function(w) w.failLoadGui = true end)
     start(world)
@@ -2287,6 +2322,91 @@ case("close through back sets view.open false", function()
     expectEqual(world.gui.current, nil, "dialog closed")
     expectEqual(world.gui.superClosed, 1, "super onClose")
     expectEqual(world.mod.state.view.open, false, "view.open false")
+end)
+
+--- Open a board with a failed save notice, optionally forcing the opening to fall back to text.
+local function openAfterFailedSave(fallback)
+    local world = newWorld()
+    start(world)
+    seedJobs(world, 1)
+    world.failSave = true
+    save(world)
+    world.failSave = false
+    if fallback then
+        g_gui.showDialog = function() return nil end
+    end
+    press(world, "FAE_BOARD_TOGGLE")
+    if not fallback then
+        expectEqual(world.gui.current.messageText.text, NOT_SAVED, "warning on open")
+    end
+    return world
+end
+
+case("a good save clears the warning and refreshes only the open menu", function()
+    local world = openAfterFailedSave()
+    local dialog = world.gui.current
+    local refresh, calls = dialog.refresh, 0
+    dialog.refresh = function(self)
+        calls = calls + 1
+        refresh(self)
+    end
+    save(world)
+    expectEqual(dialog.messageText.text, "", "warning cleared in open menu")
+    expectEqual(world.mod.state.view.message, nil, "warning cleared on view")
+    expectEqual(calls, 1, "one refresh")
+    dialog:onClickBack()
+    save(world)
+    expectEqual(calls, 1, "no refresh while closed")
+end)
+
+case("a good save keeps the refusal that replaced the warning", function()
+    local world = openAfterFailedSave()
+    local dialog = world.gui.current
+    dialog:onClickRelease()
+    expectEqual(dialog.messageText.text, "<fae_reason_not_held>", "refusal shown")
+    save(world)
+    expectEqual(world.mod.state.view.message, "fae_reason_not_held", "refusal kept on view")
+    expectEqual(dialog.messageText.text, "<fae_reason_not_held>", "refusal still shown")
+end)
+
+case("a good save keeps an add refusal passed back when the menu reopens", function()
+    local world = newWorld(nil, function() TextInputDialog = nil end)
+    start(world)
+    press(world, "FAE_BOARD_TOGGLE")
+    world.gui.current:onClickAdd()
+    world.mod:draw()
+    expectEqual(world.gui.current.messageText.text, "<fae_reason_no_dialog>", "refusal on reopen")
+    save(world)
+    expectEqual(world.gui.current.messageText.text, "<fae_reason_no_dialog>", "refusal after save")
+end)
+
+case("a second failed save keeps the warning in the open menu", function()
+    local world = openAfterFailedSave()
+    world.failSave = true
+    save(world)
+    expectEqual(world.mod.state.notice, "fae_notice_not_saved", "pending warning")
+    expectEqual(world.mod.state.view.message, "fae_notice_not_saved", "warning on view")
+    expectEqual(world.gui.current.messageText.text, NOT_SAVED, "warning still shown")
+end)
+
+case("a refresh error cannot turn a good save into a failed save", function()
+    local world = openAfterFailedSave()
+    local before = #world.printed
+    world.gui.current.refresh = function() error("refresh broke", 0) end
+    save(world)
+    expectEqual(world.mod.state.notice, nil, "save succeeded")
+    expectEqual(world.files[PATH] ~= nil, true, "board file written")
+    expectEqual(#world.printed, before + 1, "one refresh error")
+    expectEqual(printed(world, "FAE: refreshing the menu board failed: refresh broke"), 1, "guarded refresh")
+end)
+
+case("a good save clears the warning on the text board after a failed opening", function()
+    local world = openAfterFailedSave(true)
+    expectEqual(frame(world):find(NOT_SAVED, 1, true) ~= nil, true, "warning on text board")
+    save(world)
+    local text = frame(world)
+    expectEqual(text:find("<fae_title>", 1, true) ~= nil, true, "text board still open")
+    expectEqual(text:find(NOT_SAVED, 1, true), nil, "warning cleared on text board")
 end)
 
 case("damaged board file notice visible in the dialog", function()
