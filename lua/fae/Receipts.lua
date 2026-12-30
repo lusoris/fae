@@ -6,7 +6,8 @@
 -- A load moves cargo from a place to a carrier. An unload takes it to a destination and a giveBack
 -- returns it to the source. The amount on the carrier must change by more than the caller's tolerance
 -- in that direction. Counted loads add the full carrier gain to a separate outbound balance. Counted
--- unloads and returns spend their receipt quantity, allowing the tolerance and flooring the balance at zero.
+-- unloads and returns subtract the full carrier loss from the balance, down to zero. A receipt quantity
+-- above the balance by more than the tolerance is refused.
 -- Replay rebuilds this balance from the readings. Accumulated shortfalls have not been tried in the game.
 -- With no place stock readings the carrier change alone is observed. When the two changes agree within
 -- tolerance the smaller change is verified. A mismatch counts only as a dispute. The original readings,
@@ -167,7 +168,7 @@ local function updatedJob(job, entry, moved)
     elseif entry.quantity - job.aboard > entry.tolerance then
         return nil, "transfer exceeds the amount on the carrier"
     else
-        aboard = math.max(0.0, aboard - entry.quantity)
+        aboard = math.max(0.0, aboard - moved)
         if entry.kind == "giveBack" then
             loaded = loaded - entry.quantity
         else

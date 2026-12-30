@@ -196,12 +196,17 @@ for 2 seconds (or you drive past 60 metres), FAE records a load receipt. If the
 job was still `claimed`, that counted load (or a counted unload, after you
 claimed the job again with cargo still aboard) moves it to `active` by itself.
 
+If that happens while the menu still shows **Start**, clicking **Start**
+refreshes the row and shows **Finish**. Only a separate click on **Finish**
+finishes the job manually. This has not been tried in the game yet.
+
 If more than 1.5 seconds pass between readings, FAE starts counting a load,
 return or delivery only if the earlier baseline already showed the same
 station at the same end of the job. Otherwise it starts fresh from the new
 reading and logs changes over 1 litre without changing your on-screen
-notice. A transfer already in progress continues as usual. This rule has
-not been tried in the game.
+notice. A transfer can continue at the same station. If a reading closes
+one transfer and could start another, FAE checks the gap before counting
+the new one. This rule has not been tried in the game.
 
 Once your load fills the trailer, covers what the job needs, or leaves 60
 metres from the source, the map marker moves to the destination and the
@@ -217,7 +222,7 @@ to `open` with `-` as its claimant, clears guidance and the map marker, and
 keeps any receipts already recorded so you can claim the job again later.
 When you press **Start** again, you take over the recorded load, carrier and
 delivered amount without counting any litres twice.
-If a load or unload is still settling when you hand back (or press the next step),
+If a load or unload is still settling when you hand back or press the current step,
 FAE first records it as a receipt at the litres aboard at that moment, so
 cargo that went on or off in those last seconds still counts. When that receipt
 already starts or finishes the job, the button takes no further step.
@@ -308,11 +313,12 @@ one unloadable compartment and every such compartment contains the job crop.
 An empty compartment, another crop or an incomplete reading rules it out.
 Tractor fuel tanks without a discharge node do not count.
 If delivery is unavailable or fails validation, you see the original refusal.
+Drive that trip by hand then.
 A successful start writes
 `FAE: native helper delivers the cargo aboard, loading was refused: <message>`
 to the log. This delivery through FAE has not been tried in the game yet.
 
-These four conditions let you hand over the job.
+Check these four conditions before handing over the job.
 
 1. You hold the currently guided `claimed` or `active` job (`you` in
    `Claimant`); otherwise FAE shows `Claim a job on the board first`.

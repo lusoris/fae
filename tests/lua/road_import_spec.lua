@@ -370,6 +370,48 @@ case("open road with nearby opposite ends keeps the loop split despite a close i
     expectShape(report, "loop/2", { at(10, 0), at(0, 1), at(-8, 0), at(0, 0.5), at(0, 0) })
 end)
 
+--- These ends are three metres apart but each lies within two metres of the stem's junction.
+local function mergedEnds(points, direction)
+    local roads = {
+        { id = "stem", width = 6, height = 10, points = { pt(-50, 0, 0), pt(0, 0, 0) } },
+        { id = "loop", width = 6, height = 10, points = points },
+    }
+    return assert(RoadImport.build("map-1", roads, { frame = fixtureFrame(), direction = direction, join = 2 }))
+end
+
+--- Both directions must route through the junction and retain the sampled road in travel order.
+case("a loop whose ends merge into the stem keeps both legs", function()
+    for _, x in ipairs({ -1.5, 1.5 }) do -- bound: original and reversed road
+        local graph, report = mergedEnds({ pt(x, 0, 0), pt(0, 0, 20), pt(-x, 0, 0) }, "forward")
+        expectEqual(report.edges, 3, "stem and both merged loop legs")
+        expectEqual(report.joins, 3, "two ends at the stem and one shared turn")
+        local start, junction, turn = nodeAt(graph, -50, 0), nodeAt(graph, 0, 0), nodeAt(graph, 0, 20)
+        expectEqual(table.concat(assert(RoadGraph.route(graph, start, turn, CAR)).edges, ","), "stem,loop/1", "out")
+        expectEqual(assert(RoadGraph.route(graph, turn, junction, CAR)).edges[1], "loop/2", "back")
+        expectShape(report, "loop/1", { at(0, 0), at(x, 0), at(0, 20) })
+        expectShape(report, "loop/2", { at(0, 20), at(-x, 0), at(0, 0) })
+    end
+end)
+
+--- Only the height of the middle sample takes this road outside the junction.
+case("a merged loop above rise survives while a stub inside both limits disappears", function()
+    local a, b = pt(-1.5, 0, 0), pt(1.5, 0, 0)
+    local _, raised = mergedEnds({ a, pt(0, 3, 1), b }, "both")
+    expectEqual(raised.edges, 6, "raised loop in both directions")
+    expectShape(raised, "loop/1/back", { at(0, 1), at(-1.5, 0), at(0, 0) })
+    expectShape(raised, "loop/2/back", { at(0, 0), at(1.5, 0), at(0, 1) })
+    -- This sample is more than two metres from a, but within the junction's limits.
+    local _, stub = mergedEnds({ a, pt(0.5, 2, 1), b }, "forward")
+    expectEqual(stub.edges, 1, "only stem at rise limit")
+    expectShape(stub, "stem", { at(-50, 0), at(0, 0) })
+end)
+
+--- Choose the farthest eligible interior sample relative to the resolved node.
+case("a merged loop splits at its farthest sample", function()
+    local _, report = mergedEnds({ pt(-1.5, 0, 0), pt(-1, 0, 6), pt(0, 0, 20), pt(1.5, 0, 0) }, "forward")
+    expectShape(report, "loop/1", { at(0, 0), at(-1.5, 0), at(-1, 6), at(0, 20) })
+end)
+
 case("closed ring splits into at least two edges and routes around the loop", function()
     local ringPoints = { pt(0, 0, 0), pt(20, 0, 0), pt(20, 0, 10), pt(0, 0, 10), pt(0, 0, 0) }
     local roads = { { id = "ring", points = ringPoints, width = 6, height = 10, closed = true } }

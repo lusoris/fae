@@ -9,7 +9,7 @@ local Haul = dofile(arg[4])
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
 local case, equal = Spec.case, Spec.expectEqual
 
---- Set the contract quantity before claiming.
+--- Create a claimed job with the requested quantity and sampling options.
 local function fixture(options, quantity)
     local w = { board = Board.new(), ledger = assert(Receipts.new("test")), logs = {}, chain = "a|b" }
     w.job = assert(Board.add(w.board, { id = "j", source = "Farm", destination = "Mill",
@@ -152,6 +152,21 @@ case("finishing allows half a litre of rounding", function()
     sample(w, 0.5, nil, 7999.5)
     flush(w)
     check(w, "finished", 0.5, 7999.5)
+end)
+
+--- An overfilled trailer can leave a rounded remainder just above the strict custody cap.
+case("fractional unloads preserve custody after overfill", function()
+    for _, amount in ipairs({ 1281.04, 1281.05 }) do -- bound: two adjacent centilitre readings
+        local w = fixture(nil, 15249.56)
+        load(w, 16000)
+        sample(w, 16000, nil, 0)
+        sample(w, 16000 - amount, nil, amount)
+        flush(w)
+        local custody = assert(Board.custody(w.board, "j"))
+        equal(custody.delivered, entries(w)[2].quantity, "delivery accepted for " .. amount)
+        assert(custody.loaded + custody.delivered <= w.job.quantity, "strict sum")
+        assert(math.abs(custody.loaded - (w.job.quantity - amount)) < 1e-9, "capped remainder")
+    end
 end)
 
 case("a partial unload leaves the rest aboard", function()
@@ -351,6 +366,34 @@ case("cargo before claim and remote changes never count as loads", function()
     equal(#entries(w), 1, "source only")
     equal(Haul.carried(w.haul, w.job, 6000), 1000, "origin")
     check(w, "active", 1000, 0)
+end)
+
+--- Closing the Farm load does not establish a baseline at the Mill.
+case("a gap after an open load requires a destination baseline", function()
+    local w = fixture()
+    sample(w, 0, 9000)
+    sample(w, 7000, 2000)
+    sample(w, 5000, nil, 2000, false, 2)
+    flush(w)
+    equal(#entries(w), 1, "only the Farm load")
+    equal(entries(w)[1].kind, "load", "load retained")
+    check(w, "active", 7000, 0)
+    equal(#w.logs, 2, "one receipt and one gap")
+    equal(w.logs[2], "FAE: cargo changed between readings, not counted: -2000 l", "gap log")
+    sample(w, 4500, nil, 2500)
+    flush(w)
+    equal(entries(w)[2].quantity, 500, "next unload uses the Mill baseline")
+end)
+
+--- The same station can confirm a reversal even after a long interval.
+case("an open load can reverse at the same source after a gap", function()
+    local w = fixture()
+    sample(w, 0, 9000)
+    sample(w, 7000, 2000)
+    sample(w, 5000, 4000, nil, false, 2)
+    flush(w)
+    equal(entries(w)[2].kind, "giveBack", "confirmed reversal")
+    check(w, "active", 5000, 0)
 end)
 
 case("a gap without a matching baseline skips the change and rebases once", function()

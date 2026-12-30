@@ -14,6 +14,8 @@ IMPORT = lua_spec.ROOT / "lua" / "fae" / "RoadImport.lua"
 
 # Each mutant plants one defect in RoadImport.lua the spec must catch: (name, original text, replacement).
 IMPORT_MUTANTS = (
+    ("merged loop dropped", "from == to and loopSplit(piece, from.first, cfg)", "false"),
+    ("loop measured from road end", "loopSplit(piece, from.first, cfg)", "loopSplit(piece, piece[1], cfg)"),
     ("width omitted", "clearanceText(info.width)", '"-"'),
     ("height omitted", "clearanceText(info.height)", '"-"'),
     (
@@ -240,6 +242,8 @@ IMPORT_LUA54_MUTANTS = (
 
 # The spec case each planted defect must fail.
 IMPORT_CASES = {
+    "merged loop dropped": "a loop whose ends merge into the stem keeps both legs",
+    "loop measured from road end": "a merged loop above rise survives while a stub inside both limits disappears",
     "width omitted": "fingerprint tracks parsed width and height including missing attributes",
     "height omitted": "fingerprint tracks parsed width and height including missing attributes",
     "discard node labels after counting components":

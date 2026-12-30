@@ -2714,6 +2714,27 @@ case("start during a settling load starts the job and goes no further, dialog an
     end
 end)
 
+--- A stale Start click must refresh the dialog before a separate click can finish the job.
+case("a load settles while the dialog still shows Start", function()
+    local w = settlingLoad(false)
+    local dialog, board = assert(w.gui.current), w.mod.state.view.board
+    w.mod:update(2000)
+    expectEqual(Board.get(board, "j").state, "active", "load started job")
+    expectEqual(dialog.actButton.text, "<fae_button_start>", "caption stays put")
+    sampleAt(w, -200, 30)
+    -- Reload need not fire a selection callback. Refresh must store the new step on its own.
+    dialog.jobList:setDelegate(nil)
+    dialog:onClickAct()
+    expectEqual(Board.get(board, "j").state, "active", "stale Start must not finish")
+    expectHaul(w, 25, 0, 1)
+    expectEqual(dialog.jobList.cells[1].attributes.state.text, "<fae_state_active>", "row refreshed")
+    expectEqual(dialog.actButton.text, "<fae_button_finish>", "Finish now displayed")
+    expectEqual(dialog.messageText.text, "", "no refusal")
+    dialog:onClickAct()
+    expectEqual(Board.get(board, "j").state, "finished", "explicit Finish")
+    expectHaul(w, 30, 0, 2)
+end)
+
 case("finish during the final settle", function()
     local w, board = finalSettle(true)
     press(w, "FAE_BOARD_ACT")
@@ -4875,6 +4896,28 @@ case("client add act release and clear each wait for a server board", function()
     expectEqual(#Board.list(view.board), 1, "pending clear")
     publish(w)
     expectEqual(#dialog.jobList.cells, 0, "cleared")
+end)
+
+--- Change the mirror behind the selected row to exercise the guard before any request is sent.
+case("a client sends only the step displayed after selection", function()
+    local w = clientWorld()
+    seedJobs({ mod = w.server }, 2)
+    local server = w.server.state.view.board
+    local epoch = assert(Board.claim(server, "job-1", "driver"))
+    assert(Board.start(server, "job-1", "driver", epoch))
+    assert(Board.claim(server, "job-2", "driver"))
+    w.mod:update(16)
+    request(w, "hello")
+    press(w, "FAE_BOARD_TOGGLE")
+    local dialog = assert(w.gui.current)
+    expectEqual(dialog.actButton.text, "<fae_button_finish>", "initial step")
+    dialog.jobList:selectIndex(2)
+    expectEqual(dialog.actButton.text, "<fae_button_start>", "selected step")
+    local mirror = w.mod.state.view.board
+    assert(Board.start(mirror, "job-2", "driver", Board.get(mirror, "job-2").claimEpoch))
+    dialog:onClickAct()
+    expectEqual(#w.queue, 0, "no stale request")
+    expectEqual(dialog.actButton.text, "<fae_button_finish>", "updated mirror step")
 end)
 
 case("a client board action never flushes", function()
