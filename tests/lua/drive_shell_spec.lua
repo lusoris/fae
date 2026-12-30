@@ -821,7 +821,7 @@ case("a gap preserves clearance and no route logs once per size and trip", funct
     local vehicle = rig(w, 6.36, 3.9)
     w.vehicle = vehicle
     tick(w)
-    local line = "FAE: no road route for a vehicle 6.4 m wide and 3.9 m high"
+    local line = "FAE: no road route found (vehicle 6.4 m wide and 3.9 m high)"
     equal(lines(w)[3], "fae_drive_no_route", "too wide")
     equal(lines(w)[2], "direct 0", "bearing retained")
     equal(w.shell.trip.report.metres, 180, "distance retained")
@@ -836,7 +836,7 @@ case("a gap preserves clearance and no route logs once per size and trip", funct
     equal(lines(w)[3], "fae_drive_no_route", "last size retained")
     vehicle.getAIAgentSize, vehicle.size, size.width = read, size, 6.6
     tick(w, 0.5)
-    equal(logCount(w, "FAE: no road route for a vehicle 6.6 m wide and 3.9 m high"), 1, "new size")
+    equal(logCount(w, "FAE: no road route found (vehicle 6.6 m wide and 3.9 m high)"), 1, "new size")
     size.width = 6.36
     tick(w, 0.5)
     equal(logCount(w, line), 1, "same size suppressed")
@@ -923,10 +923,11 @@ case("road removal on the route replans on the check tick while off-route edits 
     w.order = { 1, 2, 3, 4, 5, 6, 8 }
     tick(w, 10)
     equal(lines(w)[1], beforeLine, "steady across second off-route edit")
-    -- Switch leg by recording load: newest network (straight Farm->Mill) is used and first graph releases.
-    priorLoad(w, 100)
-    w.litres, w.position.z = 100, -210
+    -- Switch leg with a counted load: newest network (straight Farm->Mill) is used and first graph releases.
+    w.position.z = -210
     tick(w, 0.5)
+    w.litres, w.farm.stock = 100, 225
+    for _ = 1, 5 do tick(w, 0.5) end -- bound: one change and two seconds to settle
     equal(lines(w)[2], "fae_drive_straight", "next leg uses newest straight shortcut")
     beforeRoute = nil
     collectgarbage("collect")

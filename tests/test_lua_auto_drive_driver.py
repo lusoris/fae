@@ -10,6 +10,8 @@ SOURCE = lua_spec.ROOT / "lua" / "fae"
 DRIVER = SOURCE / "AutoDriveDriver.lua"
 
 DEFECTS = (
+    ("other selections not removed", "state:toggleFillTypeSelection(id)", "",
+     "only the requested crop stays selected until stop"),
     ("blind stop", 'if type(active) ~= "boolean" then return false end', "",
      "unknown activity cannot authorize a stop"),
     ("no distance limit", "40 * 40", "math.huge", "missing distant or identical markers refuse"),

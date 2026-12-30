@@ -419,6 +419,9 @@ because the ledger holds one cargo name per job (`lua/fae/Receipts.lua`).
   or when the heading is missing, zero or non-finite. The station approach
   does not count towards the 30 m.
 
+  If a bend is less than 30 m ahead, the next route edge can win the
+  match. Its heading can leave the driver without a `Turn around` warning.
+
   On a two-way road, the first plan starts in the direction the driver
   faces, even if the route then turns back. Once a route exists, turning
   against it on the same stretch keeps the route and the `driving` status.
@@ -431,8 +434,8 @@ because the ledger holds one cargo name per job (`lua/fae/Receipts.lua`).
   not been tried in the game yet.
 - **Cargo on line 1.** At pickup, `%s l left to load` shows
   `max(0, quantity - delivered - carried)`. During delivery and unloading,
-  `%s l aboard` shows the smaller of the recorded balance and the measured
-  cargo on the vehicle. Both amounts round to whole litres
+  `%s l aboard` shows the job cargo attributed to the vehicles present,
+  capped by the recorded balance. Both amounts round to whole litres
   (`lua/fae/Haul.lua`, `lua/fae/JobDrive.lua`).
 - **Timers:** `10` s road-spline fingerprint check (`shell.roads = shell.now + 10`,
   plus a check before planning after an idle period), `10` s station list
@@ -479,9 +482,9 @@ cargo" below is the resolved engine name:
 Every `0.5` s while a guided job has a tracked vehicle
 (`lua/fae/DriveShell.lua`), `GameCargo.carried` (`lua/fae/GameCargo.lua`) reads
 the root vehicle and every distinct vehicle in `getChildVehicles()`, summing
-fill levels (`byCargo`) and free capacities (`free`) for the resolved cargo
-name and
-checking whether any vehicle in the chain has
+fill levels (`byCargo`) and free capacities (`free`). It records the
+resolved cargo's litres by vehicle ID in `holds` and checks whether any
+vehicle in the chain has
 `getDischargeState() == Dischargeable.DISCHARGE_STATE_GROUND`. When horizontal
 distance to the matched `source` or `destination` is at most `60` m
 (`reachable` in `lua/fae/DriveShell.lua`), `GameCargo.stock` sums
@@ -552,6 +555,19 @@ unload. The reported `onCarrier` remains `max(0, loaded - delivered)`.
 Replaying the readings rebuilds `aboard` without a new save field. This
 handling of accumulated differences has not been tried in the game.
 
+Within a session, `Haul` credits each vehicle ID with its gain on a counted
+load. An unload or return debits the vehicles that lost cargo. If any loss
+exceeds that vehicle's share by more than the tolerance (normally 1 l),
+FAE refuses the transfer without a receipt.
+Changing tractors, uncoupling, claiming again and handing control to a
+helper leave the shares in place. Finished and removed jobs lose them.
+
+The save contains no vehicle shares. For a job with an open balance,
+FAE waits for the first nonempty reading after reload and allocates the
+balance once in vehicle ID order. Each vehicle gets at most what it holds.
+This can credit a replacement trailer or leave some balance unassigned.
+Vehicle tracking has not been tried in the game yet.
+
 After a new claim, **Start** can confirm the previous cargo amounts and
 carrier even when neither station resolves. This confirmation writes no
 receipt and counts no litres. A later counted unload uses the existing
@@ -561,7 +577,8 @@ ledger balance and can finish the job as usual.
 
 Stopping an unload for `2.0` s (`settle`) or leaving `60` m records the partial
 `unload` receipt and advances `delivered` (`lua/fae/Haul.lua`). `Haul.carried`
-limits guidance cargo to `min(totals.onCarrier, vehicleLitres)`. While that
+sums the smaller of the attributed and measured litres for each present
+vehicle and caps the result at `totals.onCarrier`. While that
 counted cargo aboard remains above `0.5` l (`TOLERANCE` in
 `lua/fae/JobDrive.lua`) and `quantity - delivered > 0.5` l, `JobDrive` keeps
 targeting `destination`; once `carried <= 0.5` l with cargo still needed,
@@ -587,7 +604,7 @@ until the next counted receipt on that trip or a trip reset
 | --- | --- | --- |
 | `fae_haul_ground` | `Tipped on the ground: not counted` | During an `unload` or `giveBack`, a vehicle in the chain reported `Dischargeable.DISCHARGE_STATE_GROUND` (`lua/fae/GameCargo.lua`). Writes no receipt and changes no custody (`lua/fae/Haul.lua`). |
 | `fae_haul_disputed` | `Amounts disagree: not counted` | Both carrier and station stock were read, and their changes differed by more than `1.0` l (`tolerance`). Recorded in the ledger as `state = "mismatch"` (`quantity = 0`) without updating job custody (`lua/fae/Receipts.lua`, `lua/fae/Haul.lua`). |
-| `fae_haul_refused` | `Transfer not counted` | `Receipts.nextId` or `Receipts.record` refused the transfer. |
+| `fae_haul_refused` | `Transfer not counted` | A vehicle lost more than its share plus the tolerance or the ledger refused the transfer. |
 
 FAE refuses an `unload` or `giveBack` whose quantity exceeds `aboard` by
 more than the tolerance (normally 1 l). This can happen when unloading
@@ -647,6 +664,10 @@ different. AutoDrive vehicles can use direct guidance without AI road splines.
 After the board grants the claim, FAE disables handoff to another helper,
 selects pickup and delivery, clears both automatic targets, sets the fill type
 and selection, and requests exactly `trips` loops starting at zero completed.
+The selection setter adds missing types. FAE copies the live list before
+removing other types and checks the active type and the single remaining
+selection before calling `StartDriving`. If this fails, FAE tries to restore
+the old settings without starting the vehicle.
 It verifies activation, mode, both markers and fill type immediately. If the
 active order differs at start, FAE stops it. A later change, including marker
 rotation, blocks the trip and triggers a stop. A player stop ends the trip
@@ -654,10 +675,10 @@ once FAE sees AutoDrive inactive. FAE leaves any subsequent run alone.
 
 FAE clears helper handoff again before stopping AutoDrive. It retries a stop
 until it can confirm inactivity. On the first inactive reading it
-tries to restore the previous mode, fill type, loop count and helper handoff
-setting where the values still match its own writes. It leaves player edits
-intact. It does not restore markers, automatic targets, the selected list or
-completed loops. The integration has not run in the game yet. Marker distance
+tries to restore the previous mode, fill type, crop selection, loop count
+and helper handoff setting where the values still match its own writes.
+It does not restore markers, automatic targets or completed loops.
+The integration has not run in the game yet. Marker distance
 and loading order at the trigger need verification. AutoDrive may load more
 than the job still needs.
 
@@ -715,7 +736,8 @@ dialog refuses with `fae_shared_taken` (`lua/fae/SharedBoard.lua`);
   (a missing function adds nothing), so a fuel tank never counts
   (`lua/fae/GameCargo.lua`). After flushing, `AutoShell` reads the plan again,
   checks the same job, claimant and epoch and requires positive capacity.
-  It uses the latest available capacity and delivered amount when it sets
+  A failed sample during that flush returns `fae_auto_check` before any
+  driver check or claim transfer. FAE uses the fresh capacity when it sets
   `trips = max(1, ceil((quantity - delivered) / totalCapacity))`. The
   native `LOAD_AND_DELIVER` job loops when `trips > 1` (`lua/fae/AutoShell.lua`,
   `lua/fae/HelperDriver.lua`).
@@ -730,8 +752,13 @@ dialog refuses with `fae_shared_taken` (`lua/fae/SharedBoard.lua`);
 
 If `LOAD_AND_DELIVER` fails validation, for example because the source is
 empty, FAE tries `DELIVER` once if the handover sample shows a positive
-amount of recorded job cargo aboard. A failed reading, an empty vehicle
-or a failure before validation leaves the original check unchanged.
+amount of recorded job cargo aboard and a fresh check finds at least one
+unloadable unit. Every unit named by a discharge node must hold a positive
+amount of the job crop. `GameCargo.canDeliver` reads each vehicle's
+`getDischargeNodeByIndex` until nil, within 100 calls per vehicle. Vehicles
+without that method contribute no units. Fuel and other consumables without
+a discharge node are ignored. Empty units, other cargo, incomplete reads
+and errors leave the original loading refusal in place.
 The delivery uses the same vehicle, farm and destination. It runs once,
 with looping off when the parameter exists. If the second job is unavailable,
 raises an error or fails validation, FAE keeps the original refusal.
@@ -816,6 +843,10 @@ client may send:
   `claimEpoch` to match what the client saw.
 - **`clear`**: asks the host to run `removeFinished` across all `finished`
   jobs.
+
+The host also advances the board revision when loaded litres, delivered
+litres or the carrier ID changes under the same claim. These progress
+updates have not been tried in the game yet.
 
 `cancel` and `handOff` cannot be requested by a joined client
 (`lua/fae/SharedBoard.lua`). Submitting a request on a client only transmits it
@@ -1051,6 +1082,11 @@ For a job step or **Hand back**, `BoardDialog` passes the ID from the selected
 row to `FaeMod`, which finds its current position before acting. If the ID
 has disappeared, the action stops with `fae_reason_no_job` and the rows
 refresh. **Remove finished** still applies to all finished jobs.
+After a refresh, the dialog tries to follow the selected ID. If the ID
+is gone, the list keeps its own index. If the job moved and the list
+cannot select it, job steps and **Hand back** report `fae_reason_no_job`
+until a new selection. The guarded `setSelectedIndex` call is unconfirmed
+in public documentation and has not been tried in the game yet.
 
 ### Fallback text board (while open)
 
@@ -1147,7 +1183,7 @@ cannot start a forged log line.
 | `FAE: guidance <phase> <place>, <metres> m` | Guidance entered a new phase for `<place>` (`lua/fae/DriveShell.lua`). |
 | `FAE: vehicle size unavailable, using 3 m wide and 4 m high` | FAE has no valid size for this vehicle on this trip. |
 | `FAE: vehicle size unavailable, keeping the last size` | A read failed. FAE kept the last size for this vehicle. |
-| `FAE: no road route for a vehicle 6.4 m wide and 3.9 m high` | FAE logs the size once per size and trip. |
+| `FAE: no road route found (vehicle 6.4 m wide and 3.9 m high)` | FAE logs the size once per size and trip. |
 | `FAE: leg to Farm Silo: planned 702 m, driven 731 m` | FAE logs the first plan and measured distance on arrival. |
 | `FAE: leg to Farm Silo: no road route, driven 731 m` | The leg began with direct guidance alone. |
 | `FAE: PlaceableHotspot.setPlaceable is missing in this game version, the guidance marker is off` | No owner setter. |
@@ -1164,7 +1200,7 @@ cannot start a forged log line.
 | `FAE: AutoDriveDriver is not loaded, using the native helper only` | `AutoDriveDriver` was absent when setting up the board; only `HelperDriver` is registered (`lua/fae/FaeMod.lua`). |
 | `FAE: the hired helper is off: <reason>` | `AutoShell.new` refused setup or `Handover.restore` failed at load (`lua/fae/FaeMod.lua`). |
 | `FAE: <driver> refused: <reason>` | Once per refused check, including the last driver. See AutoDrive above. |
-| `FAE: native helper delivers the cargo aboard, the source gave: <message>` | FAE started a single delivery. |
+| `FAE: native helper delivers the cargo aboard, loading was refused: <message>` | FAE started a single delivery. |
 | `FAE: helper stop failed, retrying` | The active helper driver’s `stop` failed; `Handover` entered `stopping` and retries on each tick (`lua/fae/Handover.lua`). |
 | `FAE: the board network: <reason>` | Network event setup, transport or validation diagnostic (logged once per distinct line, `lua/fae/FaeMod.lua`, `lua/fae/BoardEvents.lua`). |
 | `FAE: the host sent no job board` | A joined client exhausted all `24` `"hello"` attempts without receiving a board (`lua/fae/FaeMod.lua`). |

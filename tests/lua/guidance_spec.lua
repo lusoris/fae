@@ -22,10 +22,15 @@ end
 --- Fail unless `actual` lies within `eps` (default 1e-6) of `expected`.
 local function expectClose(actual, expected, what, eps)
     local limit = eps or 1e-6
-    if type(actual) ~= "number" or math.abs(actual - expected) > limit then
+    if type(actual) ~= "number" or not (math.abs(actual - expected) <= limit) then
         error(what .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual), 2)
     end
 end
+
+--- Unordered values must fail even when the expected distance is zero.
+case("distance comparison rejects NaN", function()
+    expectEqual(pcall(expectClose, 0 / 0, 0, "distance"), false, "NaN accepted")
+end)
 
 --- Build a RoadGraph and straight two-point shapes from `nodes` and `edges` lists.
 local function buildNetwork(nodes, edges, customShapes)

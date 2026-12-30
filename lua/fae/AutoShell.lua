@@ -4,7 +4,7 @@
 --- Follow the guided job across manual and helper claims. Load JobBoard, DriveShell and Handover first.
 -- Recheck the guided claim and capacity after flushing before calculating the helper's trip count.
 -- Keep sampling for up to three seconds after the helper ends so a final transfer can settle.
--- Pass the counted cargo aboard after the player's final sample to the driver, or nil if unknown.
+-- Refuse a missing handover sample. Only fresh capacity and counted cargo reach a driver. Untested in game.
 -- Driving text uses fae_auto_driving for native and fae_auto_driving_<name> for other drivers.
 -- source() defines FaeAutoShell and dofile also returns it.
 
@@ -138,7 +138,7 @@ function AutoShell.toggle(auto, shell, claimant, vehicle)
         or (current and (current.job ~= trip.job or current.epoch ~= trip.epoch)) then
         return notice(auto, AUTO .. "job", job)
     end
-    if not current or current.capacity <= 0 then return notice(auto, AUTO .. "check") end
+    if aboard == nil or not current or current.capacity <= 0 then return notice(auto, AUTO .. "check") end
     trip = current
     local plan = { vehicle = vehicle, source = trip.source, destination = trip.destination, cargo = trip.cargo,
         aboard = aboard, trips = math.max(1, math.ceil((job.quantity - job.delivered) / trip.capacity)) }

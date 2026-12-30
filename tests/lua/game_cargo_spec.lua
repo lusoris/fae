@@ -358,6 +358,48 @@ case("tractor and two trailers count each vehicle once and skip pallets without 
     expectEqual(result.free.OATS, 7, "oats space")
 end)
 
+--- Count the requested crop independently of unit order and duplicate child references.
+case("holds separate wanted litres by vehicle", function()
+    local a = trailer({ { 120, WHEAT, 1 }, { 10, OATS, 0 }, { 80, WHEAT, 0 } }, "a")
+    local b = trailer({ { 300, WHEAT, 0 } }, "b")
+    local seen = assert(Cargo.carried(tractor({ b, a, b }), game(), "WHEAT"))
+    expectEqual(type(seen.holds), "table", "vehicle holds")
+    expectEqual(seen.holds.a, 200, "two units")
+    expectEqual(seen.holds.b, 300, "other trailer")
+    expectEqual(seen.holds.tractor, 0, "empty vehicle")
+end)
+
+--- Enumerate discharge nodes independently of fuel and other fill units.
+local function discharge(level, index, unit)
+    return {
+        getDischargeNodeByIndex = function(_, i) if i == 1 then return { fillUnitIndex = unit or 2 } end end,
+        getFillUnitFillLevel = function(_, i) return i == 2 and level or 0 end,
+        getFillUnitFillType = function(_, i) return i == 2 and index or OATS end,
+    }
+end
+
+--- Fallback needs at least one discharge unit and every one must qualify.
+case("delivery checks every discharge unit for cargo", function()
+    local full = discharge(1, WHEAT)
+    expectEqual(Cargo.canDeliver(tractor({ full }), WHEAT), true, "full trailer")
+    assert(not Cargo.canDeliver(tractor({}), WHEAT), "no nodes")
+    assert(not Cargo.canDeliver(tractor({ full, discharge(0, WHEAT) }), WHEAT), "empty unit accepted")
+    assert(not Cargo.canDeliver(tractor({ full, discharge(1, OATS) }), WHEAT), "other crop accepted")
+    assert(not Cargo.canDeliver(tractor({ full, discharge(1, WHEAT, -1) }), WHEAT), "bad unit index")
+    assert(not Cargo.canDeliver(tractor({ full, { getDischargeNodeByIndex = broken } }), WHEAT), "read failure")
+    -- A second node on the same trailer points to the empty first unit.
+    function full:getDischargeNodeByIndex(i)
+        if i <= 2 then return { fillUnitIndex = 3 - i } end
+    end
+    assert(not Cargo.canDeliver(tractor({ full }), WHEAT), "second node ignored")
+    -- Never infer completeness when the bounded scan finds no terminator.
+    function full:getDischargeNodeByIndex(i)
+        assert(i <= 100, "node limit exceeded")
+        return { fillUnitIndex = 2 }
+    end
+    assert(not Cargo.canDeliver(tractor({ full }), WHEAT), "unterminated nodes")
+end)
+
 case("chain sorts distinct ids and ground follows any counted vehicle", function()
     local a = trailer({}, "z", constant(7))
     local b = trailer({}, "b", constant(3))

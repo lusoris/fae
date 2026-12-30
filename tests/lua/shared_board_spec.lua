@@ -68,6 +68,26 @@ case("refresh remembers ordered job fields and touches once per changed board", 
     check(10, "order of equal states")
 end)
 
+--- Change just one custody field between snapshots.
+local function progress(field, value)
+    local s, job = fixture()
+    local epoch = assert(Board.claim(s.board, job.id, "player"))
+    assert(Board.recordCustody(s.board, job.id, "player", epoch, { loaded = 5, carrier = "a", delivered = 1 }))
+    equal(Shared.refresh(s), 1, "initial custody")
+    job[field] = value
+    equal(Shared.refresh(s), 2, field .. " revision")
+    equal(Shared.refresh(s), 2, field .. " unchanged")
+end
+
+--- A partial load changes the revision without a state transition.
+case("refresh publishes loaded litres", function() progress("loaded", 6) end)
+
+--- Delivered litres can change under the same claim.
+case("refresh publishes delivered litres", function() progress("delivered", 2) end)
+
+--- A new tractor can carry the same quantity.
+case("refresh publishes the carrier", function() progress("carrier", "b") end)
+
 case("refresh checks the last job and refuses a change past the last revision", function()
     local s = fixture(Board.MAX_JOBS)
     refused(bad, Shared.refresh({}))

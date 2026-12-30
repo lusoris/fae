@@ -11,6 +11,8 @@ AUTO = SOURCE / "AutoShell.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("old capacity accepted", "aboard == nil or ", "",
+     "failed handoff reading refuses the old capacity"),
     ("stale custody instead of fresh cargo", "aboard = aboard", "aboard = job.loaded",
      "the handover uses freshly measured job cargo only"),
     ("missing cargo in driver plan", "aboard = aboard, ", "",

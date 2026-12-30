@@ -11,6 +11,8 @@ DRIVER = SOURCE / "HelperDriver.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("fresh reading ignored", "engine.canDeliver(vehicle, cargo) ~= true", "false",
+     "delivery refuses a second crop"),
     ("delivery tried first with cargo", 'create(engine.types, "LOAD_AND_DELIVER", vehicle)',
      'create(engine.types, plan.aboard and "DELIVER" or "LOAD_AND_DELIVER", vehicle)',
      "only a refused load with cargo aboard starts a single delivery"),
@@ -55,7 +57,8 @@ class HelperDriverSpecTest(lua_spec.LuaSpecCase):
     """Run on installed 5.1 runtimes and exercise the mutations on the first runtime."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "helper_driver_spec.lua"
-    MODULES = (SOURCE / "JobLifecycle.lua", SOURCE / "JobBoard.lua", SOURCE / "Handover.lua", DRIVER)
+    MODULES = (SOURCE / "JobLifecycle.lua", SOURCE / "JobBoard.lua", SOURCE / "Handover.lua", DRIVER,
+               SOURCE / "GameCargo.lua")
     MUTATED = DRIVER
     MUTANTS = tuple((name, old, new) for name, old, new, _ in DEFECTS)  # bound: declared defects
     MUTANT_CASES = {name: case for name, _, _, case in DEFECTS}  # bound: declared defects

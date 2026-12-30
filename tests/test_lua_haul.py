@@ -11,6 +11,12 @@ HAUL = SOURCE / "Haul.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("attribution ignored", "math.min(assigned[id] or 0, held)", "held",
+     "replacement trailer cannot spend the original load"),
+    ("foreign unload accepted", "loss > (assigned[id] or 0) + haul.tolerance", "false",
+     "each trailer covers its own unload and return"),
+    ("rounding refused", "(assigned[id] or 0) + haul.tolerance", "(assigned[id] or 0)",
+     "two uneven loads unload in one go despite rounding"),
     ("gap ignored", "seconds > haul.gap", "false",
      "a gap without a matching baseline skips the change and rebases once"),
     ("borrowed stock", "source = station(reading.source)", "source = reading.source",
@@ -33,7 +39,7 @@ DEFECTS = (
      "unload completing a claimed job starts and finishes it"),
     ("custody not capped", "entry.carrierAfter, job.quantity - delivered", "entry.carrierAfter",
      "overfill caps custody only"),
-    ("preclaim cargo counted", "math.min(totals.onCarrier, litres)", "litres",
+    ("preclaim cargo counted", "math.min(totals.onCarrier, litres, aboard)", "litres",
      "cargo before claim and remote changes never count as loads"),
     ("epoch ignored", " or haul.epoch ~= job.claimEpoch", "",
      "fresh claim resets pending measurements and refreshes custody before start"),

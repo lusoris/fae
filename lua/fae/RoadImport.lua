@@ -30,7 +30,8 @@
 -- never chains. An open road's end near the interior of another road splits it there (T junction) unless it is
 -- already near one of its ends. The same limits apply to an end meeting its own road, but only interior points
 -- more than `join` metres away along the road qualify. The nearest qualifying projection wins, so a tight hairpin
--- can form a junction too. Ends near each other on the same road keep the loop rule below.
+-- can form a junction too. Only matched end indices are sorted and visited when collecting the splits.
+-- Ends near each other on the same road keep the loop rule below.
 -- Two roads that only cross without an end nearby, or pass over each other with a height difference above
 -- `rise`, get no node. Closed splines (and open loops whose ends merge while an interior point lies outside the node)
 -- are split at an interior sample into at least two edges because `RoadGraph.addEdge` refuses an edge from a node to
@@ -711,11 +712,14 @@ local function splitAllRoads(roads, cfg)
                 stamp = stamp + 1
                 scanSegmentSplits(road, rIndex, seg, endGrid, ends, cfg, best, seen, stamp)
             end
-            for eIndex = 1, #ends do -- bound: #ends <= 2 * RoadImport.MAX_ROADS
-                if best[eIndex] ~= nil then
-                    splits[#splits + 1] = best[eIndex]
-                    selfMeeting = selfMeeting or best[eIndex].own
-                end
+            local indices = {}
+            for index in pairs(best) do -- bound: at most two ends per road
+                indices[#indices + 1] = index
+            end
+            table.sort(indices)
+            for _, index in ipairs(indices) do -- bound: populated ends <= 2 * RoadImport.MAX_ROADS
+                splits[#splits + 1] = best[index]
+                selfMeeting = selfMeeting or best[index].own
             end
         end
         local ok, reason = ensureLoopSplit(road, splits, cfg)

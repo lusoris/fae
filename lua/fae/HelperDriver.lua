@@ -3,7 +3,8 @@
 
 --- Native helper adapter for Handover. GIANTS script documentation v1.20.0.0.
 -- Plans give the vehicle, station ids, cargo name, trips and optional counted litres aboard.
--- Only after LOAD_AND_DELIVER fails validation with cargo aboard, try DELIVER once without looping.
+-- After LOAD_AND_DELIVER fails validation with counted cargo aboard, try DELIVER once without looping
+-- only when engine.canDeliver confirms every discharge unit holds the job crop and at least one exists.
 -- Keep the original refusal if that fails. Starting DELIVER through this mod is untried in the game.
 -- engine.now() counts seconds. engine.log receives the loading refusal when a delivery starts.
 -- Run 5 (FS25 1.26.0.0, 2026-12-30, normal map, single player): with looping off, the helper made
@@ -35,7 +36,9 @@ local function create(types, name, vehicle)
     return job
 end
 
-local function deliver(engine, vehicle, farm, destination)
+--- Read the chain after loading validation. A missing or failed read keeps the loading refusal.
+local function deliver(engine, vehicle, farm, destination, cargo)
+    if engine.canDeliver(vehicle, cargo) ~= true then return nil end
     local job = create(engine.types, "DELIVER", vehicle)
     job:applyCurrentState(vehicle, engine.mission, farm, false)
     job.vehicleParameter:setVehicle(vehicle)
@@ -45,6 +48,7 @@ local function deliver(engine, vehicle, farm, destination)
     if job:validate(farm) == true then return job end
 end
 
+--- Validate loading first and retain its message if delivery is unavailable.
 local function prepare(engine, plan)
     local vehicle = plan.vehicle
     available(engine, vehicle)
@@ -68,12 +72,12 @@ local function prepare(engine, plan)
     if valid ~= true then
         local aboard, delivery = plan.aboard
         if type(aboard) == "number" and aboard > 0 and aboard < math.huge then
-            delivery = guarded(nil, deliver, engine, vehicle, farm, destination)
+            delivery = guarded(nil, deliver, engine, vehicle, farm, destination, cargo)
         end
         local reason = type(message) == "string" and message or "invalid helper job"
         if not delivery then return nil, reason, type(message) == "string" and message or nil end
         trip.job, trip.aboard = delivery, aboard
-        trip.logLine = "FAE: native helper delivers the cargo aboard, the source gave: " .. reason
+        trip.logLine = "FAE: native helper delivers the cargo aboard, loading was refused: " .. reason
     end
     return trip
 end

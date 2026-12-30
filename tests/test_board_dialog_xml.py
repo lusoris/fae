@@ -22,7 +22,7 @@ STOCK_BUTTON_ACTIONS = {
     "buttonActivate": "MENU_ACTIVATE",
     "buttonBack": "MENU_BACK",
 }
-INTERNAL_FIELDS = frozenset({"items", "name"})
+INTERNAL_FIELDS = frozenset({"items", "name", "refreshing", "selectionBlocked"})
 
 
 def strip_lua_comments(source: str) -> str:

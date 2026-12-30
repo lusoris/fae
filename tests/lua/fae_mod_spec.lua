@@ -1980,6 +1980,53 @@ case("dialog actions follow the displayed job when an earlier row disappears", f
     end
 end)
 
+--- Remove A with B selected and C following it, then refresh while the dialog is open.
+local function shiftedList(setter)
+    local w = newWorld()
+    start(w)
+    seedJobs(w, 3)
+    local view = w.mod.state.view
+    for _ = 1, 3 do -- bound: claim, start, finish A
+        assert(View.act(view))
+    end
+    press(w, "FAE_BOARD_TOGGLE")
+    local dialog = assert(w.gui.current)
+    local list = dialog.jobList
+    list:selectIndex(2)
+    if setter == "working" then list.setSelectedIndex = list.selectIndex end
+    -- Ignore or reject an unconfirmed list method.
+    if setter == "ignored" then list.setSelectedIndex = function() end end
+    -- Simulate a binding error.
+    if setter == "raises" then list.setSelectedIndex = function() error("unknown method") end end
+    expectEqual(View.clear(view), 1, "removed A")
+    dialog:refresh()
+    return dialog, view.board
+end
+
+--- Restore the highlighted id before the next action.
+case("refresh follows the selected job to its new row", function()
+    local dialog, board = shiftedList("working")
+    expectEqual(dialog.jobList.selectedIndex, 1, "B remains selected")
+    dialog:onClickAct()
+    expectEqual(Board.get(board, "job-2").state, "claimed", "B claimed")
+    expectEqual(Board.get(board, "job-3").state, "open", "C untouched")
+end)
+
+--- Programmatic reload callbacks must never unlock an unintended action.
+case("failed selection restoration blocks actions until reselection", function()
+    for _, method in ipairs({ "missing", "ignored", "raises" }) do -- bound: three failed bindings
+        local dialog, board = shiftedList(method)
+        dialog:onClickAct()
+        expectEqual(Board.get(board, "job-3").state, "open", method .. " keeps C untouched")
+        expectEqual(dialog.messageText.text, "<fae_reason_no_job>", "selection refusal")
+        dialog:onClickRelease()
+        expectEqual(dialog.messageText.text, "<fae_reason_no_job>", "still blocked")
+        dialog.jobList:selectIndex(1)
+        dialog:onClickAct()
+        expectEqual(Board.get(board, "job-2").state, "claimed", "new selection accepted")
+    end
+end)
+
 case("a vanished dialog job refuses both actions and refreshes the rows", function()
     for _, button in ipairs({ "onClickAct", "onClickRelease" }) do -- bound: two single-job buttons
         local w = newWorld()
@@ -2796,17 +2843,14 @@ case("guidance adds moves and releases one marker", function()
     expectEqual(w.onMap.name, "North", "name")
     expectEqual(printed(w, "FAE: roads 1, nodes 2, edges 2"), 1, "bidirectional road")
     expectEqual(printed(w, "FAE: guidance to_source North, 200 m"), 1, "phase log")
-    local view = w.mod.state.view
-    assert(FaeReceipts.record(FaeDriveShell.ledger(w.mod.state.drive), {
-        id = "j/1", job = "j", epoch = Board.get(view.board, "j").claimEpoch, claimant = view.claimant,
-        cargo = "Wheat", unit = "l", carrier = "tractor", kind = "load", place = "North", tolerance = 1,
-        carrierBefore = 0, carrierAfter = 50,
-    }))
-    w.litres = 50
+    getWorldTranslation = function() return 30, 400, -200 end
     w.mod:update(499)
     expectEqual(w.samples, 1, "milliseconds")
     expectEqual(w.moves, 1, "unchanged")
     w.mod:update(1)
+    expectEqual(w.samples, 2, "half a second")
+    expectEqual(w.onMap.name, "North", "still empty")
+    sampleAt(w, -200, 50, true)
     expectEqual(w.onMap.name, "South", "delivery")
     expectEqual(w.onMap.z, 250, "moved")
     expectEqual(w.adds, 1, "reused")
@@ -3449,6 +3493,36 @@ local function helperSample(w, z, litres, settle)
     end
 end
 
+--- Model additive selection and expose the live list for the adapter.
+local function attachSelection(state)
+    state.selected = { 3, 1 }
+    -- Look up a selected id.
+    local function position(id)
+        for i, value in ipairs(state.selected) do -- bound: fixture selection length
+            if value == id then return i end
+        end
+    end
+    -- A new type clears other selections only when it was absent.
+    function state:setFillType(id)
+        if id ~= self.FillType and not position(id) then self.selected = { id } end
+        self.FillType = id
+    end
+    -- Return the live selection.
+    function state:getSelectedFillTypes() return self.selected end
+    -- Add missing crops without clearing the old selection.
+    function state:setSelectedFillTypes(ids)
+        for _, id in ipairs(ids) do -- bound: adapter selection length
+            if not position(id) then table.insert(self.selected, id) end
+        end
+    end
+    -- Remove a selected crop and update the active one.
+    function state:toggleFillTypeSelection(id)
+        table.remove(self.selected, assert(position(id)))
+        if id == self.FillType then self.FillType = self.selected[1] or id end
+    end
+end
+
+--- Offer AutoDrive with two crops already selected.
 local function attachAutoDrive(w)
     local state = { Mode = 2, FillType = 3, LoopCounter = 9, StartHelper = true }
     local vehicle = w.vehicle
@@ -3463,10 +3537,12 @@ local function attachAutoDrive(w)
     function state:getFirstMarkerId() return self.first end
     function state:getSecondMarkerId() return self.second end
     function state:setLoopsDone(value) self.done = value end
-    function state:setSelectedFillTypes(values) self.selected = values end
+    attachSelection(state)
     function state:setAutomaticPickupTarget(value) self.pickup = value end
     function state:setAutomaticUnloadTarget(value) self.unload = value end
+    -- Only the requested crop may remain at the start call.
     function vehicle.spec_autodrive:StartDriving(rig, first, second)
+        assert(#state.selected == 1 and state.selected[1] == 1)
         assert(rig == vehicle and first == 8 and second == 30 and state.FillType == 1)
         if w.aiActive then return end
         w.aiActive, state.first, state.second = true, first, second

@@ -5,12 +5,16 @@
 -- API names only, no AutoDrive code copied. Check prepares one plan without writing. Start consumes it
 -- with a claim token. Poll and stop use that token until cleanup succeeds, including after a partial start.
 -- engine supplies isServer, place(kind, stationId) -> x, z and fillType(cargo) -> index.
+-- The selection setter adds missing types. Copy the live list, remove other crops and verify the single
+-- active selection before starting. On failure or inactivity try to restore the earlier selection.
+-- Selection changes and restoration have not been tried in the game yet.
 -- Open until a game run: marker distance, loading order at the trigger and whether AutoDrive fills
 -- above the remaining job quantity. source() defines FaeAutoDriveDriver and dofile also returns it.
 
 local AutoDriveDriver = {}
 local METHODS = {
     "isActive", "getMode", "setMode", "getFirstMarkerId", "getSecondMarkerId", "getFillType", "setFillType",
+    "getSelectedFillTypes", "toggleFillTypeSelection",
     "setSelectedFillTypes", "getLoopCounter", "setLoopCounter", "setLoopsDone", "setAutomaticPickupTarget",
     "setAutomaticUnloadTarget", "getStartHelper", "setStartHelper",
 }
@@ -39,6 +43,7 @@ local function nearest(markers, x, z)
     return best
 end
 
+--- Require all state methods before writing any settings.
 local function prepare(engine, plan)
     local vehicle = plan.vehicle
     local spec = vehicle.spec_autodrive
@@ -47,7 +52,7 @@ local function prepare(engine, plan)
         and type(spec.MODE_PICKUPANDDELIVER) == "number", "incomplete AutoDrive interface")
     assert(type(vehicle.stopAutoDrive) == "function", "missing stopAutoDrive")
     local state = vehicle.ad.stateModule
-    for _, name in ipairs(METHODS) do -- bound: fifteen required state methods
+    for _, name in ipairs(METHODS) do -- bound: seventeen required state methods
         assert(type(state[name]) == "function", "missing " .. name)
     end
     available(engine, vehicle, state)
@@ -80,11 +85,55 @@ local function restore(state, field, expected, original)
     end
 end
 
+--- Copy the live array before any setter or toggle can change it.
+local function selection(state)
+    local ids, copy = state:getSelectedFillTypes(), {}
+    for i = 1, #ids do -- bound: selection length at entry
+        copy[i] = ids[i]
+    end
+    return copy
+end
+
+--- Remove only unwanted ids. Toggling an absent id would add it.
+local function trim(state, wanted)
+    for _, id in ipairs(selection(state)) do -- bound: copied selection length
+        if not wanted[id] then state:toggleFillTypeSelection(id) end
+    end
+end
+
+--- The active type alone is insufficient when the player previously selected several crops.
+local function exclusive(trip)
+    local state = trip.state
+    state:setFillType(trip.fill)
+    state:setSelectedFillTypes({ trip.fill })
+    trim(state, { [trip.fill] = true })
+    local ids = state:getSelectedFillTypes()
+    return #ids == 1 and ids[1] == trip.fill and state:getFillType() == trip.fill
+end
+
+--- Keep later player edits. A failed setup may still have a partially changed selection.
+local function restoreFill(trip)
+    local state = trip.state
+    if trip.requested then
+        local ids = state:getSelectedFillTypes()
+        if state:getFillType() ~= trip.fill or #ids ~= 1 or ids[1] ~= trip.fill then return end
+    end
+    local wanted = {}
+    for _, id in ipairs(trip.oldSelection) do -- bound: original selection length
+        wanted[id] = true
+    end
+    local first = trip.oldSelection[1]
+    if first then state:setFillType(first) end
+    state:setSelectedFillTypes(trip.oldSelection)
+    state:setFillType(trip.oldFill)
+    trim(state, wanted)
+end
+
 --- Restore independently on the first observation of inactivity. A later run belongs to the player.
 local function ended(trip)
     trip.ended = true
     pcall(restore, trip.state, "Mode", trip.mode, trip.oldMode)
-    pcall(restore, trip.state, "FillType", trip.fill, trip.oldFill)
+    pcall(restoreFill, trip)
     pcall(restore, trip.state, "LoopCounter", trip.trips, trip.oldLoops)
     pcall(restore, trip.state, "StartHelper", false, trip.oldHelper)
 end
@@ -110,6 +159,7 @@ local function stop(session, token)
     return true
 end
 
+--- Verify the crop before publishing the order to AutoDrive.
 local function start(session, plan, token)
     local trip = session.checked
     session.checked = nil
@@ -124,13 +174,18 @@ local function start(session, plan, token)
     assert(trip.id and trip.claimant and trip.epoch, "missing token fields")
     trip.oldMode, trip.oldFill = state:getMode(), state:getFillType()
     trip.oldLoops, trip.oldHelper = state:getLoopCounter(), state:getStartHelper()
+    trip.oldSelection = selection(state)
     session.running = trip
     state:setStartHelper(false)
     state:setMode(trip.mode)
     state:setAutomaticPickupTarget(false)
     state:setAutomaticUnloadTarget(false)
-    state:setFillType(trip.fill)
-    state:setSelectedFillTypes({ trip.fill })
+    local ok, ready = pcall(exclusive, trip)
+    if not ok or not ready then
+        ended(trip)
+        session.running = nil
+        return nil, "AutoDrive order refused: fill selection failed"
+    end
     state:setLoopCounter(trip.trips)
     state:setLoopsDone(0)
     trip.requested = true

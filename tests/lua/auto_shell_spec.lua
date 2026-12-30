@@ -20,10 +20,13 @@ local function station(name, z, stock)
     return item
 end
 
+--- Supply the vehicle and its only discharge node.
 local function engine(w)
     w.rig = {
         getUniqueId = function() return "tractor" end,
         getChildVehicles = function(self) return { self } end,
+        -- One discharge node names the rig's only fill unit.
+        getDischargeNodeByIndex = function(_, i) if i == 1 then return { fillUnitIndex = 1 } end end,
         getFillUnits = function() return { {} } end,
         getFillUnitFillType = function() return w.litres > 0 and 1 or 0 end,
         getFillUnitSupportsFillType = function(_, _, index) return index == 1 end,
@@ -134,6 +137,7 @@ local function finished(w)
     equal(Auto.line(w.auto), nil, "no stale notice")
 end
 
+--- Let the native helper inspect the real fixture chain at validation.
 local function native(w)
     local function yes() return true end
     local function no() return false end
@@ -157,6 +161,7 @@ local function native(w)
     w.rig.getCanStartAIVehicle = yes
     w.rig.getIsAIActive = function() return #system.activeJobs > 0 end
     local driver = Helper.new({
+        canDeliver = FaeGameCargo.canDeliver,
         types = types, system = system, isServer = true, limitReached = no, farmId = function() return 7 end,
         now = function() return w.auto.now end, fillType = function() return 1 end,
         station = function(kind) return kind == "loading" and w.farm or w.mill end,
@@ -204,6 +209,7 @@ case("native delivery after a player load adds only an unload and settles before
     end
 end)
 
+--- A successful flush supplies only the remaining counted cargo.
 case("the handover uses freshly measured job cargo only", function()
     local w = fixture()
     w.litres = 40
@@ -217,13 +223,20 @@ case("the handover uses freshly measured job cargo only", function()
     w.rig.position.z, w.litres = -300, 10
     assert(toggle(w))
     equal(w.plan.aboard, 10, "less aboard than recorded")
-    w = fixture()
+end)
+
+--- A stale positive capacity must never reach a driver.
+case("failed handoff reading refuses the old capacity", function()
+    local w = fixture()
     tick(w)
     load(w, 40)
     tick(w, 2)
+    -- Lose the cargo reading only after the last scheduled sample.
     w.rig.getFillUnits = function() error("unknown cargo") end
-    assert(toggle(w))
-    equal(w.plan.aboard, nil, "failed reading")
+    refused("fae_auto_check", toggle(w))
+    equal(w.job.claimant, "player", "claim unchanged")
+    equal(w.job.claimEpoch, w.epoch, "epoch unchanged")
+    equal(w.checks + w.starts, 0, "no driver calls")
 end)
 
 case("helper delivers while the player walks away", function()

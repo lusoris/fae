@@ -12,7 +12,8 @@
 -- size for the same vehicle on this trip if a read fails. Combined clearance has not been tried in the game yet.
 -- Log size warnings, refused routes and JobDrive's arrival distances for the player or helper.
 -- Haul records transfers in the ledger and updates the board. The caller supplies engine functions, including the log.
--- A handover flush reports counted cargo aboard only when the fresh sample succeeds.
+-- A handover flush reports counted cargo aboard only when the fresh sample succeeds. Vehicle ids keep
+-- job cargo with its trailer across claims. This tracking has not been tried in the game yet.
 -- The typed cargo resolves to an engine name (GameCargo.resolve) at each station scan; stations, readings, the plan
 -- and new receipts use that name, the board keeps the typed text. A station refusal names the typed station.
 -- Load Units, RoadGraph, RoadImport, Guidance, GameCargo, JobBoard, Receipts, Haul and JobDrive first.
@@ -161,6 +162,7 @@ local function sameClaim(trip, board, claimant)
     return job == trip.job and held(job, claimant) and job.claimEpoch == trip.epoch
 end
 
+--- Drop attribution for finished and removed jobs when leaving a claim.
 local function selectTrip(shell, board, claimant)
     local trip = shell.trip
     local wasIdle = shell.idle
@@ -168,6 +170,7 @@ local function selectTrip(shell, board, claimant)
         if sameClaim(trip, board, claimant) then
             return trip
         end
+        Haul.prune(shell.haul, board)
         DriveShell.clear(shell)
         shell.idle = wasIdle
     end
@@ -276,6 +279,7 @@ local function sampleSize(shell, trip, vehicle)
     if trip.drive then assert(Drive.resize(trip.drive, trip.size)) end
 end
 
+--- Pass the fresh per-vehicle readings to Haul before updating the guidance amounts.
 local function sample(shell, trip, board, position, scheduled)
     trip.sample = trip.now + 0.5
     local ok, vehicle = pcall(shell.engine.vehicle)
@@ -289,6 +293,7 @@ local function sample(shell, trip, board, position, scheduled)
         local name = trip.cargo
         local litres = cargo.byCargo[name] or 0
         Haul.observe(shell.haul, board, trip.receiptJob, {
+            holds = cargo.holds,
             carrier = cargo.carrier, chain = cargo.chain, litres = litres, ground = cargo.ground,
             source = reachable(game, position, trip.places.source, "loading", name),
             destination = reachable(game, position, trip.places.destination, "unloading", name),
@@ -361,7 +366,7 @@ local function show(shell, trip, report)
         local heights = trip.refused[size.width] or {}
         if not heights[size.height] then
             trip.refused[size.width], heights[size.height] = heights, true
-            log(shell, string.format("no road route for a vehicle %.1f m wide and %.1f m high",
+            log(shell, string.format("no road route found (vehicle %.1f m wide and %.1f m high)",
                 size.width, size.height))
         end
     end

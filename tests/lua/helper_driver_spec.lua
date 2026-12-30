@@ -5,6 +5,7 @@
 dofile(arg[1])
 local Board = dofile(arg[2])
 local H = dofile(arg[3])
+local Cargo = dofile(arg[5])
 local Helper = dofile(arg[4])
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
 local case, equal, refused = Spec.case, Spec.expectEqual, Spec.expectRefused
@@ -153,8 +154,24 @@ local function fixture()
     return w
 end
 
+--- A trailer has one unloadable unit. Its contents can change between checks.
+local function trailer(level, index)
+    return {
+        getDischargeNodeByIndex = function(_, i) if i == 1 then return { fillUnitIndex = 1 } end end,
+        getFillUnitFillLevel = function() return level end,
+        getFillUnitFillType = function() return index end,
+    }
+end
+
+--- The native adapter checks the current chain through GameCargo.
 local function loaded()
     local w = fixture()
+    w.trailers = { trailer(25, 11) }
+    w.engine.canDeliver = Cargo.canDeliver
+    -- Return a fresh chain on every check.
+    function w.vehicle:getChildVehicles() return w.trailers end
+    -- This tractor has no discharge nodes.
+    function w.vehicle:getDischargeNodeByIndex() return nil end
     w.plan.aboard, w.plan.trips = 25, 3
     w.valid, w.message = false, "Loading station is empty!"
     w.deliverIndex, w.deliver = 4, makeJob(w)
@@ -175,6 +192,50 @@ local function start(w)
     assert(w.driver.start(w.plan, token()))
 end
 
+--- Do not reuse the previous successful check when a trailer has changed.
+case("delivery refuses an empty second trailer", function()
+    local w = loaded()
+    assert(w.driver.check(w.plan))
+    w.trailers[2] = trailer(0, 11)
+    refused(w.message, w.driver.check(w.plan))
+    equal(w.calls[#w.calls], "validate", "no delivery for empty unit")
+    refused("check", w.driver.start(w.plan, token()))
+end)
+
+--- A second crop cannot be sent to the job destination.
+case("delivery refuses a second crop", function()
+    local w = loaded()
+    w.trailers[2] = trailer(12, 12)
+    refused(w.message, w.driver.check(w.plan))
+    equal(w.calls[#w.calls], "validate", "no delivery for mixed chain")
+end)
+
+--- A missing or unreadable node cannot authorise fallback.
+case("delivery needs a complete reading", function()
+    local w = loaded()
+    -- Simulate a game read failure after a good first trailer.
+    w.trailers[2] = { getDischargeNodeByIndex = function() error("unavailable") end }
+    local ok, detail, message = w.driver.check(w.plan)
+    refused(w.message, ok, detail)
+    equal(message, w.message, "original refusal")
+    w.trailers = {}
+    refused(w.message, w.driver.check(w.plan))
+    w.engine.canDeliver = nil
+    refused(w.message, w.driver.check(w.plan))
+end)
+
+--- A fuel tank does not discharge through a trailer node.
+case("delivery ignores tractor fuel", function()
+    local w = loaded()
+    w.trailers[2] = w.vehicle
+    -- Fuel reads must be unnecessary.
+    function w.vehicle:getFillUnitFillType() return 99 end
+    -- A full fuel tank is not a second crop.
+    function w.vehicle:getFillUnitFillLevel() return 100 end
+    equal(w.driver.check(w.plan), true, "delivery with fuel")
+    equal(w.calls[#w.calls], "deliverValidate", "one delivery validated")
+end)
+
 case("only a refused load with cargo aboard starts a single delivery", function()
     local w = loaded()
     w.expectedJob = w.deliver
@@ -191,7 +252,7 @@ case("only a refused load with cargo aboard starts a single delivery", function(
     equal(w.starts, 1, "one start")
     equal(w.stops, 1, "one stop")
     equal(#w.logs, 1, "logged once")
-    equal(w.logs[1], "FAE: native helper delivers the cargo aboard, the source gave: " .. w.message, "reason")
+    equal(w.logs[1], "FAE: native helper delivers the cargo aboard, loading was refused: " .. w.message, "reason")
     w = loaded()
     w.expectedJob = w.deliver
     assert(w.driver.check(w.plan))

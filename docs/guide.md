@@ -42,9 +42,11 @@ menu buttons are expected to do the same, though not yet tried in the game):
 | **Back** (`Esc`, menu back) | Close the board dialog |
 | `Left Ctrl + K` (`Helper: hand over or take back the job`) | Hand your guided job in your vehicle to AutoDrive or the game's own helper, or take it back (when no menu is open) |
 
-If another job disappears, **Claim**, **Start**, **Finish** and **Hand back**
-still act on the job you selected in the dialog. If that job disappears,
-FAE refreshes the list and reports `There is no job`.
+If another job disappears, the dialog tries to keep your job highlighted.
+If it cannot follow the job to its new row, **Claim**, **Start**, **Finish**
+and **Hand back** report `There is no job` until you select a row again.
+If your job disappears before you click, FAE reports the same message
+and refreshes the list. This behaviour has not been tried in the game yet.
 
 For a gamepad or steering wheel, bind **Job board** once in the game's control
 settings to open the dialog; the game's own menu buttons (including menu back
@@ -127,6 +129,8 @@ without ever steering your vehicle:
   If you face more than 120° away from the route with over 30 m of road left,
   the second line says `Turn around` without a distance. The usual instruction
   returns below 90°, when the heading is unknown or in the last 30 m.
+  If a bend is less than 30 m ahead, guidance can match the road after
+  the bend and skip the `Turn around` warning.
   Turning back on the same two-way road leaves the route unchanged.
   If you drive past the start of the route onto another road segment or
   take a separate opposite lane, FAE looks for a new route after three
@@ -223,6 +227,18 @@ already starts or finishes the job, the button takes no further step.
 Within 40 metres of the matched destination station, the guidance line changes
 to `Unload at Grain Barge Terminal 02 · <distance> · <amount> l aboard`.
 The amount falls as you unload.
+FAE remembers which trailers gained cargo for the job. You can uncouple
+a trailer and bring it back with another tractor, hand back the job and
+claim it again, or let a helper take over. Unloading the same crop from
+a replacement trailer that was loaded elsewhere does not count.
+
+The save keeps receipts but loses the link to individual vehicles.
+After loading a save, FAE waits for the first reading with that crop
+aboard. It assigns the recorded balance once, in vehicle ID order,
+up to the litres each holds. A replacement trailer can inherit credit
+at that point. Bring the original trailers first. This tracking has
+not been tried in the game yet.
+
 When you unload more than 1 litre within 60 metres of the destination and the
 reading settles for 2 seconds (or you leave 60 metres), FAE records an unload
 receipt:
@@ -277,15 +293,23 @@ different AutoDrive destination marker within 40 m of each station. If a
 marker is missing or AutoDrive declines the route before starting, FAE tries
 the game's own load-and-deliver helper. If a helper fails to start after
 taking the job, FAE shows the failure and leaves the next attempt to you.
-Courseplay is not supported yet; FAE hands a job to AutoDrive or to the game's
+Before starting AutoDrive, FAE checks that only the job crop is selected.
+It tries to restore your previous selection when the trip ends.
+This has not been tried in the game yet.
+
+Courseplay is not supported yet. FAE hands a job to AutoDrive or to the game's
 own helper. Follow-up is tracked in
 [Issue 261](https://github.com/lusoris/fae/issues/261).
 
 If the game rejects the load-and-deliver job during validation, for example
 because the source is empty, FAE checks whether you already carry recorded
-cargo for this job. If so, it tries one delivery straight to the destination.
-If that check also fails, you see the original refusal. A successful start
-writes `FAE: native helper delivers the cargo aboard, the source gave: <message>`
+cargo for this job. FAE tries one direct delivery only if it finds at least
+one unloadable compartment and every such compartment contains the job crop.
+An empty compartment, another crop or an incomplete reading rules it out.
+Tractor fuel tanks without a discharge node do not count.
+If delivery is unavailable or fails validation, you see the original refusal.
+A successful start writes
+`FAE: native helper delivers the cargo aboard, loading was refused: <message>`
 to the log. This delivery through FAE has not been tried in the game yet.
 
 These four conditions let you hand over the job.
@@ -305,8 +329,9 @@ These four conditions let you hand over the job.
    `Helper could not start, try again on a clear road`.
 
 Before handover, FAE closes any open transfer and checks your claim and
-vehicle capacity again. It uses the latest readings to work out how many
-trips remain.
+vehicle capacity again. If that reading fails, you keep the job and
+see `Helper cannot take this vehicle or route`. FAE uses the fresh
+reading to work out how many trips remain.
 
 Once the helper starts, the `Claimant` column on the board shows `helper`, and
 the line below guidance says who drives while the board is closed.

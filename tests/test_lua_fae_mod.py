@@ -584,6 +584,8 @@ MOD_CASES = {
 
 # Each mutant plants one defect in BoardDialog.lua the spec must catch: (name, original text, replacement).
 DIALOG_MUTANTS = (
+    ("selection not restored", "pcall(list.setSelectedIndex, list, index)", ""),
+    ("selection guard missing", "if self.selectionBlocked then return nil end", ""),
     ("act by index", "hooks.act(selectedId(self))", "hooks.act(selectedIndex(self))"),
     ("release by index", "hooks.release(selectedId(self))", "hooks.release(selectedIndex(self))"),
     ("wrong index passed to the hook", "hooks.act(selectedId(self))", "hooks.act(self.items[1].id)"),
@@ -601,6 +603,8 @@ DIALOG_MUTANTS = (
 )
 
 DIALOG_CASES = {
+    "selection not restored": "refresh follows the selected job to its new row",
+    "selection guard missing": "failed selection restoration blocks actions until reselection",
     "act by index": "dialog actions follow the displayed job when an earlier row disappears",
     "release by index": "dialog actions follow the displayed job when an earlier row disappears",
     "wrong index passed to the hook": "each button acts once on the selected job",
