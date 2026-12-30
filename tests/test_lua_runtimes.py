@@ -4,6 +4,7 @@
 
 LuaRuntimeTests check FAE_LUA_REQUIRED="1" against unset and seven non-"1" strings in Lua54SpecCase, plus
 isolated test_lua_units.py discovery with lua5.4 hidden from PATH.
+LuaMutantTests check parallel planted-defect runs with a stand-in for Lua.
 CiRuleTests check the main ruleset entry for the lua job, Make dry-run FAE_LUA_REQUIRED forwarding,
 import-free active_pins extraction, parsed jobs.lua.steps verification and fault checks on
 .github/workflows/lua.yml (including child-process import with a bad workflow pin), parsed
@@ -28,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -398,6 +400,120 @@ def run_checks(present: tuple[str, ...], value: str | None) -> tuple[unittest.Te
     ):
         unittest.TestSuite(checks).run(result)
     return result, [call.args[0] for call in check.call_args_list], [call.args[0] for call in mutants.call_args_list]
+
+
+class LuaMutantTests(unittest.TestCase):
+    """Exercise planted defects on a temporary module without launching Lua."""
+
+    def setUp(self) -> None:
+        """Give each test a module with one anchor and a dummy spec path."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.case = lua_spec.LuaSpecCase("test_spec_fails_on_each_planted_defect")
+        self.case.MUTATED = Path(folder.name) / "Example.lua"
+        self.case.MUTATED.write_text("anchor", encoding="utf-8")
+        self.case.MODULES = (self.case.MUTATED,)
+        self.case.SPEC = Path(folder.name) / "spec.lua"
+
+    def test_mutants_run_side_by_side(self) -> None:
+        """Both runs must enter run_spec before either reads its own replacement."""
+        if lua_spec.available_processors() == 1:
+            self.skipTest("parallel runs require two available processors")
+        barrier = threading.Barrier(2, timeout=5)
+
+        def run(runtime: str, spec: Path, modules: list[Path]) -> subprocess.CompletedProcess[str]:
+            """Read the isolated module after rendezvous, leaving a broken barrier for the caller to report."""
+            try:
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                pass
+            name = modules[0].read_text(encoding="utf-8")
+            return subprocess.CompletedProcess([runtime], 1, f"FAIL {name}: caught\n", "")
+
+        self.case.MUTANT_CASES = {"first": "first", "second": "second"}
+        mutants = (("first", "anchor", "first"), ("second", "anchor", "second"))
+        with mock.patch.object(lua_spec, "run_spec", side_effect=run) as runs:
+            self.case.check_mutants("lua", mutants)
+        self.assertFalse(barrier.broken, "two mutant runs did not overlap inside run_spec")
+        paths = [call.args[2][0] for call in runs.call_args_list]  # bound: two mutants
+        self.assertEqual([path.name for path in paths], ["Example.lua", "Example.lua"])  # bound: two mutants
+        self.assertNotEqual(paths[0].parent, paths[1].parent)
+
+    def test_mutant_worker_limit(self) -> None:
+        """Fill the pool twice and measure concurrent runs at both the processor and four-worker limits."""
+        lock = threading.Lock()
+
+        def run(runtime: str, spec: Path, modules: list[Path]) -> subprocess.CompletedProcess[str]:
+            """Keep each group in flight together and record the peak under the lock."""
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                barrier.wait()
+            finally:
+                with lock:
+                    active -= 1
+            return subprocess.CompletedProcess([runtime], 1, "FAIL caught: defect\n", "")
+
+        for processors, limit in ((8, 4), (2, 2), (1, 1), (None, 1)):  # bound: four processor counts
+            with self.subTest(processors=processors):
+                active = peak = 0
+                barrier = threading.Barrier(limit, timeout=5)
+                mutants = tuple((str(i), "anchor", str(i)) for i in range(2 * limit))  # bound: eight mutants
+                self.case.MUTANT_CASES = {name: "caught" for name, _, _ in mutants}  # bound: eight mutants
+                with (
+                    mock.patch.object(os, "process_cpu_count", return_value=processors, create=True),
+                    mock.patch.object(lua_spec, "ThreadPoolExecutor", wraps=lua_spec.ThreadPoolExecutor) as pool,
+                    mock.patch.object(lua_spec, "run_spec", side_effect=run) as runs,
+                ):
+                    self.case.check_mutants("lua", mutants)
+                pool.assert_called_once_with(max_workers=limit)
+                self.assertEqual(runs.call_count, len(mutants))
+                self.assertEqual(peak, limit)
+
+    def test_mutant_failures_keep_table_order(self) -> None:
+        """Attribute misses, drift and timeouts in order, skip the drifted run and still check the last mutant."""
+        self.case.MUTANTS = (
+            ("miss", "anchor", "miss"),
+            ("drift", "absent", "drift"),
+            ("slow", "anchor", "slow"),
+            ("wrong", "anchor", "wrong"),
+            ("good", "anchor", "good"),
+        )
+        self.case.MUTANT_CASES = {name: name for name, _, _ in self.case.MUTANTS}  # bound: five mutants
+        started = []
+        lock = threading.Lock()
+
+        def run(runtime: str, spec: Path, modules: list[Path]) -> subprocess.CompletedProcess[str]:
+            """Return distinct outcomes keyed by file contents, independent of start order."""
+            name = modules[0].read_text(encoding="utf-8")
+            with lock:
+                started.append(name)
+            if name == "slow":
+                raise subprocess.TimeoutExpired(runtime, lua_spec.RUN_SECONDS)
+            if name == "miss":
+                return subprocess.CompletedProcess([runtime], 0, "unexpected pass", " diagnostic")
+            return subprocess.CompletedProcess([runtime], 1, "FAIL good: caught\n", "")
+
+        result = unittest.TestResult()
+        with (
+            mock.patch.object(self.case, "first_runtime", return_value="lua"),
+            mock.patch.object(lua_spec, "run_spec", run),
+            mock.patch.object(result, "addSubTest", wraps=result.addSubTest) as reports,
+        ):
+            self.case.run(result)
+        self.assertCountEqual(started, ["miss", "slow", "wrong", "good"])
+        failed = [
+            call.args[1].params["mutant"] for call in reports.call_args_list if call.args[2]  # bound: five mutants
+        ]
+        self.assertEqual(failed, ["miss", "drift", "slow", "wrong"])
+        self.assertEqual(len(result.failures), 3)
+        self.assertIn("unexpected pass diagnostic", result.failures[0][1])
+        self.assertIn("mutant anchor drifted: drift", result.failures[1][1])
+        self.assertIn("wrong did not fail its case", result.failures[2][1])
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("TimeoutExpired", result.errors[0][1])
 
 
 class LuaRuntimeTests(unittest.TestCase):
