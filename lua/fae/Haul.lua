@@ -83,6 +83,17 @@ function Haul.carried(haul, job, litres)
     return math.min(totals.onCarrier, litres, aboard)
 end
 
+--- Would emptying every vehicle stay within its own share of the job crop?
+function Haul.canUnload(haul, job)
+    local assigned, seen = haul.assigned[job.id], haul.last
+    if not assigned or not seen or haul.job ~= job.id then return false end
+    for id, held in pairs(seen.holds) do -- bound: GameCargo's 200 vehicles per reading
+        local share = assigned[id] or 0
+        if held > share + haul.tolerance then return false end
+    end
+    return true
+end
+
 --- Return the last uncounted transfer's translation key until a counted receipt or trip reset.
 function Haul.notice(haul)
     return haul.notice

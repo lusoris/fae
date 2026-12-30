@@ -21,7 +21,7 @@ local function event(w, name)
     if w.fault == name then error({}) end
 end
 
---- Model the live AutoDrive list and its additive selection setter.
+--- Model both active type setters and the additive selection setter.
 local function selection(state, w)
     state.SelectedFillTypes = { state.FillType }
     -- Search only the current fake selection.
@@ -32,11 +32,11 @@ local function selection(state, w)
     end
     -- Return the original array so removing while iterating skips an id.
     function state:getSelectedFillTypes() return self.SelectedFillTypes end
-    -- A new active type replaces the list only if absent.
+    -- Automatic loading replaces the list even when the new active type is already selected.
     function state:setFillType(id)
         event(w, "setFillType")
         if w.ignoreFill then return end
-        if id ~= self.FillType and not position(id) then self.SelectedFillTypes = { id } end
+        if id ~= self.FillType and (w.autoLoad or not position(id)) then self.SelectedFillTypes = { id } end
         self.FillType = id
     end
     -- Add missing types in order.
@@ -172,6 +172,40 @@ case("only the requested crop stays selected until stop", function()
     equal(#w.state.SelectedFillTypes, 1, "adjacent removals")
     assert(w.driver.stop(token()))
     equal(table.concat(w.state.SelectedFillTypes, ","), "3,5,11", "live list copied")
+end)
+
+--- Rebuild the saved order even when changing the active type replaces the whole list.
+case("stop and refused start restore crop order and active type", function()
+    for _, autoLoad in ipairs({ false, true }) do -- bound: two active type setters
+        for _, noStart in ipairs({ false, true }) do -- bound: stop or refused start
+            for _, ids in ipairs({ { 3, 11 }, { 3, 5, 11 } }) do -- bound: two saved selections
+                local w = fixture()
+                w.autoLoad, w.noStart = autoLoad, noStart
+                local expected = table.concat(ids, ",")
+                local active = ids[2]
+                w.state.SelectedFillTypes, w.state.FillType = ids, active
+                if noStart then
+                    assert(w.driver.check(w.plan))
+                    refused("order", w.driver.start(w.plan, token()))
+                else
+                    start(w)
+                    assert(w.driver.stop(token()))
+                end
+                equal(table.concat(w.state.SelectedFillTypes, ","), expected, "restored crop order")
+                equal(w.state.FillType, active, "restored active crop")
+            end
+        end
+    end
+end)
+
+--- A later selection belongs to the player even when the active type still matches the order.
+case("stop keeps a crop added by the player", function()
+    local w = fixture()
+    start(w)
+    w.state:setSelectedFillTypes({ 5 })
+    assert(w.driver.stop(token()))
+    equal(table.concat(w.state.SelectedFillTypes, ","), "11,5", "player selection")
+    equal(w.state.FillType, 11, "player active crop")
 end)
 
 --- Refuse an ignored removal before publication and restore the old settings.

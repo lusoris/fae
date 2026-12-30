@@ -21,6 +21,8 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
     )
     MUTATED = SHELL
     MUTANTS = (
+        ("coverage missing", "Haul.canUnload(shell.haul, trip.job)", "false"),
+        ("failed read covered", "return nil, false", "return nil, true"),
         ("bad reading resets size", "if keep then return end", ""),
         ("size read once", "if scheduled and ok then sampleSize",
          "if scheduled and ok and not trip.drive then sampleSize"),
@@ -74,6 +76,8 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
         ("station unnamed", "        if trip.station then\n", "        if false then\n"),
     )
     MUTANT_CASES = {
+        "coverage missing": "flush reports coverage only for a fresh reading",
+        "failed read covered": "flush reports coverage only for a fresh reading",
         "bad reading resets size": "a failed reading keeps the last size and route until the vehicle changes",
         "size read once": "a trailer changes the plan once and the road edit uses its size",
         "free only": "plan needs a current claim two station ids and a cargo reading",

@@ -389,7 +389,8 @@ local function delivered(shell, job)
 end
 
 --- Close an in-progress transfer before a save, a board action or a stop of guidance. Take one fresh guarded
--- position and cargo sample first; a failed or missing read closes at the last reading.
+-- position and cargo sample first. A failed or missing read closes at the last reading.
+-- Only a fresh reading supplies counted litres and full unload coverage.
 function DriveShell.flush(shell, board)
     local trip = shell.trip
     if trip and trip.litres and sameClaim(trip, board, trip.claimant) then
@@ -401,9 +402,10 @@ function DriveShell.flush(shell, board)
             delivered(shell, trip.job)
         else
             trip.carried = Haul.carried(shell.haul, trip.job, trip.litres)
-            if sampled then return trip.carried end
+            if sampled then return trip.carried, Haul.canUnload(shell.haul, trip.job) end
         end
     end
+    return nil, false
 end
 
 --- Advance by elapsed seconds. Check ownership even during the retry delay.

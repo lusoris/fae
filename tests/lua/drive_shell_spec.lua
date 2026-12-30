@@ -469,6 +469,19 @@ local function flowing(w)
     w.litres = 70
 end
 
+--- A failed handover sample cannot reuse coverage from an earlier flush.
+case("flush reports coverage only for a fresh reading", function()
+    local w = fixture()
+    flowing(w)
+    local aboard, covered = Shell.flush(w.shell, w.board)
+    equal(aboard, 70, "fresh load")
+    equal(covered, true, "fresh share covers the load")
+    w.failed = true
+    aboard, covered = Shell.flush(w.shell, w.board)
+    equal(aboard, nil, "no fresh amount")
+    equal(covered, false, "no stale coverage")
+end)
+
 case("save during a flowing load closes at the fresh litres", function()
     local w = fixture()
     flowing(w)

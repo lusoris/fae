@@ -11,6 +11,8 @@ AUTO = SOURCE / "AutoShell.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("partial share reported as covered", "covered = covered", "covered = true",
+     "the plan distinguishes a counted load from a partial share"),
     ("old capacity accepted", "aboard == nil or ", "",
      "failed handoff reading refuses the old capacity"),
     ("stale custody instead of fresh cargo", "aboard = aboard", "aboard = job.loaded",

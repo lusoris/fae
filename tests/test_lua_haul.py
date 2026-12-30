@@ -11,6 +11,14 @@ HAUL = SOURCE / "Haul.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("uncovered cargo allowed", "held > share + haul.tolerance", "false",
+     "direct delivery needs coverage for every trailer"),
+    ("shares pooled across trailers", "local share = assigned[id] or 0", "local share = job.loaded",
+     "direct delivery needs coverage for every trailer"),
+    ("exact tolerance refused", "held > share + haul.tolerance", "held >= share + haul.tolerance",
+     "direct delivery needs coverage for every trailer"),
+    ("missing sample covered", "not seen or haul.job ~= job.id then return false",
+     "not seen or haul.job ~= job.id then return true", "direct delivery needs coverage for every trailer"),
     ("attribution ignored", "math.min(assigned[id] or 0, held)", "held",
      "replacement trailer cannot spend the original load"),
     ("foreign unload accepted", "loss > (assigned[id] or 0) + haul.tolerance", "false",

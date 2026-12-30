@@ -11,6 +11,8 @@ DRIVER = SOURCE / "HelperDriver.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("partial share permits delivery", "plan.covered == true and ", "",
+     "uncounted wheat keeps the loading refusal and prevents delivery"),
     ("fresh reading ignored", "engine.canDeliver(vehicle, cargo) ~= true", "false",
      "delivery refuses a second crop"),
     ("delivery tried first with cargo", 'create(engine.types, "LOAD_AND_DELIVER", vehicle)',
