@@ -2,16 +2,20 @@
 -- SPDX-License-Identifier: EUPL-1.2
 
 --- Specification of lua/fae/FaeMod.lua and lua/fae/BoardDialog.lua, run outside the game against stubbed globals.
--- usage: lua5.1 fae_mod_spec.lua <JobLifecycle.lua> <JobBoard.lua> <BoardSave.lua> <BoardView.lua>
---        <BoardDialog.lua> <FaeMod.lua>
+-- Two mod environments exchange registered events through queued byte counts and strings.
+-- usage: lua5.1 fae_mod_spec.lua <JobLifecycle.lua> <JobBoard.lua> <Receipts.lua> <BoardSave.lua>
+--        <SharedBoard.lua> <BoardView.lua> <BoardEvents.lua> <BoardDialog.lua> <FaeMod.lua>
 -- Output and exit status come from tests/lua/spec_harness.lua.
 
 dofile(arg[1])
 local Board = dofile(arg[2])
-dofile(arg[3])
-local View = dofile(arg[4])
+local Receipts = dofile(arg[3])
+dofile(arg[4])
 dofile(arg[5])
-local modPath = arg[6]
+local View = dofile(arg[6])
+local Events = dofile(arg[7])
+dofile(arg[8])
+local modPath = arg[9]
 assert(loadfile(modPath))
 local specDir = string.match(arg[0], "^(.*)[/\\]") or "."
 local Spec = dofile(specDir .. "/spec_harness.lua")
@@ -146,11 +150,17 @@ local function stubInput(world)
     local function setVisibility(_, eventId, visible)
         world.visibility[#world.visibility + 1] = { id = eventId, visible = visible }
     end
+    GS_PRIO_VERY_HIGH = 42
+    world.priorities = {}
     g_inputBinding = {
         beginActionEventsModification = begin,
         endActionEventsModification = finish,
         registerActionEvent = register,
         setActionEventTextVisibility = setVisibility,
+        setActionEventTextPriority = function(self, id, priority)
+            assert(self == g_inputBinding and priority == GS_PRIO_VERY_HIGH)
+            world.priorities[#world.priorities + 1] = id
+        end,
     }
     PlayerInputComponent = { registerGlobalPlayerActionEvents = function() end }
     --- The game's registration, in the documented order, calling the component's method without an argument.
@@ -356,13 +366,21 @@ local function noGui()
     DialogElement = nil
 end
 
---- Install the render, input, dialog and translation stubs, recording into `world`.
+--- The colour of the shadow drawn under each text row, as the colour stub records it.
+local SHADOW = "0 0 0 0.75"
+
+--- Install the render, input, dialog and translation stubs, recording into `world`. A row drawn in the shadow
+-- colour goes to `world.shadows`, every other row to `world.drawn`; `order` counts both.
 local function stubGame(world)
     RenderText = { ALIGN_LEFT = 0 }
-    setTextAlignment = function() end
+    setTextAlignment = function(alignment) world.alignment = alignment end
     setTextBold = function() end
-    setTextColor = function() end
-    renderText = function(x, y, _, text) world.drawn[#world.drawn + 1] = { x = x, y = y, text = text } end
+    setTextColor = function(r, g, b, a) world.colour = table.concat({ r, g, b, a }, " ") end
+    renderText = function(x, y, _, text)
+        local list = world.colour == SHADOW and world.shadows or world.drawn
+        world.renders = world.renders + 1
+        list[#list + 1] = { x = x, y = y, text = text, order = world.renders }
+    end
     addModEventListener = function(listener) world.listeners[#world.listeners + 1] = listener end
     Utils = {
         appendedFunction = function(first, second)
@@ -381,17 +399,41 @@ local function stubGame(world)
             world.dialog = { callback = callback, target = target, prompt = prompt }
         end,
     }
+    AIMessageSuccessStoppedByUser = nil
     g_i18n = { getText = function(_, key) return "<" .. key .. ">" end }
+end
+
+local function stubNetwork(world, env)
+    world.classes, world.registrations = {}, 0
+    env.Event = { new = function(mt) return setmetatable({}, mt) end }
+    env.InitEventClass = function(class, name)
+        world.registrations = world.registrations + 1
+        assert(not world.classes[name], "duplicate " .. name)
+        world.classes[name], class.name = class, name
+    end
+    env.streamWriteUInt8 = function(queue, n)
+        assert(n >= 0 and n <= 255 and n % 1 == 0)
+        queue[#queue + 1] = n
+    end
+    env.streamWriteString = function(queue, value)
+        expectEqual(type(value), "string", "wire value")
+        queue[#queue + 1] = value
+    end
+    local function read(queue) return table.remove(queue, 1) end
+    env.streamReadUInt8, env.streamReadString = read, read
 end
 
 --- Return a fresh game world over `files`, run `change` on its stubs, then load FaeMod into it.
 local function newWorld(files, change)
     local world = {
-        files = files or {}, open = {}, opened = 0, drawn = {}, listeners = {}, actions = {}, events = {},
+        files = files or {}, open = {}, opened = 0, drawn = {}, shadows = {}, renders = 0, listeners = {}, actions = {},
+        events = {},
         printed = {}, gameSaves = 0, registered = {}, eventIds = {}, nextEventId = 0, visibility = {},
     }
     stubXml(world)
     stubGame(world)
+    stubNetwork(world, _G)
+    g_server, g_client, FaeBoardEvents = nil, nil, Events
     print = function(text) world.printed[#world.printed + 1] = text end
     FaeMod = nil
     if change then
@@ -535,15 +577,15 @@ end)
 case("a refused load keeps the board closed and saving off", function()
     local files = savedFiles()
     local before = copy(files[PATH])
-    files[PATH]["faeJobBoard#formatVersion"] = 2
+    files[PATH]["faeJobBoard#formatVersion"] = 3
     local world = newWorld(files)
     start(world)
     press(world, "FAE_BOARD_TOGGLE")
     expectEqual(frame(world), "", "stays closed")
     save(world)
-    expectEqual(files[PATH]["faeJobBoard#formatVersion"], 2, "file kept")
+    expectEqual(files[PATH]["faeJobBoard#formatVersion"], 3, "file kept")
     expectEqual(files[PATH]["faeJobBoard#jobCount"], before["faeJobBoard#jobCount"], "jobs kept")
-    expectEqual(printed(world, "format version 2"), 1, "reason")
+    expectEqual(printed(world, "format version 3"), 1, "reason")
     expectEqual(printed(world, PATH .. " was not read"), 1, "path")
     expectEqual(printed(world, LEAVE_HINT), 1, "hint")
     expectEqual(printed(world, "job board ready"), 0, "no ready line")
@@ -593,7 +635,7 @@ case("hooks are installed once when the file is loaded twice", function()
     local registered = 0
     g_inputBinding.registerActionEvent = function() registered = registered + 1 end
     start(world)
-    expectEqual(registered, 7, "one registration per action")
+    expectEqual(registered, 8, "one registration per action")
     save(world)
     expectEqual(world.opened, 2, "one document written and one read back per save")
 end)
@@ -602,8 +644,8 @@ case("key events go into the context the game has open", function()
     local world = newWorld()
     start(world)
     local inContext, total = faeEvents(world, "PLAYER")
-    expectEqual(total, 7, "fae events")
-    expectEqual(inContext, 7, "fae events in PLAYER")
+    expectEqual(total, 8, "fae events")
+    expectEqual(inContext, 8, "fae events in PLAYER")
     local last = world.events[#world.events]
     expectEqual(last.action, "BASE_GAME", "the game's later registration")
     expectEqual(last.context, "PLAYER", "context of the game's later registration")
@@ -617,7 +659,7 @@ case("the game's removal takes the key events, so none doubles", function()
         expectEqual(select(2, faeEvents(world, "PLAYER")), 0, "fae events left after removal")
         world.gameRegister(world.component)
     end
-    expectEqual(select(2, faeEvents(world, "PLAYER")), 7, "fae events after two rounds")
+    expectEqual(select(2, faeEvents(world, "PLAYER")), 8, "fae events after two rounds")
     press(world, "FAE_BOARD_TOGGLE")
     expectEqual(world.mod.state.view.open, true, "keys still act")
 end)
@@ -628,7 +670,7 @@ case("a caller with another open context and an argument gets the events there",
     g_inputBinding:beginActionEventsModification("VEHICLE")
     newComponent():registerGlobalPlayerActionEvents("OTHER")
     g_inputBinding:endActionEventsModification()
-    expectEqual(faeEvents(world, "VEHICLE"), 7, "fae events in VEHICLE")
+    expectEqual(faeEvents(world, "VEHICLE"), 8, "fae events in VEHICLE")
 end)
 
 case("every key triggers on key down only and starts active", function()
@@ -645,7 +687,7 @@ case("every key triggers on key down only and starts active", function()
             expectEqual(active, true, event.action .. " startActive")
         end
     end
-    expectEqual(checked, 7, "events checked")
+    expectEqual(checked, 8, "events checked")
 end)
 
 local REFUSED = "FAE: the key for FAE_BOARD_ADD was not registered; another action may use its key"
@@ -669,6 +711,29 @@ case("an unknown or successful registration result prints no key line", function
         start(world)
         expectEqual(printed(world, "was not registered"), 0, "no line for " .. tostring(result))
     end
+end)
+
+case("a key that registered since the map load stays silent on a later refusal", function()
+    local world = newWorld()
+    world.registered = { FAE_BOARD_ADD = true }
+    start(world)
+    world.registered.FAE_BOARD_ADD = false
+    world.gameRegister(newComponent())
+    world.gameRegister(newComponent())
+    expectEqual(printed(world, "was not registered"), 0, "silent after a registration")
+end)
+
+case("a map reload forgets registered and reported keys", function()
+    local world = newWorld()
+    world.registered = { FAE_BOARD_ADD = true }
+    start(world)
+    world.mod:deleteMap()
+    world.registered.FAE_BOARD_ADD = false
+    start(world)
+    expectEqual(printed(world, REFUSED), 1, "refused in the new map")
+    world.mod:deleteMap()
+    start(world)
+    expectEqual(printed(world, REFUSED), 2, "once per map load")
 end)
 
 case("deleteMap drops the state", function()
@@ -952,7 +1017,7 @@ end)
 
 case("a refused read says so without a board until the toggle", function()
     local files = savedFiles()
-    files[PATH]["faeJobBoard#formatVersion"] = 2
+    files[PATH]["faeJobBoard#formatVersion"] = 3
     local world = newWorld(files)
     start(world)
     expectEqual(frame(world), NOT_LOADED, "refused")
@@ -1009,7 +1074,7 @@ end)
 local function emptyBoardFile()
     local values = {}
     local function set(path, value) values[path] = value end
-    assert(FaeBoardSave.write(Board.new(), { setString = set, setInt = set }))
+    assert(FaeBoardSave.write(Board.new(), { setString = set, setInt = set }, assert(Receipts.new("fae"))))
     return values
 end
 
@@ -1105,7 +1170,7 @@ case("a bad write does not open another savegame's unread board to overwriting",
     expectEqual(next(world.files[other]), nil, "kept")
     expectEqual(printed(world, other .. " holds a board that was not read"), 1, "reason")
     save(world)
-    expectEqual(world.files[PATH]["faeJobBoard#formatVersion"], 1, "own file replaced")
+    expectEqual(world.files[PATH]["faeJobBoard#formatVersion"], 2, "own file replaced")
 end)
 
 case("a savegame without a directory never overwrites an unread second file", function()
@@ -1347,7 +1412,7 @@ case("a second file that does not read refuses the load as a board file would", 
     noLeak(world)
     local damaged = {
         { {}, "the save has no format version" },
-        { { ["faeJobBoard#formatVersion"] = 2 }, "the save has format version 2" },
+        { { ["faeJobBoard#formatVersion"] = 3 }, "the save has format version 3" },
         { { ["faeJobBoard#formatVersion"] = 1 }, "the save has no count" },
     }
     for index, entry in ipairs(damaged) do -- bound: three second files
@@ -1376,7 +1441,7 @@ case("a savegame with neither file starts an empty board without a line or a not
 end)
 
 case("a board file of another format never gives way to the second file", function()
-    for _, version in ipairs({ 0, 2 }) do -- bound: two versions
+    for _, version in ipairs({ 0, 3 }) do -- bound: two versions
         local files = twiceSaved()
         files[PATH]["faeJobBoard#formatVersion"] = version
         local main, previous = files[PATH], files[PREVIOUS]
@@ -1402,7 +1467,7 @@ end)
 
 case("a save after a refused or a raising load says again that the board was not read", function()
     local files = savedFiles()
-    files[PATH]["faeJobBoard#formatVersion"] = 2
+    files[PATH]["faeJobBoard#formatVersion"] = 3
     local changes = { false, function() fileExists = function() error("broken") end end }
     for index, change in ipairs(changes) do -- bound: two changes
         local world = newWorld(files, change or nil)
@@ -1457,11 +1522,12 @@ end)
 
 --- Ways a failed write can leave a board file with no job: with a checksum that differs, and with one that fits.
 local WRONG_LEFT = {
-    function(files)
-        files[PATH]["faeJobBoard#jobCount"] = 0
-        files[PATH]["faeJobBoard#retiredCount"] = 0
+    function(files, target)
+        local path = target or PATH
+        files[path]["faeJobBoard#jobCount"] = 0
+        files[path]["faeJobBoard#retiredCount"] = 0
     end,
-    function(files) files[PATH] = emptyBoardFile() end,
+    function(files, target) files[target or PATH] = emptyBoardFile() end,
 }
 
 case("a failed write that leaves a well formed wrong file never reaches the second file", function()
@@ -1888,6 +1954,53 @@ case("rows match the board for 0, 1 and 40 jobs", function()
     end
 end)
 
+case("dialog actions follow the displayed job when an earlier row disappears", function()
+    for _, release in ipairs({ false, true }) do -- bound: claim and hand back
+        local w = newWorld()
+        start(w)
+        seedJobs(w, 3)
+        local view = w.mod.state.view
+        for _ = 1, 3 do -- bound: claim, start, finish A
+            assert(View.act(view))
+        end
+        if release then
+            assert(View.select(view, 2))
+            assert(View.act(view))
+        end
+        press(w, "FAE_BOARD_TOGGLE")
+        local dialog = assert(w.gui.current)
+        dialog.jobList:selectIndex(2)
+        expectEqual(dialog.jobList.cells[2].attributes.cargo.text, "Cargo2", "B displayed")
+        expectEqual(View.clear(view), 1, "A removed behind dialog")
+        if release then dialog:onClickRelease() else dialog:onClickAct() end
+        expectEqual(Board.get(view.board, "job-2").state, release and "open" or "claimed", "B acted on")
+        expectEqual(Board.get(view.board, "job-3").state, "open", "C untouched")
+        expectEqual(#dialog.jobList.cells, 2, "rows refreshed")
+        expectEqual(dialog.items[1].id, "job-2", "B moved to first row")
+    end
+end)
+
+case("a vanished dialog job refuses both actions and refreshes the rows", function()
+    for _, button in ipairs({ "onClickAct", "onClickRelease" }) do -- bound: two single-job buttons
+        local w = newWorld()
+        start(w)
+        seedJobs(w, 2)
+        local view = w.mod.state.view
+        press(w, "FAE_BOARD_TOGGLE")
+        local dialog = assert(w.gui.current)
+        dialog.jobList:selectIndex(1)
+        for _ = 1, 3 do -- bound: claim, start, finish A
+            assert(View.act(view))
+        end
+        expectEqual(View.clear(view), 1, "displayed job gone")
+        dialog[button](dialog)
+        expectEqual(dialog.messageText.text, "<fae_reason_no_job>", "missing job notice")
+        expectEqual(Board.get(view.board, "job-2").state, "open", "replacement untouched")
+        expectEqual(#dialog.jobList.cells, 1, "only B remains")
+        expectEqual(dialog.jobList.cells[1].attributes.cargo.text, "Cargo2", "replacement displayed")
+    end
+end)
+
 case("each button acts once on the selected job", function()
     local world = newWorld()
     start(world)
@@ -1942,6 +2055,31 @@ case("add closes, asks, reopens", function()
     expectEqual(dialog.jobList.cells[1].attributes.cargo.text, "Oats", "added cargo")
 end)
 
+case("a raising text prompt drops the form and reopens the board once", function()
+    for step = 1, 2 do -- bound: first prompt and one deferred prompt
+        local world = newWorld()
+        start(world)
+        press(world, "FAE_BOARD_TOGGLE")
+        local dialog = assert(world.gui.current, "dialog")
+        if step == 2 then dialog:onClickAdd() end
+        TextInputDialog.show = function() error("prompt failed") end
+        if step == 1 then
+            dialog:onClickAdd()
+        else
+            typeText(world, "Oats")
+        end
+        expectEqual(printed(world, "prompt failed"), 1, "original error logged")
+        expectEqual(world.gui.current, nil, "closed until draw")
+        world.mod:draw()
+        expectEqual(world.gui.current, dialog, "board reopened")
+        expectEqual(View.field(world.mod.state.view), nil, "form dropped")
+        expectEqual(#dialog.jobList.cells, 0, "no job added")
+        dialog:onClickBack()
+        world.mod:draw()
+        expectEqual(world.gui.current, nil, "no second reopen")
+    end
+end)
+
 case("cancel reopens", function()
     local world = newWorld()
     start(world)
@@ -1991,7 +2129,10 @@ case("loadProfiles false stops setup before creating or loading the dialog", fun
     local path = "gui/FaeProfiles.xml"
     expectEqual(world.gui.profiles[1], MOD_DIRECTORY .. path, "profile load path")
     expectEqual(printed(world, "menu board unavailable (" .. path .. "), the text board is used"), 1, "profile path")
-    expectEqual(#world.printed, 2, "board ready and one fallback line")
+    expectEqual(printed(world, "job board ready"), 1, "board ready")
+    expectEqual(printed(world, "menu board"), 1, "one fallback line")
+    expectEqual(printed(world, "the hired helper is off"), 1, "no helper modules in this world")
+    expectEqual(#world.printed, 3, "no other line")
     press(world, "FAE_BOARD_TOGGLE")
     expectEqual(frame(world):find("<fae_title>", 1, true) ~= nil, true, "text board opens")
 end)
@@ -2020,7 +2161,7 @@ case("loadGui nil -> text board plus log line", function()
     local text = frame(world)
     local line = "Wheat | 12.5 | North -> South | <fae_state_claimed> | <fae_claimant_player>"
     expectEqual(string.find(text, line, 1, true) ~= nil, true, "fallback draws job line")
-    expectEqual(world.drawn[1].x < 0.1, true, "left side")
+    expectEqual(world.drawn[1].x, 0.2, "right of the key help")
     expectEqual(world.drawn[1].y > world.drawn[2].y, true, "lines go down")
 end)
 
@@ -2088,32 +2229,53 @@ case("onOpen failure closes the shown menu before and after the opened hook", fu
     end
 end)
 
-case("fallback restores the latest hidden keys of each component", function()
-    local world = newWorld()
-    start(world)
-    removeByTarget(world, world.component)
-    world.gameRegister(world.component)
-    local other = newComponent()
-    g_inputBinding:beginActionEventsModification("VEHICLE")
-    other:registerGlobalPlayerActionEvents()
-    g_inputBinding:endActionEventsModification()
+local function expectLatestKeys(world, stale)
     local hidden = {}
-    for index = 8, 21 do -- bound: last two sets of seven registrations
+    for index = 1, 24 do -- bound: three sets of eight registrations
         local event = world.visibility[index]
-        if not event.visible then
+        if math.ceil(index / 8) ~= stale and not event.visible then
             hidden[event.id] = true
         end
     end
     world.visibility = {}
     g_gui.showDialog = function() return nil end
     expectOpenFallback(world, DIALOG_NAME)
-    expectEqual(#world.visibility, 12, "six per component")
+    expectEqual(#world.visibility, 12, "six per registration")
     for _, event in ipairs(world.visibility) do -- bound: twelve hidden actions
         expectEqual(hidden[event.id], true, "current hidden id " .. event.id)
         expectEqual(event.visible, true, "restored " .. event.id)
         hidden[event.id] = nil
     end
     expectEqual(next(hidden), nil, "all restored")
+end
+
+local function registerContext(component, context, named)
+    g_inputBinding:beginActionEventsModification(context)
+    component:registerGlobalPlayerActionEvents(named and context or nil)
+    g_inputBinding:endActionEventsModification()
+end
+
+case("fallback restores the latest hidden keys of each component", function()
+    local world = newWorld()
+    world.mod:loadMap("map")
+    local player, other = newComponent(), newComponent()
+    registerContext(player, "PLAYER", true)
+    removeByTarget(world, player)
+    registerContext(player, "PLAYER", true)
+    registerContext(other, "VEHICLE", false)
+    expectLatestKeys(world, 1)
+end)
+
+case("fallback restores both contexts of the same component", function()
+    for _, named in ipairs({ true, false }) do -- bound: with and without context names
+        local world = newWorld()
+        world.mod:loadMap("map")
+        local component = newComponent()
+        registerContext(component, "PLAYER", named)
+        registerContext(component, "VEHICLE", named)
+        registerContext(component, named and "VEHICLE" or "PLAYER", named)
+        expectLatestKeys(world, named and 2 or 1)
+    end
 end)
 
 case("missing or raising key help cannot interrupt fallback", function()
@@ -2263,6 +2425,719 @@ case("damaged board file notice visible in the dialog", function()
     expectEqual(frame(world), "", "dismissed after opening")
 end)
 
+--- Use the shipped guidance and helper modules with the same board the dialog cases loaded.
+local function loadDrive()
+    if not FaeAutoShell then
+        local names = { "Units", "RoadGraph", "RoadImport", "Guidance", "GameCargo", "JobDrive",
+            "Haul", "DriveShell", "Handover", "HelperDriver", "AutoDriveDriver", "AutoShell" }
+        for _, name in ipairs(names) do -- bound: twelve guidance and helper modules
+            dofile(specDir .. "/../../lua/fae/" .. name .. ".lua")
+        end
+    end
+end
+
+local function stubHotspot(w)
+    w.adds, w.moves, w.removes, w.deletes = 0, 0, 0, 0
+    local methods = {
+        order = "",
+        setWorldPosition = function(self, x, z)
+            w.moves = w.moves + 1
+            self.x, self.z = x, z
+        end,
+        setName = function(self, name) self.name = name end,
+        setPlaceable = function(self, placeable)
+            assert(self ~= w.onMap)
+            self.placeable, self.order = placeable, self.order .. "placeable "
+        end,
+        setPlaceableType = function(self, kind)
+            self.kind, self.order = kind, self.order .. "type "
+            if self.placeable and not w.noIcon then self.icon = {} end
+        end,
+        delete = function(self)
+            assert(self ~= w.onMap)
+            self.deleted, w.deletes = true, w.deletes + 1
+        end,
+    }
+    w.hotspot = copy(methods)
+    local first = w.hotspot
+    PlaceableHotspot = { TYPE = { UNLOADING = 7, EXCLAMATION_MARK = 11 } }
+    function PlaceableHotspot.new()
+        local marker = first or copy(methods)
+        first = nil
+        return marker
+    end
+    --- Fail at registration as the full map would at draw time.
+    function g_currentMission:addMapHotspot(marker)
+        if marker.kind == nil or marker.icon == nil then
+            error("PlaceableHotspot.lua:225: attempt to index nil with 'width'", 0)
+        end
+        marker.order = marker.order .. "add"
+        w.adds, w.onMap = w.adds + 1, marker
+    end
+    function g_currentMission:removeMapHotspot(marker)
+        assert(w.onMap == marker)
+        w.removes, w.onMap = w.removes + 1, nil
+        w.removedBeforeClear = w.mod.state ~= nil
+    end
+end
+
+local function stubDrive(w)
+    stubHotspot(w)
+    w.litres, w.samples, w.imports = 0, 0, 0
+    local vehicle = {
+        rootNode = 17, getUniqueId = function() return "tractor" end,
+        getDischargeState = function() return w.discharge end,
+        getChildVehicles = function(self) return { self } end,
+        getFillUnits = function() return { {} } end,
+        getFillUnitFillType = function() return w.litres > 0 and 1 or 0 end,
+        getFillUnitSupportsFillType = function(_, _, index) return index == 1 end,
+        getFillUnitFreeCapacity = function() return 100 - w.litres end,
+        getFillUnitFillLevel = function()
+            w.samples = w.samples + 1
+            return w.litres
+        end,
+    }
+    g_localPlayer = {
+        getIsInVehicle = function() return not w.walking end,
+        getCurrentVehicle = function() return vehicle end,
+        getPosition = function() return 30, 400, -195 end,
+    }
+    getWorldTranslation = function(node) assert(node == 17) return 30, 400, 0 end
+    localDirectionToWorld = function(node, x, y, z)
+        assert(node == 17 and x == 0 and y == 0 and z == 1)
+        return 0, 0, -1
+    end
+    g_currentMission.aiSystem = { getRoadSplines = function()
+        w.imports = w.imports + 1
+        return { 1 }
+    end }
+    getSplineLength = function() return 200 end
+    getSplinePosition = function(_, t) return 30, 0, -200 * t end
+    getIsSplineClosed = function() return false end
+    getUserAttribute = function() return nil end
+    FillType = { UNKNOWN = 0 }
+    Dischargeable = { DISCHARGE_STATE_GROUND = 42 }
+    g_fillTypeManager = { getFillTypeByIndex = function() return { name = "Wheat" } end,
+        getFillTypeIndexByName = function(_, name) return name == "Wheat" and 1 or 0 end }
+    local function station(name, z, id)
+        return { supportedFillTypes = { true }, getName = function() return name end,
+            owningPlaceable = { getUniqueId = function() return id end },
+            getAITargetPositionAndDirection = function() return 30, z end }
+    end
+    w.northStation = station("North", -200, "north-id")
+    w.southStation = station("South", 250, "south-id")
+    g_currentMission.storageSystem = {
+        getLoadingStations = function() return { w.northStation } end,
+        getUnloadingStations = function() return { w.southStation } end,
+    }
+end
+
+local function driveWorld(change)
+    loadDrive()
+    local w = newWorld(nil, function(world)
+        stubDrive(world)
+        if change then change(world) end
+    end)
+    start(w)
+    local view = w.mod.state.view
+    assert(Board.add(view.board, { id = "j", source = "North", destination = "South", cargo = "Wheat", quantity = 50 }))
+    assert(View.act(view))
+    return w
+end
+
+--- Take a reading at the source or destination, then optionally wait for the transfer to settle.
+local function sampleAt(w, z, litres, settle)
+    getWorldTranslation = function() return 30, 400, z end
+    w.litres = litres
+    w.mod:update(500)
+    if settle then
+        w.mod:update(2000)
+    end
+end
+
+local function halfDelivered()
+    local w = driveWorld()
+    sampleAt(w, -200, 0)
+    sampleAt(w, -200, 50, true)
+    sampleAt(w, 250, 50)
+    sampleAt(w, 250, 25, true)
+    save(w)
+    return w
+end
+
+local function resume(files)
+    local w = newWorld(files, stubDrive)
+    start(w)
+    return w
+end
+
+local function expectHaul(w, loaded, delivered, count)
+    local state = w.mod.state
+    local totals = assert(Receipts.totals(state.ledger, "j"))
+    local job = assert(Board.get(state.view.board, "j"))
+    expectEqual(totals.loaded, loaded, "ledger loaded")
+    expectEqual(totals.delivered, delivered, "ledger delivered")
+    expectEqual(totals.onCarrier, loaded - delivered, "ledger remaining")
+    expectEqual(job.delivered, delivered, "job delivered")
+    expectEqual(#assert(Receipts.list(state.ledger)), count, "receipts")
+    expectEqual(Receipts.nextId(state.ledger, "j"), "j/" .. (count + 1), "next transfer")
+end
+
+case("a half delivery resumes and finishes once across saves", function()
+    local w = halfDelivered()
+    expectHaul(w, 50, 25, 2)
+    local again = resume(w.files)
+    expectHaul(again, 50, 25, 2)
+    sampleAt(again, 250, 25)
+    expectEqual(FaeDriveShell.ledger(again.mod.state.drive), again.mod.state.ledger, "shared ledger")
+    sampleAt(again, 250, 0, true)
+    expectHaul(again, 50, 50, 3)
+    expectEqual(Board.get(again.mod.state.view.board, "j").state, "finished", "job")
+    save(again)
+    local last = resume(again.files)
+    sampleAt(last, 250, 0, true)
+    expectHaul(last, 50, 50, 3)
+    expectEqual(Board.get(last.mod.state.view.board, "j").state, "finished", "saved job")
+end)
+
+case("saving in mid-transfer flushes the latest reading once", function()
+    local w = driveWorld()
+    sampleAt(w, -200, 0)
+    sampleAt(w, -200, 25)
+    expectEqual(#Receipts.list(FaeDriveShell.ledger(w.mod.state.drive)), 0, "still open")
+    save(w)
+    expectEqual(w.files[PATH]["faeJobBoard#receiptCount"], 1, "flushed")
+    save(w)
+    expectHaul(resume(w.files), 25, 0, 1)
+end)
+
+case("a raising flush is logged and saving continues", function()
+    local w = driveWorld()
+    sampleAt(w, -200, 0)
+    local flush = FaeDriveShell.flush
+    FaeDriveShell.flush = function() error("flush broke", 0) end
+    save(w)
+    FaeDriveShell.flush = flush
+    expectEqual(printed(w, "failed: flush broke"), 1, "logged")
+    expectEqual(w.mod.state.notice, nil, "saved")
+    expectEqual(w.files[PATH]["faeJobBoard#receiptCount"], 0, "ledger saved")
+    expectEqual(w.files[PATH]["faeJobBoard#jobCount"], 1, "job saved")
+end)
+
+--- Start a load at North that has not settled yet: 25 l aboard, no receipt, board open.
+local function settlingLoad(textBoard)
+    local w = driveWorld(textBoard and noGui or nil)
+    sampleAt(w, -200, 0)
+    sampleAt(w, -200, 25)
+    expectEqual(#Receipts.list(w.mod.state.ledger), 0, "still settling")
+    press(w, "FAE_BOARD_TOGGLE")
+    return w
+end
+
+--- Deliver all 50 l to South without letting the unload settle; a second open job k waits below job j.
+local function finalSettle(textBoard)
+    local w = driveWorld(textBoard and noGui or nil)
+    local board = w.mod.state.view.board
+    assert(Board.add(board, { id = "k", source = "North", destination = "South", cargo = "Wheat", quantity = 5 }))
+    sampleAt(w, -200, 0)
+    sampleAt(w, -200, 50, true)
+    sampleAt(w, 250, 50)
+    sampleAt(w, 250, 0)
+    expectEqual(Board.get(board, "j").state, "active", "unload still settling")
+    press(w, "FAE_BOARD_TOGGLE")
+    return w, board
+end
+
+case("hand back during a settling load records the receipt, dialog and key", function()
+    for _, textBoard in ipairs({ false, true }) do -- bound: dialog and text board
+        local w = settlingLoad(textBoard)
+        if textBoard then press(w, "FAE_BOARD_RELEASE") else w.gui.current:onClickRelease() end
+        expectEqual(Board.get(w.mod.state.view.board, "j").state, "open", "handed back")
+        expectHaul(w, 25, 0, 1)
+    end
+end)
+
+case("start during a settling load starts the job and goes no further, dialog and key", function()
+    for _, textBoard in ipairs({ false, true }) do -- bound: dialog and text board
+        local w = settlingLoad(textBoard)
+        expectEqual(Board.get(w.mod.state.view.board, "j").state, "claimed", "not started yet")
+        if textBoard then press(w, "FAE_BOARD_ACT") else w.gui.current:onClickAct() end
+        expectEqual(Board.get(w.mod.state.view.board, "j").state, "active", "started, not finished")
+        expectHaul(w, 25, 0, 1)
+    end
+end)
+
+--- A stale Start click must refresh the dialog before a separate click can finish the job.
+case("a load settles while the dialog still shows Start", function()
+    local w = settlingLoad(false)
+    local dialog, board = assert(w.gui.current), w.mod.state.view.board
+    w.mod:update(2000)
+    expectEqual(Board.get(board, "j").state, "active", "load started job")
+    expectEqual(dialog.actButton.text, "<fae_button_start>", "caption stays put")
+    sampleAt(w, -200, 30)
+    -- Reload need not fire a selection callback. Refresh must store the new step on its own.
+    dialog.jobList:setDelegate(nil)
+    dialog:onClickAct()
+    expectEqual(Board.get(board, "j").state, "active", "stale Start must not finish")
+    expectHaul(w, 25, 0, 1)
+    expectEqual(dialog.jobList.cells[1].attributes.state.text, "<fae_state_active>", "row refreshed")
+    expectEqual(dialog.actButton.text, "<fae_button_finish>", "Finish now displayed")
+    expectEqual(dialog.messageText.text, "", "no refusal")
+    dialog:onClickAct()
+    expectEqual(Board.get(board, "j").state, "finished", "explicit Finish")
+    expectHaul(w, 30, 0, 2)
+end)
+
+case("finish during the final settle", function()
+    local w, board = finalSettle(true)
+    press(w, "FAE_BOARD_ACT")
+    expectEqual(Board.get(board, "j").state, "finished", "finished by the delivery")
+    expectHaul(w, 50, 50, 2)
+end)
+
+case("flush finishes the job, then the action", function()
+    for _, button in ipairs({ "onClickAct", "onClickRelease" }) do -- bound: two board buttons
+        local w, board = finalSettle(false)
+        local dialog = assert(w.gui.current, "dialog")
+        dialog[button](dialog)
+        expectEqual(Board.get(board, "j").state, "finished", button .. " finished job kept")
+        expectEqual(Board.get(board, "k").state, "open", button .. " other job untouched")
+        expectEqual(Board.get(board, "k").claimant, nil, button .. " other job unclaimed")
+        local reason = button == "onClickRelease" and "fae_reason_not_held" or nil
+        expectEqual(w.mod.state.view.message, reason, button .. " refusal")
+        expectHaul(w, 50, 50, 2)
+    end
+end)
+
+case("guidance lost during a settling unload", function()
+    local w = driveWorld()
+    sampleAt(w, -200, 0)
+    sampleAt(w, -200, 50, true)
+    sampleAt(w, 250, 50)
+    sampleAt(w, 250, 20)
+    getSplineLength = nil
+    w.mod:update(16)
+    expectEqual(FaeDriveShell.target(w.mod.state.drive), nil, "guidance cleared")
+    expectHaul(w, 50, 30, 2)
+end)
+
+--- The 0.1.0 checksum for two zero counts, with no ledger fields.
+local function legacyFile()
+    return { ["faeJobBoard#formatVersion"] = 1, ["faeJobBoard#jobCount"] = 0,
+        ["faeJobBoard#retiredCount"] = 0, ["faeJobBoard#checksum"] = 354320300 }
+end
+
+case("a 0.1.0 board upgrades with an empty ledger in both files", function()
+    local w = newWorld({ [PATH] = legacyFile() })
+    start(w)
+    expectEqual(#assert(Receipts.list(w.mod.state.ledger)), 0, "legacy ledger")
+    addJob(w)
+    save(w)
+    for _, path in ipairs({ PATH, PREVIOUS }) do -- bound: two files
+        expectEqual(w.files[path]["faeJobBoard#formatVersion"], 2, path)
+        expectEqual(w.files[path]["faeJobBoard#receiptCount"], 0, "empty")
+        expectEqual(w.files[path]["faeJobBoard#receiptScope"], "fae", "scope")
+    end
+    expectEqual(w.files[PATH]["faeJobBoard#jobCount"], 1, "live board")
+    expectEqual(w.files[PREVIOUS]["faeJobBoard#jobCount"], 0, "legacy board")
+end)
+
+local function twoDeliveries()
+    local w = halfDelivered()
+    sampleAt(w, 250, 0, true)
+    save(w)
+    expectHaul(w, 50, 50, 3)
+    return w
+end
+
+case("a damaged receipt restores the earlier board and its receipts", function()
+    local w = twoDeliveries()
+    w.files[PATH]["faeJobBoard.receipts.receipt(2)#quantity"] = "24"
+    local again = resume(w.files)
+    expectEqual(frame(again), FROM_PREVIOUS, "notice")
+    expectHaul(again, 50, 25, 2)
+    save(again)
+    expectHaul(resume(again.files), 50, 25, 2)
+end)
+
+case("a valid file with the wrong receipts fails read-back and stays out of backup", function()
+    local w = halfDelivered()
+    local records = assert(Receipts.toRecords(w.mod.state.ledger))
+    local original = records.entries[1].claimant
+    records.entries[1].claimant = original .. "-changed"
+    local other = assert(Receipts.fromRecords(records, records.scope))
+    local values = {}
+    local function set(path, value) values[path] = value end
+    assert(FaeBoardSave.write(w.mod.state.view.board, { setString = set, setInt = set }, other))
+    w.only = PATH
+    w.damage = function(files, path) files[path] = values end
+    save(w)
+    expectEqual(w.mod.state.notice, "fae_notice_not_saved", "refused")
+    expectEqual(printed(w, "receipt 1 field claimant differs"), 1, "reason")
+    w.damage = nil
+    save(w)
+    expectEqual(w.mod.state.notice, nil, "retry")
+    for _, path in ipairs({ PATH, PREVIOUS }) do -- bound: two files
+        expectEqual(w.files[path]["faeJobBoard.receipts.receipt(0)#claimant"], original, path)
+    end
+end)
+
+case("a failed main write puts back the older ledger with its board", function()
+    local w = twoDeliveries()
+    local earlier = copy(w.files[PREVIOUS])
+    w.only, w.failSave = PATH, true
+    save(w)
+    expectEqual(w.mod.state.notice, "fae_notice_not_saved", "refused")
+    for path, value in pairs(earlier) do -- bound: fields of the earlier board and two receipts
+        expectEqual(w.files[PREVIOUS][path], value, path)
+    end
+    expectHaul(resume(w.files), 50, 50, 3)
+    expectHaul(resume({ [PREVIOUS] = w.files[PREVIOUS] }), 50, 25, 2)
+end)
+
+case("a failed write restores a version 1 backup with an empty ledger", function()
+    local w = halfDelivered()
+    w.files[PREVIOUS] = legacyFile()
+    w.only, w.failSave = PATH, true
+    save(w)
+    local again = resume({ [PREVIOUS] = w.files[PREVIOUS] })
+    expectEqual(frame(again), FROM_PREVIOUS, "loaded")
+    expectEqual(#assert(Receipts.list(again.mod.state.ledger)), 0, "empty ledger")
+    expectEqual(#assert(Board.list(again.mod.state.view.board)), 0, "older board")
+end)
+
+case("guidance adds moves and releases one marker", function()
+    local w = driveWorld()
+    w.southStation.owningPlaceable = w.northStation.owningPlaceable
+    expectEqual(w.imports, 0, "lazy roads")
+    w.mod:update(16)
+    expectEqual(w.onMap, w.hotspot, "added")
+    expectEqual(w.onMap.x, 30, "x")
+    expectEqual(w.onMap.z, -200, "z")
+    expectEqual(w.onMap.name, "North", "name")
+    expectEqual(printed(w, "FAE: roads 1, nodes 2, edges 2"), 1, "bidirectional road")
+    expectEqual(printed(w, "FAE: guidance to_source North, 200 m"), 1, "phase log")
+    local view = w.mod.state.view
+    assert(FaeReceipts.record(FaeDriveShell.ledger(w.mod.state.drive), {
+        id = "j/1", job = "j", epoch = Board.get(view.board, "j").claimEpoch, claimant = view.claimant,
+        cargo = "Wheat", unit = "l", carrier = "tractor", kind = "load", place = "North", tolerance = 1,
+        carrierBefore = 0, carrierAfter = 50,
+    }))
+    w.litres = 50
+    w.mod:update(499)
+    expectEqual(w.samples, 1, "milliseconds")
+    expectEqual(w.moves, 1, "unchanged")
+    w.mod:update(1)
+    expectEqual(w.onMap.name, "South", "delivery")
+    expectEqual(w.onMap.z, 250, "moved")
+    expectEqual(w.adds, 1, "reused")
+    expectEqual(w.moves, 2, "one move")
+    expectEqual(printed(w, "FAE: guidance to_destination South,"), 1, "new phase")
+    expectEqual(printed(w, "FAE: guidance to_source"), 1, "no repeat")
+    assert(View.release(w.mod.state.view))
+    w.mod:update(16)
+    expectEqual(w.removes, 1, "removed")
+    expectEqual(w.deletes, 1, "deleted")
+    expectEqual(frame(w), "", "guidance ended")
+    w.mod:deleteMap()
+    expectEqual(w.deletes, 1, "no double deletion")
+end)
+
+case("missing ground constant warns once and keeps guidance", function()
+    for _, value in ipairs({ false, {} }) do -- bound: absent table and absent field
+        local w = driveWorld()
+        Dischargeable = value or nil
+        w.mod:update(16)
+        w.mod:update(500)
+        expectEqual(printed(w, "Dischargeable.DISCHARGE_STATE_GROUND is missing"), 1, "warning")
+        expectEqual(w.samples, 2, "cargo still read")
+        expectEqual(w.onMap.name, "North", "guidance")
+    end
+end)
+
+case("ground discharge from the engine appears in guidance", function()
+    local w = driveWorld()
+    getWorldTranslation = function() return 30, 400, 250 end
+    w.litres = 40
+    w.mod:update(16)
+    w.litres, w.discharge = 20, 42
+    w.mod:update(500)
+    w.mod:update(2000)
+    assert(frame(w):find("<fae_haul_ground>", 1, true))
+    expectEqual(printed(w, "Dischargeable.DISCHARGE_STATE_GROUND is missing"), 0, "available")
+end)
+
+case("deleteMap retires a live marker before dropping state", function()
+    local w = driveWorld()
+    w.mod:update(16)
+    g_currentMission = nil
+    w.mod:deleteMap()
+    expectEqual(w.removedBeforeClear, true, "order")
+    expectEqual(w.removes, 1, "removed")
+    expectEqual(w.deletes, 1, "deleted")
+    expectEqual(w.onMap, nil, "off map")
+    w.mod:update(16)
+    expectEqual(w.adds, 1, "no more updates")
+end)
+
+case("guidance sits below notices and hides behind either board", function()
+    for _, textBoard in ipairs({ true, false }) do -- bound: text board and dialog
+        local w = driveWorld(textBoard and noGui or nil)
+        w.mod:update(16)
+        w.mod.state.notice = "fae_notice_save_off"
+        assert(frame(w):find("<fae_drive_to_source>", 1, true))
+        expectEqual(w.drawn[1].text, "<fae_notice_save_off>", "notice")
+        expectEqual(w.drawn[2].y, 0.928, "guidance")
+        assert(w.drawn[1].y > w.drawn[2].y and w.drawn[2].y > w.drawn[3].y)
+        press(w, "FAE_BOARD_TOGGLE")
+        expectEqual(frame(w):find("fae_drive_", 1, true), nil, "hidden")
+        if w.gui.current then
+            w.gui.current:onClickBack()
+        else
+            press(w, "FAE_BOARD_TOGGLE")
+        end
+        w.walking = true
+        w.mod:update(500)
+        assert(frame(w):find("<fae_drive_loading>", 1, true))
+        expectEqual(w.samples, 1, "on foot")
+        expectEqual(w.moves, 1, "same station")
+    end
+end)
+
+local function boardStillWorks(w)
+    press(w, "FAE_BOARD_TOGGLE")
+    local dialog = assert(w.gui.current)
+    dialog:onClickAct()
+    expectEqual(dialog.jobList.cells[1].attributes.state.text, "<fae_state_active>", "board acts")
+    dialog:onClickBack()
+end
+
+case("each missing guidance name logs once and leaves the board working", function()
+    local names = {
+        "g_localPlayer", "g_localPlayer.getCurrentVehicle", "g_localPlayer.getIsInVehicle", "g_localPlayer.getPosition",
+        "getWorldTranslation", "localDirectionToWorld", "g_currentMission.aiSystem", "aiSystem.getRoadSplines",
+        "getSplineLength", "getSplinePosition", "getIsSplineClosed", "getUserAttribute",
+        "g_currentMission.storageSystem", "g_fillTypeManager", "FillType.UNKNOWN",
+    }
+    for _, name in ipairs(names) do -- bound: fifteen engine names
+        local w = driveWorld()
+        local owner, field = name:match("^([^.]+)%.(.+)$")
+        local object = owner == "aiSystem" and g_currentMission.aiSystem or _G[owner] or _G
+        object[field or name] = nil
+        local count = #w.printed
+        w.mod:update(16)
+        w.mod:update(16)
+        expectEqual(printed(w, name .. " is missing"), 1, name)
+        expectEqual(#w.printed, count + 1, "one line")
+        expectEqual(frame(w), "", "guidance off")
+        expectEqual(w.adds, 0, "marker off")
+        boardStillWorks(w)
+    end
+end)
+
+case("an update exception logs once across a hundred frames", function()
+    local w = driveWorld()
+    local saved = FaeDriveShell.tick
+    FaeDriveShell.tick = function() error("update exploded") end
+    local ok, problem = pcall(function()
+        for _ = 1, 100 do w.mod:update(16) end -- bound: 100 frames
+    end)
+    FaeDriveShell.tick = saved
+    assert(ok, problem)
+    expectEqual(printed(w, "update exploded"), 1, "one update error")
+    boardStillWorks(w)
+end)
+
+case("each missing hotspot name leaves text guidance and the board working", function()
+    local names = { "new", "setWorldPosition", "setName", "delete", "addMapHotspot", "removeMapHotspot" }
+    for _, name in ipairs(names) do -- bound: six marker names
+        local w = driveWorld()
+        local owner = name == "new" and PlaceableHotspot or w.hotspot[name] and w.hotspot or g_currentMission
+        owner[name] = nil
+        w.mod:update(10)
+        w.mod:update(10)
+        expectEqual(printed(w, "." .. name .. " is missing"), 1, name)
+        expectEqual(w.adds, 0, "no incomplete marker")
+        assert(frame(w):find("<fae_drive_to_source>", 1, true))
+        boardStillWorks(w)
+    end
+end)
+
+case("a failed marker logs once and leaves guidance visible", function()
+    local function fail() error("marker exploded") end
+    local changes = {
+        function() PlaceableHotspot.new = fail end,
+        function(w) w.hotspot.setWorldPosition = fail end,
+        function(w) w.hotspot.setName = fail end,
+        function() g_currentMission.addMapHotspot = fail end,
+        function() g_currentMission.removeMapHotspot = fail end,
+        function(w) w.hotspot.delete = fail end,
+    }
+    for _, change in ipairs(changes) do -- bound: six marker calls
+        local w = driveWorld(change)
+        w.mod:update(10)
+        w.mod:update(10)
+        assert(frame(w):find("<fae_drive_to_source>", 1, true))
+        assert(View.release(w.mod.state.view))
+        w.mod:update(10)
+        assert(View.act(w.mod.state.view))
+        w.mod:update(10)
+        expectEqual(printed(w, "marker exploded"), 1, "one marker error")
+        assert(frame(w):find("<fae_drive_to_source>", 1, true))
+        assert(w.adds <= 1, "disabled after failure")
+    end
+end)
+
+case("the marker gets the exclamation mark before it goes on the map", function()
+    local w = driveWorld()
+    w.mod:update(16)
+    expectEqual(w.adds, 1, "on the map")
+    expectEqual(w.hotspot.kind, PlaceableHotspot.TYPE.EXCLAMATION_MARK, "job marker")
+    expectEqual(printed(w, "guidance marker failed"), 0, "no marker error")
+end)
+
+case("the station owner precedes the type and map registration", function()
+    local w = driveWorld()
+    function g_currentMission.storageSystem:getLoadingStations() return { w.southStation, w.northStation } end
+    w.mod:update(16)
+    assert(w.onMap, table.concat(w.printed, " | "))
+    expectEqual(w.onMap.placeable, w.northStation.owningPlaceable, "loading station owner")
+    expectEqual(w.onMap.order, "placeable type add", "map icon setup")
+end)
+
+case("an unchanged target adds one marker", function()
+    local w = driveWorld()
+    for _ = 1, 3 do w.mod:update(16) end -- bound: three frames
+    expectEqual(w.adds, 1, "one add")
+    expectEqual(w.moves, 1, "one position")
+    expectEqual(w.deletes, 0, "still live")
+end)
+
+case("a new station owner replaces the marker", function()
+    local w = driveWorld()
+    sampleAt(w, -200, 0)
+    local source = assert(w.onMap)
+    sampleAt(w, -200, 50, true)
+    expectEqual(w.removes, 1, "source removed")
+    expectEqual(source.deleted, true, "source deleted")
+    expectEqual(w.adds, 2, "destination added")
+    assert(w.onMap ~= source)
+    expectEqual(w.onMap.placeable, w.southStation.owningPlaceable, "unloading station owner")
+end)
+
+case("marker cleanup leaves the station owner alive", function()
+    local w = driveWorld()
+    local owner = w.northStation.owningPlaceable
+    function owner:delete() self.deleted = true end
+    w.mod:update(16)
+    w.mod:deleteMap()
+    expectEqual(w.deletes, 1, "hotspot deleted")
+    expectEqual(owner.deleted, nil, "owner untouched")
+end)
+
+case("a missing placeable skips only this target", function()
+    for _, sold in ipairs({ false, true }) do -- bound: no id and sold after the snapshot
+        local w = driveWorld()
+        local reads = 0
+        function g_currentMission.storageSystem:getLoadingStations()
+            reads = reads + 1
+            if sold and reads > 1 then return {} end
+            return { w.northStation }
+        end
+        if not sold then w.northStation.owningPlaceable.getUniqueId = nil end
+        for _ = 1, 3 do w.mod:update(16) end -- bound: three frames
+        expectEqual(w.adds, 0, "no marker")
+        expectEqual(printed(w, "guidance marker"), 0, "no marker error")
+        assert(reads <= 2, "no repeated lookup")
+        assert(frame(w):find("<fae_drive_to_source>", 1, true))
+        sampleAt(w, -200, 0)
+        sampleAt(w, -200, 50, true)
+        expectEqual(w.onMap.placeable, w.southStation.owningPlaceable, "next target")
+    end
+end)
+
+--- Missing hotspot name or icon disables the marker and leaves text guidance available.
+local function untypedMarker(name, change)
+    local w = driveWorld(change)
+    w.mod:update(10)
+    w.mod:update(10)
+    expectEqual(printed(w, name .. " is missing"), 1, name)
+    expectEqual(printed(w, "the guidance marker"), 1, "one marker diagnostic")
+    expectEqual(w.adds, 0, "marker off")
+    expectEqual(w.mod.state.markerOff, true, "marker disabled")
+    expectEqual(w.deletes, 1, "made marker deleted as before")
+    expectEqual(printed(w, "guidance marker failed"), 0, "no raise")
+    assert(frame(w):find("<fae_drive_to_source>", 1, true))
+    boardStillWorks(w)
+end
+
+case("a missing hotspot type table or exclamation mark leaves the marker off", function()
+    local name = "PlaceableHotspot.TYPE.EXCLAMATION_MARK"
+    untypedMarker(name, function() PlaceableHotspot.TYPE = nil end)
+    untypedMarker(name, function() PlaceableHotspot.TYPE = {} end)
+    untypedMarker(name, function() PlaceableHotspot.TYPE.EXCLAMATION_MARK = "11" end)
+end)
+
+case("a missing setPlaceableType leaves the marker off", function()
+    untypedMarker("PlaceableHotspot.setPlaceableType", function(w) w.hotspot.setPlaceableType = nil end)
+end)
+
+case("a missing setPlaceable leaves the marker off", function()
+    untypedMarker("PlaceableHotspot.setPlaceable", function(w) w.hotspot.setPlaceable = nil end)
+end)
+
+case("a missing full map icon leaves the marker off", function()
+    untypedMarker("PlaceableHotspot.icon", function(w) w.noIcon = true end)
+end)
+
+case("text rows start right of the key help with the notice at 0.95", function()
+    local w = driveWorld()
+    w.mod:update(16)
+    w.mod.state.notice = "fae_notice_save_off"
+    frame(w)
+    expectEqual(w.drawn[1].text, "<fae_notice_save_off>", "notice first")
+    expectEqual(math.abs(w.drawn[1].y - 0.95) < 1e-9, true, "notice row at 0.95")
+    for i, row in ipairs(w.drawn) do -- bound: notice and guidance rows
+        expectEqual(row.x, 0.2, "right of the key help, row " .. i)
+    end
+end)
+
+case("each text row is drawn first as a black shadow one thousandth right and down", function()
+    local w = driveWorld()
+    w.mod:update(16)
+    w.mod.state.notice = "fae_notice_save_off"
+    w.shadows = {}
+    frame(w)
+    expectEqual(#w.drawn > 1, true, "rows drawn")
+    expectEqual(#w.shadows, #w.drawn, "one shadow per row")
+    for i, row in ipairs(w.drawn) do -- bound: notice and guidance rows
+        local shadow = w.shadows[i]
+        expectEqual(shadow.text, row.text, "same text, row " .. i)
+        expectEqual(shadow.order < row.order, true, "shadow first, row " .. i)
+        expectEqual(math.abs(shadow.x - row.x - 0.001) < 1e-9, true, "right, row " .. i)
+        expectEqual(math.abs(row.y - shadow.y - 0.001) < 1e-9, true, "down, row " .. i)
+    end
+    expectEqual(w.colour, "1 1 1 1", "colour back to white")
+end)
+
+case("a raise in the shadow call still resets bold colour and alignment", function()
+    local w = driveWorld()
+    w.mod:update(16)
+    w.mod.state.notice = "fae_notice_save_off"
+    local bold
+    setTextBold = function(value) bold = value end
+    renderText = function()
+        if w.colour == SHADOW then
+            error("shadow", 0)
+        end
+    end
+    w.mod:draw()
+    expectEqual(bold, false, "bold")
+    expectEqual(w.colour, "1 1 1 1", "colour")
+    expectEqual(w.alignment, RenderText.ALIGN_LEFT, "alignment")
+    expectEqual(printed(w, "drawing the job board failed: shadow"), 1, "line")
+end)
+
 case("selection change updates the act label without reloading or changing the board", function()
     local realRows, rowsCalls = View.rows, 0
     View.rows = function(...)
@@ -2273,7 +3148,7 @@ case("selection change updates the act label without reloading or changing the b
         local world = newWorld()
         start(world)
         seedJobs(world, 2)
-        local board = world.mod.state.view.board
+        local board, ledger = world.mod.state.view.board, world.mod.state.ledger
         assert(Board.claim(board, "job-1", "player"))
         local epoch = assert(Board.claim(board, "job-2", "player"))
         assert(Board.start(board, "job-2", "player", epoch))
@@ -2285,11 +3160,11 @@ case("selection change updates the act label without reloading or changing the b
         dialog.jobList:selectIndex(2)
         expectEqual(dialog.actButton.text, "<fae_button_finish>", "active label")
         expectEqual(rowsCalls, 1, "rows hook not called again")
-        expectEqual(FaeBoardSave.matches(snapshot, board), true, "board records equal")
+        expectEqual(FaeBoardSave.matches(snapshot, board, ledger, ledger), true, "board records equal")
         dialog.jobList:selectIndex(3)
         expectEqual(dialog.actButton.text, "<fae_button_act>", "index beyond the list")
         expectEqual(rowsCalls, 1, "rows hook still not called")
-        expectEqual(FaeBoardSave.matches(snapshot, board), true, "board unchanged beyond list")
+        expectEqual(FaeBoardSave.matches(snapshot, board, ledger, ledger), true, "board unchanged beyond list")
         expectEqual(printed(world, " failed: "), 0, "no guarded failure")
         local empty = newWorld()
         start(empty)
@@ -2329,30 +3204,69 @@ end)
 
 local ACTION_ORDER = {
     "FAE_BOARD_TOGGLE", "FAE_BOARD_UP", "FAE_BOARD_DOWN",
-    "FAE_BOARD_ACT", "FAE_BOARD_RELEASE", "FAE_BOARD_ADD", "FAE_BOARD_CLEAR",
+    "FAE_BOARD_ACT", "FAE_BOARD_RELEASE", "FAE_BOARD_ADD", "FAE_BOARD_CLEAR", "FAE_HELPER",
 }
+
+case("only toggle and helper get very high priority even without visibility control", function()
+    for _, mode in ipairs({ "menu", "text", "no visibility" }) do -- bound: three key help modes
+        local w = newWorld(nil, mode == "text" and noGui or nil)
+        if mode == "no visibility" then g_inputBinding.setActionEventTextVisibility = nil end
+        start(w)
+        expectEqual(table.concat(w.priorities, ","), "event-1,event-8", mode)
+    end
+    local w = newWorld()
+    w.registered.FAE_HELPER, w.eventIds.FAE_BOARD_TOGGLE = false, false
+    start(w)
+    expectEqual(#w.priorities, 0, "skip refusal and absent id")
+end)
+
+case("missing or raising priority leaves the keys registered", function()
+    for _, name in ipairs({ "setActionEventTextPriority", "GS_PRIO_VERY_HIGH", "raise" }) do -- bound: three faults
+        local w = newWorld()
+        if name == "raise" then
+            g_inputBinding.setActionEventTextPriority = function() error("priority failed") end
+        elseif name == "GS_PRIO_VERY_HIGH" then
+            GS_PRIO_VERY_HIGH = nil
+        else
+            g_inputBinding.setActionEventTextPriority = nil
+        end
+        start(w)
+        w.gameRegister(w.component)
+        if name == "raise" then
+            assert(printed(w, "priority failed") > 0)
+        else
+            expectEqual(printed(w, name .. " is missing"), 1, name)
+        end
+        expectEqual(#w.visibility, 16, "visibility independent")
+        assert(w.actions.FAE_HELPER)
+        press(w, "FAE_BOARD_TOGGLE")
+        assert(w.gui.current)
+    end
+end)
 
 case("key help shows only the open key when the menu dialog is in use", function()
     local ids, allTrue = {}, {}
-    for index, action in ipairs(ACTION_ORDER) do -- bound: seven actions
+    for index, action in ipairs(ACTION_ORDER) do -- bound: eight actions
         ids[action] = "id-" .. index
         allTrue[action] = true
     end
     local world = newWorld(nil, function(w) w.eventIds, w.registered = copy(ids), copy(allTrue) end)
     start(world)
-    expectEqual(#world.visibility, 7, "seven visibility calls")
-    for index, action in ipairs(ACTION_ORDER) do -- bound: seven actions
+    expectEqual(#world.visibility, 8, "eight visibility calls")
+    for index, action in ipairs(ACTION_ORDER) do -- bound: eight actions
+        local shown = action == "FAE_BOARD_TOGGLE" or action == "FAE_HELPER"
         expectEqual(world.visibility[index].id, "id-" .. index, action .. " id")
-        expectEqual(world.visibility[index].visible, action == "FAE_BOARD_TOGGLE", action .. " visible")
+        expectEqual(world.visibility[index].visible, shown, action .. " visible")
     end
     dofile(modPath)
     world.mod:deleteMap()
     world.visibility = {}
     world.mod:loadMap("map")
     world.gameRegister(newComponent())
-    expectEqual(#world.visibility, 7, "second load visibility calls")
+    expectEqual(#world.visibility, 8, "second load visibility calls")
     expectEqual(world.visibility[1].visible, true, "second load toggle visible")
     expectEqual(world.visibility[7].visible, false, "second load clear hidden")
+    expectEqual(world.visibility[8].visible, true, "second load helper visible")
     local noMethod = newWorld(nil, function() g_inputBinding.setActionEventTextVisibility = nil end)
     start(noMethod)
     noMethod.gameRegister(newComponent())
@@ -2367,7 +3281,7 @@ case("key help shows only the open key when the menu dialog is in use", function
     end)
     start(badKey)
     expectEqual(printed(badKey, REFUSED), 1, "first value false logged")
-    expectEqual(#badKey.visibility, 5, "false and nil id skipped")
+    expectEqual(#badKey.visibility, 6, "false and nil id skipped")
     local textWorld = newWorld(nil, noGui)
     start(textWorld)
     expectEqual(#textWorld.visibility, 0, "text board makes no visibility call")
@@ -2375,7 +3289,7 @@ end)
 
 case("key help hides other keys when no board view is loaded", function()
     local ids, allTrue = {}, {}
-    for index, action in ipairs(ACTION_ORDER) do -- bound: seven actions
+    for index, action in ipairs(ACTION_ORDER) do -- bound: eight actions
         ids[action] = "id-" .. index
         allTrue[action] = true
     end
@@ -2385,8 +3299,8 @@ case("key help hides other keys when no board view is loaded", function()
     start(refusedWorld)
     expectEqual(refusedWorld.mod.state.view, nil, "no view after refused load")
     expectEqual(refusedWorld.mod.state.dialog, nil, "no dialog after refused load")
-    expectEqual(#refusedWorld.visibility, 7, "refused load seven visibility calls")
-    for index, action in ipairs(ACTION_ORDER) do -- bound: seven actions
+    expectEqual(#refusedWorld.visibility, 8, "refused load eight visibility calls")
+    for index, action in ipairs(ACTION_ORDER) do -- bound: eight actions
         expectEqual(refusedWorld.visibility[index].id, "id-" .. index, "refused " .. action .. " id")
         expectEqual(refusedWorld.visibility[index].visible, action == "FAE_BOARD_TOGGLE",
             "refused " .. action .. " visible")
@@ -2395,8 +3309,8 @@ case("key help hides other keys when no board view is loaded", function()
     refusedWorld.visibility = {}
     refusedWorld.gameRegister(newComponent())
     expectEqual(refusedWorld.mod.state, nil, "nil state after deleteMap")
-    expectEqual(#refusedWorld.visibility, 7, "nil state seven visibility calls")
-    for index, action in ipairs(ACTION_ORDER) do -- bound: seven actions
+    expectEqual(#refusedWorld.visibility, 8, "nil state eight visibility calls")
+    for index, action in ipairs(ACTION_ORDER) do -- bound: eight actions
         expectEqual(refusedWorld.visibility[index].visible, action == "FAE_BOARD_TOGGLE",
             "nil state " .. action .. " visible")
     end
@@ -2404,7 +3318,7 @@ end)
 
 case("unread board toggle hides and shows the notice again while keeping the board off", function()
     local files = savedFiles()
-    files[PATH]["faeJobBoard#formatVersion"] = 2
+    files[PATH]["faeJobBoard#formatVersion"] = 3
     local world = newWorld(files)
     start(world)
     expectEqual(frame(world), NOT_LOADED, "shown after load")
@@ -2416,7 +3330,7 @@ case("unread board toggle hides and shows the notice again while keeping the boa
     expectEqual(frame(world), NOT_LOADED, "shown on second press")
     save(world)
     expectEqual(frame(world), NOT_LOADED, "save attempt keeps the text")
-    expectEqual(files[PATH]["faeJobBoard#formatVersion"], 2, "damaged file untouched")
+    expectEqual(files[PATH]["faeJobBoard#formatVersion"], 3, "damaged file untouched")
     press(world, "FAE_BOARD_TOGGLE")
     expectEqual(frame(world), "", "hidden on third press")
     expectEqual(world.mod.state.view, nil, "board stays off")
@@ -2434,6 +3348,520 @@ case("unread board toggle hides and shows the notice again while keeping the boa
     press(other, "FAE_BOARD_TOGGLE")
     expectEqual(frame(other), "", "other notice stays hidden")
 end)
+
+local function makeAiJob(w, vehicle)
+    local job = {}
+    job.vehicleParameter = { setVehicle = function(self, v)
+        assert(self == job.vehicleParameter)
+        w.startedPlan.vehicle = v
+    end }
+    job.loadingStationParameter = { setLoadingStation = function(self, s)
+        assert(self == job.loadingStationParameter)
+        w.startedPlan.loading = s
+    end }
+    job.unloadingStationParameter = { setUnloadingStation = function(self, s)
+        assert(self == job.unloadingStationParameter)
+        w.startedPlan.unloading = s
+    end }
+    job.fillTypeParameter = { setFillTypeIndex = function(self, idx)
+        assert(self == job.fillTypeParameter)
+        w.startedPlan.fillType = idx
+    end }
+    job.loopingParameter = { setIsLooping = function(self, flag)
+        assert(self == job.loopingParameter)
+        w.startedPlan.looping = flag
+    end }
+    function job:getIsAvailableForVehicle(v) assert(self == job) return v == vehicle end
+    function job:applyCurrentState(v, m, f, direct)
+        assert(self == job and direct == false)
+        w.startedPlan.applied = { vehicle = v, mission = m, farm = f }
+    end
+    function job:setValues() assert(self == job) w.startedPlan.valuesSet = true end
+    function job:validate(f)
+        assert(self == job and w.startedPlan.valuesSet)
+        w.startedPlan.validatedFarm = f
+        if w.validation then return false, w.validation end
+        return true
+    end
+    return job
+end
+
+local function attachHelperStationsAndVehicles(w)
+    local vehicle = g_localPlayer:getCurrentVehicle()
+    w.vehicle, w.currentVehicle = vehicle, vehicle
+    w.helperZ, w.lastNode = 0, nil
+    w.otherVehicle = {
+        rootNode = 99, getUniqueId = function() return "pickup" end,
+        getChildVehicles = function(self) return { self } end,
+        getFillUnits = function() return { {} } end,
+        getFillUnitFillType = function() return 0 end,
+        getFillUnitSupportsFillType = function(_, _, index) return index == 1 end,
+        getFillUnitFreeCapacity = function() return 100 end,
+        getFillUnitFillLevel = function() return 0 end,
+    }
+    g_localPlayer.getCurrentVehicle = function() return w.currentVehicle end
+    g_localPlayer.farmId = 7
+    vehicle.getIsAIActive = function(self) assert(self == vehicle) return w.aiActive == true end
+    vehicle.getCanStartAIVehicle = function(self) assert(self == vehicle) return w.canStartAI ~= false end
+    getWorldTranslation = function(node)
+        w.lastNode = node
+        if node == 17 then return 30, 400, w.helperZ end
+        assert(node == 99)
+        return 900, 400, 900
+    end
+    localDirectionToWorld = function(node, x, y, z)
+        assert((node == 17 or node == 99) and x == 0 and y == 0 and z == 1)
+        return 0, 0, -1
+    end
+    g_fillTypeManager.getFillTypeIndexByName = function(self, name)
+        assert(self == g_fillTypeManager)
+        return name == "Wheat" and 1 or FillType.UNKNOWN
+    end
+end
+
+local function attachHelper(w)
+    attachHelperStationsAndVehicles(w)
+    w.helperStarts, w.helperStops, w.startedPlan = 0, 0, {}
+    w.stopMessage = { kind = "stopped_by_user" }
+    AIMessageSuccessStoppedByUser = { new = function() return w.stopMessage end }
+    g_currentMission.getIsServer = function(self)
+        assert(self == g_currentMission)
+        return not w.clientOnly
+    end
+    local ai = g_currentMission.aiSystem
+    ai.activeJobs = {}
+    function ai:getAILimitedReached() assert(self == ai) return w.limitReached == true end
+    function ai:startJob(job, farm)
+        assert(self == ai)
+        w.helperStarts, w.startedJob, w.startedFarm = w.helperStarts + 1, job, farm
+        self.activeJobs, w.aiActive = { job }, true
+        return true
+    end
+    function ai:stopJob(job, message)
+        assert(self == ai)
+        w.helperStops, w.stoppedJob, w.stoppedMessage = w.helperStops + 1, job, message
+        self.activeJobs, w.aiActive = {}, false
+    end
+    g_currentMission.aiJobTypeManager = {
+        getJobTypeIndexByName = function(self, name)
+            assert(self == g_currentMission.aiJobTypeManager and name == "LOAD_AND_DELIVER")
+            return 3
+        end,
+        createJob = function(self, index)
+            assert(self == g_currentMission.aiJobTypeManager and index == 3)
+            w.startedPlan = {}
+            return makeAiJob(w, w.vehicle)
+        end,
+    }
+end
+
+local function helperWorld(after)
+    local w = driveWorld()
+    attachHelper(w)
+    if after then after(w) end
+    return w
+end
+
+local function helperSample(w, z, litres, settle)
+    w.helperZ, w.litres = z, litres
+    w.mod:update(500)
+    if settle then
+        w.mod:update(2000)
+    end
+end
+
+local function attachAutoDrive(w)
+    local state = { Mode = 2, FillType = 3, LoopCounter = 9, StartHelper = true }
+    local vehicle = w.vehicle
+    w.markers = { [8] = { id = 8, x = 30, z = -220 }, [30] = { id = 30, x = 30, z = 265 } }
+    vehicle.ad = { stateModule = state }
+    vehicle.spec_autodrive = { MODE_PICKUPANDDELIVER = 4, GetAvailableDestinations = function() return w.markers end }
+    function state:isActive() return w.aiActive == true end
+    for _, key in ipairs({ "Mode", "FillType", "LoopCounter", "StartHelper" }) do -- bound: four saved settings
+        state["get" .. key] = function(self) return self[key] end
+        state["set" .. key] = function(self, value) self[key] = value end
+    end
+    function state:getFirstMarkerId() return self.first end
+    function state:getSecondMarkerId() return self.second end
+    function state:setLoopsDone(value) self.done = value end
+    function state:setSelectedFillTypes(values) self.selected = values end
+    function state:setAutomaticPickupTarget(value) self.pickup = value end
+    function state:setAutomaticUnloadTarget(value) self.unload = value end
+    function vehicle.spec_autodrive:StartDriving(rig, first, second)
+        assert(rig == vehicle and first == 8 and second == 30 and state.FillType == 1)
+        if w.aiActive then return end
+        w.aiActive, state.first, state.second = true, first, second
+    end
+    function vehicle:stopAutoDrive()
+        assert(state.StartHelper == false)
+        w.aiActive = false
+    end
+end
+
+case("AutoDrive gets the guided job before native and reopens it on load", function()
+    local w = helperWorld(attachAutoDrive)
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    expectEqual(w.aiActive, true, "driving")
+    expectEqual(w.helperStarts, 0, "no native job")
+    expectEqual(w.startedPlan.vehicle, nil, "no native preparation")
+    expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "helper:autodrive", "claim")
+    assert(frame(w):find("<fae_auto_driving_autodrive>", 1, true))
+    save(w)
+    expectEqual(w.files[PATH]["faeJobBoard.jobs.job(0)#claimant"], "helper:autodrive", "saved")
+    local again = resume(w.files)
+    local job = assert(Board.get(again.mod.state.view.board, "j"))
+    expectEqual(job.state, "open", "reopened")
+    expectEqual(job.claimant, nil, "released")
+end)
+
+case("AutoDrive can start without native AI names", function()
+    local w = helperWorld(attachAutoDrive)
+    g_currentMission.aiSystem, g_currentMission.aiJobTypeManager, AIMessageSuccessStoppedByUser = nil, nil, nil
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    expectEqual(w.aiActive, true, "AutoDrive started")
+    expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "helper:autodrive", "driver")
+    expectEqual(w.helperStarts, 0, "no native job")
+    press(w, "FAE_HELPER")
+    expectEqual(w.aiActive, false, "manual takeover")
+end)
+
+case("no AutoDrive vehicle stays quiet but missing markers log once and fall back", function()
+    for _, supported in ipairs({ false, true }) do -- bound: unsupported vehicle and missing marker
+        local w = helperWorld()
+        if supported then
+            attachAutoDrive(w)
+            w.markers[8] = nil
+        end
+        w.mod:update(500)
+        local before = #w.printed
+        press(w, "FAE_HELPER")
+        expectEqual(w.helperStarts, 1, "native fallback")
+        expectEqual(#w.printed - before, supported and 1 or 0, "refusal count")
+        expectEqual(printed(w, "no loading marker"), supported and 1 or 0, "reason")
+    end
+end)
+
+case("unloaded AutoDrive driver logs once and leaves native available", function()
+    loadDrive()
+    local saved = FaeAutoDriveDriver
+    local w = driveWorld(function() FaeAutoDriveDriver = nil end)
+    FaeAutoDriveDriver = saved
+    attachHelper(w)
+    attachAutoDrive(w)
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    expectEqual(printed(w, "AutoDriveDriver is not loaded"), 1, "one line")
+    expectEqual(w.helperStarts, 1, "native available")
+end)
+
+case("hand over in the vehicle", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    expectEqual(w.helperStarts, 1, "helper job started")
+    expectEqual(w.startedPlan.vehicle, w.vehicle, "vehicle")
+    expectEqual(w.startedPlan.loading, w.northStation, "loading station")
+    expectEqual(w.startedPlan.unloading, w.southStation, "unloading station")
+    expectEqual(w.startedPlan.fillType, 1, "fill type")
+    expectEqual(w.startedPlan.looping, false, "single trip")
+    expectEqual(w.startedPlan.applied.mission, g_currentMission, "mission")
+    expectEqual(w.startedPlan.applied.farm, 7, "applied farm")
+    expectEqual(w.startedPlan.validatedFarm, 7, "validated farm")
+    expectEqual(w.startedFarm, 7, "started farm")
+    w.mod.state.notice = "fae_notice_save_off"
+    local drawn = frame(w)
+    assert(drawn:find("<fae_drive_to_source>", 1, true), "guidance line")
+    expectEqual(w.drawn[1].text, "<fae_notice_save_off>", "notice line")
+    expectEqual(w.drawn[#w.drawn].text, "<fae_auto_driving>", "helper line below guidance")
+    for i = 1, #w.drawn - 1 do -- bound: notice, guidance and helper lines
+        expectEqual(w.drawn[i].y > w.drawn[i + 1].y, true, "non-overlapping row " .. i)
+    end
+    expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "helper:native", "claimant")
+    press(w, "FAE_BOARD_TOGGLE")
+    expectEqual(frame(w), "", "hidden while dialog open")
+    local cell = assert(w.gui.current.jobList.cells[1]).attributes
+    expectEqual(cell.claimant.text, "<fae_claimant_helper>", "dialog helper claimant")
+    w.gui.current:onClickBack()
+    w.mod.state.dialog = nil
+    press(w, "FAE_BOARD_TOGGLE")
+    assert(frame(w):find("<fae_claimant_helper>", 1, true), "text board helper claimant")
+end)
+
+case("player leaves the vehicle, helper keeps driving", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    w.walking = true
+    helperSample(w, -200, 0)
+    helperSample(w, -200, 50, true)
+    expectEqual(w.lastNode, 17, "helper vehicle tracked on foot")
+    expectEqual(w.onMap.name, "South", "marker moved to destination")
+    expectEqual(Board.get(w.mod.state.view.board, "j").state, "active", "active after load")
+    w.walking, w.currentVehicle = false, w.otherVehicle
+    helperSample(w, 250, 50)
+    expectEqual(w.lastNode, 17, "helper vehicle tracked while player drives another")
+    helperSample(w, 250, 0, true)
+    expectHaul(w, 50, 50, 2)
+    expectEqual(Board.get(w.mod.state.view.board, "j").state, "finished", "delivery finished job")
+    expectEqual(w.helperStops, 1, "stopped on completion")
+end)
+
+case("take back", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    helperSample(w, -200, 0)
+    helperSample(w, -200, 50, true)
+    helperSample(w, 250, 50)
+    helperSample(w, 250, 25)
+    w.walking = true
+    press(w, "FAE_HELPER")
+    expectEqual(w.helperStops, 1, "stopJob called once")
+    expectEqual(w.stoppedJob, w.startedJob, "stopped active job")
+    expectEqual(w.stoppedMessage, w.stopMessage, "stop message passed")
+    local job = assert(Board.get(w.mod.state.view.board, "j"))
+    expectEqual(job.claimant, "player", "held by player again")
+    expectEqual(job.state, "active", "active state kept")
+    expectHaul(w, 50, 25, 2)
+    assert(frame(w):find("<fae_auto_manual>", 1, true), "manual takeover line")
+    w.mod:update(500)
+    expectEqual(w.helperStops, 1, "not stopped twice")
+end)
+
+case("game ends the helper job", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    w.mod:update(16)
+    g_currentMission.aiSystem.activeJobs, w.aiActive = {}, false
+    w.mod:update(16)
+    w.mod:update(2900)
+    local job = assert(Board.get(w.mod.state.view.board, "j"))
+    expectEqual(job.claimant, "helper:native", "settling before 3 seconds")
+    assert(frame(w):find("<fae_auto_driving>", 1, true), "still driving during settle")
+    w.mod:update(100)
+    expectEqual(job.state, "open", "handed back after settle")
+    expectEqual(job.claimant, nil, "open on board")
+    assert(frame(w):find("<fae_auto_ended>", 1, true), "ended reason shown on exit frame")
+    w.mod:update(10)
+    expectEqual(frame(w), "<fae_auto_ended>", "ended reason stays after guidance clears")
+    w.mod:update(9980)
+    expectEqual(frame(w), "<fae_auto_ended>", "reason still shown before 10 seconds")
+    w.mod:update(10)
+    expectEqual(frame(w), "", "reason gone after 10 seconds")
+end)
+
+case("key on foot, without a job, with a menu open, with no view", function()
+    local noJob = newWorld(nil, stubDrive)
+    start(noJob)
+    attachHelper(noJob)
+    press(noJob, "FAE_HELPER")
+    expectEqual(noJob.helperStarts, 0, "no job started")
+    expectEqual(frame(noJob), "<fae_auto_job>", "shown without drive shell")
+    local onFoot = helperWorld()
+    onFoot.mod:update(500)
+    onFoot.walking = true
+    press(onFoot, "FAE_HELPER")
+    expectEqual(onFoot.helperStarts, 0, "on foot refused")
+    assert(frame(onFoot):find("<fae_auto_vehicle>", 1, true), "vehicle prompt")
+    local menuOpen = helperWorld()
+    menuOpen.mod:update(500)
+    menuOpen.gui.otherVisible = true
+    press(menuOpen, "FAE_HELPER")
+    expectEqual(menuOpen.helperStarts, 0, "blocked by open menu")
+    expectEqual(Board.get(menuOpen.mod.state.view.board, "j").claimant, "player", "claimant unchanged")
+    expectEqual(FaeAutoShell.line(menuOpen.mod.state.auto), nil, "no helper line while menu open")
+    local files = savedFiles()
+    files[PATH]["faeJobBoard#formatVersion"] = 3
+    local noView = newWorld(files)
+    start(noView)
+    press(noView, "FAE_HELPER")
+    expectEqual(printed(noView, " failed: "), 0, "no error without view")
+    expectEqual(frame(noView), NOT_LOADED, "unread notice untouched")
+end)
+
+local HELPER_MISSING = {
+    { "g_currentMission.getIsServer", function() g_currentMission.getIsServer = nil end },
+    { "g_currentMission.aiSystem.getAILimitedReached",
+        function() g_currentMission.aiSystem.getAILimitedReached = nil end },
+    { "g_currentMission.aiSystem.startJob", function() g_currentMission.aiSystem.startJob = nil end },
+    { "g_currentMission.aiSystem.stopJob", function() g_currentMission.aiSystem.stopJob = nil end },
+    { "g_currentMission.aiSystem.activeJobs", function() g_currentMission.aiSystem.activeJobs = nil end },
+    { "g_currentMission.aiJobTypeManager", function() g_currentMission.aiJobTypeManager = nil end },
+    { "g_currentMission.aiJobTypeManager.getJobTypeIndexByName",
+        function() g_currentMission.aiJobTypeManager.getJobTypeIndexByName = nil end },
+    { "g_currentMission.aiJobTypeManager.createJob",
+        function() g_currentMission.aiJobTypeManager.createJob = nil end },
+    { "AIMessageSuccessStoppedByUser", function() AIMessageSuccessStoppedByUser = nil end },
+    { "AIMessageSuccessStoppedByUser.new", function() AIMessageSuccessStoppedByUser.new = nil end },
+    { "g_localPlayer.farmId", function() g_localPlayer.farmId = nil end },
+    { "g_fillTypeManager.getFillTypeIndexByName",
+        function() g_fillTypeManager.getFillTypeIndexByName = nil end },
+}
+
+case("native check refusal logs detail and displays safe text after the translation", function()
+    local w = helperWorld()
+    w.validation = "Hof\n gesperrt %s"
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    expectEqual(printed(w, "FAE: native refused: Hof\\010 gesperrt %s"), 1, "escaped log")
+    assert(frame(w):find("<fae_auto_check> - Hof gesperrt %s", 1, true))
+    expectEqual(w.helperStarts, 0, "no start")
+end)
+
+case("helper limit reached; not the server; each engine name missing", function()
+    for _, flag in ipairs({ "limitReached", "clientOnly" }) do -- bound: two refusal flags
+        local w = helperWorld()
+        w[flag] = true
+        w.mod:update(500)
+        press(w, "FAE_HELPER")
+        expectEqual(w.helperStarts, 0, flag .. " refused")
+        expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "player", flag .. " claimant")
+        local drawn = frame(w)
+        assert(drawn:find("<fae_drive_to_source>", 1, true), flag .. " guidance")
+        assert(drawn:find("<fae_auto_check>", 1, true), flag .. " reason")
+        boardStillWorks(w)
+    end
+    for _, entry in ipairs(HELPER_MISSING) do -- bound: twelve helper engine names
+        local name = entry[1]
+        local w = helperWorld()
+        w.mod:update(500)
+        entry[2]()
+        local before = #w.printed
+        press(w, "FAE_HELPER")
+        -- Without the lookup the flush loses empty-unit capacity, so neither press reaches a driver.
+        local missingLookup = name == "g_fillTypeManager.getFillTypeIndexByName"
+        local checks = missingLookup and 0 or 2
+        local plan = assert(FaeDriveShell.plan(w.mod.state.drive))
+        expectEqual(plan.capacity, missingLookup and 0 or 100, name .. " capacity after flush")
+        expectEqual(printed(w, "FAE: native refused: "), checks / 2, name .. " checks after first press")
+        press(w, "FAE_HELPER")
+        expectEqual(w.helperStarts, 0, name .. " refused")
+        expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "player", name .. " claimant")
+        expectEqual(printed(w, "FAE: " .. name .. " is missing in this game version, "), 1, name .. " line")
+        expectEqual(printed(w, "FAE: native refused: "), checks, name .. " once per check")
+        expectEqual(#w.printed, before + 1 + checks, name .. " one missing name plus refusals")
+        w.mod:update(16)
+        local drawn = frame(w)
+        assert(drawn:find("<fae_drive_to_source>", 1, true), name .. " guidance")
+        assert(drawn:find("<fae_auto_check>", 1, true), name .. " reason")
+        boardStillWorks(w)
+    end
+end)
+
+case("save while the helper drives, load again", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    helperSample(w, -200, 0)
+    helperSample(w, -200, 50, true)
+    helperSample(w, 250, 50)
+    helperSample(w, 250, 25, true)
+    expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "helper:native", "driving before save")
+    save(w)
+    expectEqual(w.files[PATH]["faeJobBoard.jobs.job(0)#claimant"], "helper:native", "saved helper claim")
+    for _, withGuidance in ipairs({ true, false }) do -- bound: reload with and without guidance
+        local again = withGuidance and resume(w.files) or newWorld(w.files, function() g_localPlayer = nil end)
+        if not withGuidance then start(again) end
+        local job = assert(Board.get(again.mod.state.view.board, "j"))
+        expectEqual(job.state, "open", "job reopened")
+        expectEqual(job.claimant, nil, "nobody holds it")
+        expectHaul(again, 50, 25, 2)
+    end
+end)
+
+case("guidance becomes unavailable during a trip", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    w.mod:update(16)
+    expectEqual(w.onMap, w.hotspot, "marker active")
+    getSplineLength = nil
+    w.mod:update(16)
+    expectEqual(w.onMap, nil, "marker cleaned up")
+    expectEqual(frame(w), "<fae_auto_driving>", "helper line stays without guidance")
+    g_currentMission.aiSystem.activeJobs, w.aiActive = {}, false
+    w.mod:update(16)
+    w.mod:update(3000)
+    local job = assert(Board.get(w.mod.state.view.board, "j"))
+    expectEqual(job.state, "open", "handed back without guidance")
+    expectEqual(job.claimant, nil, "unclaimed")
+    expectEqual(frame(w), "<fae_auto_ended>", "exit reason shown")
+end)
+
+case("guidance raises during a trip", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    w.mod:update(16)
+    local realTick = FaeDriveShell.tick
+    FaeDriveShell.tick = function() error("guidance broke mid-trip") end
+    local ok, problem = pcall(function()
+        g_currentMission.aiSystem.activeJobs, w.aiActive = {}, false
+        for _ = 1, 4 do w.mod:update(1000) end -- bound: four one-second frames
+    end)
+    FaeDriveShell.tick = realTick
+    assert(ok, problem)
+    expectEqual(printed(w, "guidance broke mid-trip"), 1, "logged once")
+    local job = assert(Board.get(w.mod.state.view.board, "j"))
+    expectEqual(job.state, "open", "still polled and handed back")
+    expectEqual(job.claimant, nil, "unclaimed")
+    assert(frame(w):find("<fae_auto_ended>", 1, true), "exit line shown")
+end)
+
+case("AutoShell or HelperDriver not loaded", function()
+    for _, globalName in ipairs({ "FaeAutoShell", "FaeHelperDriver" }) do -- bound: two helper modules
+        loadDrive()
+        local saved = _G[globalName]
+        local w = newWorld(nil, function(world)
+            stubDrive(world)
+            _G[globalName] = nil
+        end)
+        _G[globalName] = saved
+        start(w)
+        expectEqual(printed(w, "AutoShell or HelperDriver is not loaded"), 1, globalName .. " line")
+        expectEqual(w.mod.state.auto, nil, globalName .. " auto nil")
+        local view = w.mod.state.view
+        assert(Board.add(view.board,
+            { id = "j", source = "North", destination = "South", cargo = "Wheat", quantity = 50 }))
+        assert(View.act(view))
+        press(w, "FAE_HELPER")
+        w.mod:update(500)
+        assert(frame(w):find("<fae_drive_to_source>", 1, true), globalName .. " guidance works")
+        expectEqual(w.onMap.name, "North", globalName .. " marker works")
+        boardStillWorks(w)
+    end
+    local realNew = FaeAutoShell.new
+    FaeAutoShell.new = function() return nil, "fae_auto_driver" end
+    local ok, w = pcall(driveWorld)
+    FaeAutoShell.new = realNew
+    assert(ok, w)
+    expectEqual(printed(w, "fae_auto_driver"), 1, "nil reason logged")
+    expectEqual(w.mod.state.auto, nil, "helper off for session")
+    w.mod:update(500)
+    assert(frame(w):find("<fae_drive_to_source>", 1, true), "guidance works on nil auto")
+    boardStillWorks(w)
+end)
+
+case("map closes during a trip", function()
+    local w = helperWorld()
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    w.mod:update(16)
+    expectEqual(w.onMap, w.hotspot, "marker live")
+    w.mod:deleteMap()
+    expectEqual(w.mod.state, nil, "no state left")
+    expectEqual(w.onMap, nil, "marker removed")
+    expectEqual(w.removes, 1, "hotspot removed")
+    expectEqual(w.deletes, 1, "hotspot deleted")
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    expectEqual(frame(w), "", "nothing drawn after close")
+    expectEqual(printed(w, " failed: "), 0, "nothing raised")
+end)
+
 
 --- Clear every file under `folder` from `files`, or move each file under `source` to `folder` when `source` is
 -- given.
@@ -2497,7 +3925,7 @@ local function boardFileWith(cargo)
     assert(Board.add(board, { id = "job-1", cargo = cargo, quantity = 9, source = "A", destination = "B" }))
     local values = {}
     local function set(path, value) values[path] = value end
-    assert(FaeBoardSave.write(board, { setString = set, setInt = set }))
+    assert(FaeBoardSave.write(board, { setString = set, setInt = set }, assert(Receipts.new("fae"))))
     return values
 end
 
@@ -2721,7 +4149,7 @@ case("unread board, swap save: both files carried byte for byte; next load refus
                 files[PATH] = { raw = "corrupt-main-bytes" }
                 files[PREVIOUS] = { raw = "corrupt-previous-bytes" }
             end,
-            function(files) files[PATH]["faeJobBoard#formatVersion"] = 2 end,
+            function(files) files[PATH]["faeJobBoard#formatVersion"] = 3 end,
         }
         for index, prepare in ipairs(setups) do -- bound: two refused setups
             local files = twiceSaved()
@@ -2880,7 +4308,7 @@ case("copyFile missing, raising, doing nothing: one line each, nothing raised", 
     for _, entry in ipairs(faults) do -- bound: three copyFile faults
         local label = entry[1]
         local files = savedFiles()
-        files[PATH]["faeJobBoard#formatVersion"] = 2
+        files[PATH]["faeJobBoard#formatVersion"] = 3
         local world = newWorld(files, entry[2])
         start(world)
         swapSave(world)
@@ -2902,7 +4330,7 @@ end)
 case("same directory as loaded: copyFile not called", function()
     local calls = 0
     local files = twiceSaved()
-    files[PATH]["faeJobBoard#formatVersion"] = 2
+    files[PATH]["faeJobBoard#formatVersion"] = 3
     local world = newWorld(files, function(w)
         local realCopy = copyFile
         copyFile = function(...)
@@ -2924,6 +4352,709 @@ case("same directory as loaded: copyFile not called", function()
     expectEqual(calls, 1, "different folder skips file already held there")
     expectEqual(world.files["/other/faeJobBoard.xml"].kept, "already-there", "target file untouched")
     expectEqual(world.files["/other/faeJobBoardPrevious.xml"].raw, "second-file", "absent file carried")
+end)
+
+--- Copy every file map entry so an independent restart cannot mutate a snapshot table in place.
+local function cloneFiles(files)
+    local out = {}
+    for path, item in pairs(files) do -- bound: files in world
+        out[path] = type(item) == "table" and copy(item) or item
+    end
+    return out
+end
+
+--- Finish and clear the selected job through the menu dialog, then close the board.
+local function finishAndClearFirst(world)
+    if not world.mod.state.view.open then
+        press(world, "FAE_BOARD_TOGGLE")
+    end
+    local dialog = assert(world.gui.current, "dialog")
+    dialog.jobList:selectIndex(1)
+    for _ = 1, 3 do -- bound: claim, start, finish
+        dialog:onClickAct()
+    end
+    dialog:onClickClear()
+    closeBoard(world)
+end
+
+--- Return the saved board file of a career that added one Wheat job, finished it and cleared it (0 jobs, 1 retired id).
+local function clearedOneJobFile()
+    local seed = newWorld()
+    start(seed)
+    addJob(seed)
+    finishAndClearFirst(seed)
+    save(seed)
+    return copy(seed.files[PATH])
+end
+
+case("241 case 2: a failed board write stays refused after a restart and never overwrites the second file",
+    function()
+        local modes = { { "in-place", save, PATH }, { "swap", swapSave, TEMP_PATH } }
+        for _, mode in ipairs(modes) do -- bound: two save modes
+            local modeName, runSave, target = mode[1], mode[2], mode[3]
+            for index, leave in ipairs(WRONG_LEFT) do -- bound: two leftovers
+                local label = modeName .. "/" .. index
+                local world = newWorld()
+                start(world)
+                addJob(world)
+                closeBoard(world)
+                runSave(world)
+                addAnother(world)
+                local empty = emptyBoardFile()
+                local good = saveXMLFile
+                saveXMLFile = function(id)
+                    local path = world.open[id].path
+                    local result = good(id)
+                    if path ~= target then
+                        return result
+                    end
+                    if index == 2 then
+                        world.files[target] = copy(empty)
+                    else
+                        leave(world.files, target)
+                    end
+                    return false
+                end
+                runSave(world)
+                saveXMLFile = good
+                expectEqual(jobs(world.files, PATH), 0, label .. " wrong board left")
+                expectEqual(jobs(world.files, PREVIOUS), 1, label .. " second file kept")
+                expectEqual(frame(world), NOT_SAVED, label .. " failed save notice")
+                local again = newWorld(cloneFiles(world.files))
+                start(again)
+                expectEqual(frame(again), FROM_PREVIOUS, label .. " recovery notice")
+                expectEqual(printed(again, "FAE: job board ready, 1 jobs"), 1, label .. " job kept")
+                local why = index == 1 and "the checksum of the save differs" or "failed the check of the save before"
+                expectEqual(printed(again, why), 1, label .. " reason")
+                runSave(again)
+                expectEqual(jobs(again.files, PATH), 1, label .. " saved main")
+                expectEqual(jobs(again.files, PREVIOUS), 1, label .. " second file never overwritten")
+                expectEqual(again.files[PREVIOUS]["faeJobBoard.jobs.job(0)#cargo"], "Wheat", label .. " second cargo")
+                expectEqual(frame(again), "", label .. " notice cleared")
+                local third = newWorld(cloneFiles(again.files))
+                start(third)
+                expectEqual(frame(third), "", label .. " clean reload")
+                expectEqual(printed(third, "FAE: job board ready, 1 jobs"), 1, label .. " reload count")
+                noLeak(third)
+            end
+        end
+    end)
+
+case("a rejected mark lets a different good board file load without a notice", function()
+    local empty, oats = emptyBoardFile(), boardFileWith("Oats")
+    local world = newWorld()
+    start(world)
+    addJob(world)
+    closeBoard(world)
+    swapSave(world)
+    addAnother(world)
+    local broken = breakWrites(world, TEMP_PATH, 1, 1, false, function(files) files[TEMP_PATH] = copy(empty) end)
+    swapSave(world)
+    broken.restore()
+    expectEqual(world.files[PREVIOUS]["faeJobBoard#rejected"], empty["faeJobBoard#checksum"], "mark present")
+    world.files[PATH] = oats
+    local again = newWorld(cloneFiles(world.files))
+    start(again)
+    expectEqual(frame(again), "", "no notice")
+    expectEqual(printed(again, "FAE: job board ready, 1 jobs"), 1, "loaded main")
+    expectEqual(printed(again, "loaded from " .. PREVIOUS), 0, "second file not used")
+    press(again, "FAE_BOARD_TOGGLE")
+    expectEqual(again.gui.current.jobList.cells[1].attributes.cargo.text, "Oats", "main board cargo")
+    noLeak(again)
+end)
+
+case("a good save whose checksum equals the earlier rejected mark loads without a notice", function()
+    local cleared = clearedOneJobFile()
+    local modes = { { "in-place", save, PATH }, { "swap", swapSave, TEMP_PATH } }
+    for _, mode in ipairs(modes) do -- bound: two save modes
+        local modeName, runSave, target = mode[1], mode[2], mode[3]
+        local world = newWorld()
+        start(world)
+        addJob(world)
+        closeBoard(world)
+        runSave(world)
+        addAnother(world)
+        local broken = breakWrites(world, target, 1, 1, false, function(files) files[target] = copy(cleared) end)
+        runSave(world)
+        broken.restore()
+        expectEqual(world.files[PREVIOUS]["faeJobBoard#rejected"], cleared["faeJobBoard#checksum"], modeName .. " mark")
+        local again = newWorld(cloneFiles(world.files))
+        start(again)
+        expectEqual(frame(again), FROM_PREVIOUS, modeName .. " recovered")
+        finishAndClearFirst(again)
+        runSave(again)
+        expectEqual(again.files[PATH]["faeJobBoard#checksum"], cleared["faeJobBoard#checksum"], modeName .. " same sum")
+        expectEqual(again.files[PREVIOUS]["faeJobBoard#rejected"], nil, modeName .. " mark cleared")
+        local reloaded = newWorld(cloneFiles(again.files))
+        start(reloaded)
+        expectEqual(frame(reloaded), "", modeName .. " no notice")
+        expectEqual(printed(reloaded, "FAE: job board ready, 0 jobs"), 1, modeName .. " empty board loaded")
+        expectEqual(printed(reloaded, "loaded from " .. PREVIOUS), 0, modeName .. " main file loaded")
+        noLeak(reloaded)
+    end
+end)
+
+case("first save of a new career failing with a wrong board file writes no second file", function()
+    local empty = emptyBoardFile()
+    local modes = { { "in-place", save, PATH }, { "swap", swapSave, TEMP_PATH } }
+    for _, mode in ipairs(modes) do -- bound: two save modes
+        for _, outcome in ipairs({ false, "raise" }) do -- bound: two outcomes
+            local label = mode[1] .. "/" .. tostring(outcome)
+            local world = newWorld()
+            start(world)
+            addJob(world)
+            closeBoard(world)
+            local broken = breakWrites(world, mode[3], 1, 1, outcome, function(files)
+                files[mode[3]] = copy(empty)
+            end)
+            mode[2](world)
+            broken.restore()
+            expectEqual(world.files[PREVIOUS], nil, label .. " no second file")
+            expectEqual(world.files[TEMP_PREVIOUS], nil, label .. " no temp second file")
+            expectEqual(printed(world, "not marked"), 0, label .. " no mark line")
+            expectEqual(printed(world, "not repaired"), 0, label .. " no repair line")
+            expectEqual(printed(world, "saving the job board failed"), 0, label .. " nothing raised")
+            expectEqual(frame(world), NOT_SAVED, label .. " notice")
+            noLeak(world)
+        end
+    end
+end)
+
+--- Run one in-place failed save leaving `empty` at PATH while breaking writes `2..last` of PREVIOUS.
+local function brokenMarkSave(empty, last, outcome, leave)
+    local world = twoJobs()
+    breakWrites(world, PATH, 1, 1, false, function(files) files[PATH] = copy(empty) end)
+    local broken = breakWrites(world, PREVIOUS, 2, last, outcome, leave)
+    save(world)
+    return world, broken.count
+end
+
+case("a failed mark write logs once and leaves a readable second or main board file", function()
+    local empty = emptyBoardFile()
+    local markLine = "FAE: the rejected board was not marked in " .. PREVIOUS .. ": "
+    local repairLine = "FAE: the second board file was not repaired in " .. PREVIOUS .. ": "
+    for _, outcome in ipairs({ false, "raise" }) do -- bound: two outcomes
+        local label = tostring(outcome)
+        local unspoiled, tries1 = brokenMarkSave(empty, 9, outcome)
+        expectEqual(tries1, 2, label .. " unspoiled tries")
+        expectEqual(printed(unspoiled, markLine), 1, label .. " unspoiled line")
+        expectEqual(printed(unspoiled, "not repaired"), 0, label .. " unspoiled repair line")
+        expectEqual(printed(unspoiled, "saving the job board failed"), 0, label .. " unspoiled raised")
+        expectEqual(jobs(unspoiled.files, PREVIOUS), 1, label .. " readable second file")
+        noLeak(unspoiled)
+        local repaired, tries2 = brokenMarkSave(empty, 2, outcome, spoilPrevious)
+        expectEqual(tries2, 3, label .. " repaired tries")
+        expectEqual(printed(repaired, markLine), 1, label .. " repaired mark line")
+        expectEqual(printed(repaired, "not repaired"), 0, label .. " repaired quiet")
+        expectEqual(jobs(repaired.files, PREVIOUS), 1, label .. " repaired second file")
+        noLeak(repaired)
+        local bothBroken, tries3 = brokenMarkSave(empty, 9, outcome, spoilPrevious)
+        expectEqual(tries3, 3, label .. " single repair try only")
+        expectEqual(printed(bothBroken, markLine), 1, label .. " both mark line")
+        expectEqual(printed(bothBroken, repairLine), 1, label .. " both repair line")
+        expectEqual(printed(bothBroken, "saving the job board failed"), 0, label .. " both raised")
+        expectEqual(jobs(bothBroken.files, PATH), 0, label .. " readable board file left")
+        noLeak(bothBroken)
+    end
+    local badMark = twoJobs()
+    breakWrites(badMark, PATH, 1, 1, false, function(files) files[PATH] = copy(empty) end)
+    badMark.only = PREVIOUS
+    local count = 0
+    badMark.damage = function(files, path)
+        count = count + 1
+        if count == 2 then files[path]["faeJobBoard#rejected"] = nil end
+    end
+    save(badMark)
+    expectEqual(printed(badMark, "the rejected mark differs"), 1, "unchecked mark caught")
+    expectEqual(jobs(badMark.files, PREVIOUS), 1, "repaired unmarked second file")
+    noLeak(badMark)
+end)
+
+--- Snapshot every file immediately after the chosen write. Later repairs and folder swaps run on live files only.
+local function filesAfterWrite(world, stopAt, sequence)
+    local write, writes, snapshot = saveXMLFile, 0, nil
+    saveXMLFile = function(id)
+        local result = write(id)
+        writes = writes + 1
+        if writes == stopAt then
+            snapshot = cloneFiles(world.files)
+        end
+        return result
+    end
+    sequence(world)
+    saveXMLFile = write
+    return assert(snapshot, "missing write " .. stopAt)
+end
+
+--- Fail the first temporary main write, leaving a readable wrong board, then save normally.
+local function runUntilWrite(stopAt, empty)
+    local world = twiceSwapped()
+    addAnother(world)
+    local broken = breakWrites(world, TEMP_PATH, 1, 1, false, function(files) files[TEMP_PATH] = copy(empty) end)
+    local snapshot = filesAfterWrite(world, stopAt, function(w)
+        swapSave(w)
+        swapSave(w)
+    end)
+    broken.restore()
+    return snapshot
+end
+
+--- Snapshot the in-place save that clears a matching rejection mark just after write `stopAt`.
+local function stopInPlaceClear(cleared, stopAt)
+    local seed = newWorld()
+    start(seed)
+    addJob(seed)
+    closeBoard(seed)
+    save(seed)
+    addAnother(seed)
+    local failFirst = breakWrites(seed, PATH, 1, 1, false, function(files) files[PATH] = copy(cleared) end)
+    save(seed)
+    failFirst.restore()
+    local resumed = newWorld(cloneFiles(seed.files))
+    start(resumed)
+    finishAndClearFirst(resumed)
+    return filesAfterWrite(resumed, stopAt, save)
+end
+
+case("stopping after each single write of a failed save and the good save after it loads a good board", function()
+    local empty, cleared = emptyBoardFile(), clearedOneJobFile()
+    for stopAt = 1, 5 do -- bound: three writes in failed swap save plus two in good swap save
+        local files = runUntilWrite(stopAt, empty)
+        expectEqual(jobs(files, TEMP_PREVIOUS), 2, "temporary backup at cutoff " .. stopAt)
+        expectEqual(jobs(files, PATH), stopAt <= 3 and 2 or 0, "career at cutoff " .. stopAt)
+        local temporary = { [2] = 0, [3] = 0, [5] = 3 }
+        expectEqual(jobs(files, TEMP_PATH), temporary[stopAt], "temporary main at cutoff " .. stopAt)
+        expectEqual(files[TEMP_PREVIOUS]["faeJobBoard#rejected"] ~= nil, stopAt == 3, "mark at cutoff " .. stopAt)
+        local again = newWorld(files)
+        start(again)
+        expectEqual(#assert(Board.list(again.mod.state.view.board)) >= 2, true, "swap stop " .. stopAt)
+        noLeak(again)
+    end
+    for stopAt = 1, 2 do -- bound: two writes of an in-place good save clearing a matching mark
+        local files = stopInPlaceClear(cleared, stopAt)
+        expectEqual(files[PREVIOUS]["faeJobBoard#rejected"] ~= nil, stopAt == 1, "in-place mark " .. stopAt)
+        local restarted = newWorld(files)
+        start(restarted)
+        local expectedJobs = stopAt == 1 and 1 or 0
+        expectEqual(#assert(Board.list(restarted.mod.state.view.board)), expectedJobs, "in-place stop " .. stopAt)
+        expectEqual(frame(restarted), stopAt == 1 and FROM_PREVIOUS or "", "in-place notice " .. stopAt)
+        noLeak(restarted)
+    end
+end)
+
+case("a failed last repair write in recover logs once", function()
+    for _, outcome in ipairs({ false, "raise" }) do -- bound: two outcomes
+        local label = tostring(outcome)
+        local world = threeJobs()
+        breakWrites(world, PATH, 1, 1, false)
+        local broken = breakWrites(world, PREVIOUS, 2, 9, outcome, spoilPrevious)
+        save(world)
+        saidOnce(world, label)
+        expectEqual(broken.count, 3, label .. " single repair try")
+        expectEqual(printed(world, "FAE: the second board file was not repaired in " .. PREVIOUS .. ": "), 1,
+            label .. " repair line")
+        noLeak(world)
+    end
+end)
+
+local function host()
+    g_server = {}
+    g_currentMission.userManager = { getUserByUserId = function(_, id) return id == 17 and {} or nil end }
+end
+
+-- The primary mod uses the full stub game. The other has a separate listener, mission and event registry.
+local function connect(w)
+    local other, queue = {}, {}
+    local env = setmetatable({
+        FaeMod = false, g_currentModDirectory = false, g_localPlayer = false,
+        g_currentMission = { missionInfo = {}, playerUserId = 17, userManager = g_currentMission.userManager },
+        g_client = {}, g_server = not g_server and {}, Utils = {}, addModEventListener = function() end,
+        fileExists = function() return false end, print = function() end,
+    }, { __index = _G })
+    env._G = env
+    stubNetwork(other, env)
+    other.mod = setfenv(assert(loadfile(modPath)), env)()
+    other.mod:loadMap("other")
+    local server, client = g_server and w or other, g_server and other or w
+    local up = { getIsServer = function() return true end }
+    local down = { getIsServer = function() return false end }
+    local function enqueue(event, from, to, target)
+        local stream = {}
+        event:writeStream(stream, from)
+        expectEqual(stream[1], #stream - 1, "byte count")
+        queue[#queue + 1] = { class = target.classes[event.name], stream = stream, connection = to }
+    end
+    function up:sendEvent(event) enqueue(event, self, down, server) end
+    function down:sendEvent(event) enqueue(event, self, up, client) end
+    local transport = g_server and env.g_client or g_client
+    transport.getServerConnection = function() return up end
+    w.server, w.client, w.queue = server.mod, client.mod, queue
+end
+
+local function drain(w)
+    for _ = 1, 256 do -- bound: two boards of 117 parts plus requests and answers
+        local packet = table.remove(w.queue, 1)
+        if not packet then return end
+        local event = assert(packet.class).emptyNew()
+        event:readStream(packet.stream, packet.connection)
+        expectEqual(#packet.stream, 0, "consumed")
+    end
+    error("loopback did not drain")
+end
+
+local function clientWorld()
+    loadDrive()
+    local w = newWorld(nil, function(world)
+        stubDrive(world)
+        attachHelper(world)
+        g_client, g_currentMission.playerUserId = {}, 17
+        g_currentMission.userManager = { getUserByUserId = function() return {} end }
+        world.fileCalls = 0
+        local function forbidden()
+            world.fileCalls = world.fileCalls + 1
+            error("client file call")
+        end
+        fileExists, loadXMLFile, createXMLFile = forbidden, forbidden, forbidden
+        saveXMLFile, copyFile = forbidden, forbidden
+    end)
+    start(w)
+    connect(w)
+    return w
+end
+
+local function request(w, action)
+    expectEqual(#w.queue, 1, "single " .. action)
+    expectEqual(w.queue[1].class, w.server.link.ask, "request event")
+    expectEqual(w.queue[1].stream[2], action, "action")
+    drain(w)
+end
+
+local function publish(w)
+    w.server:update(1000)
+    drain(w)
+end
+
+case("single player sends no board events", function()
+    local w = driveWorld(host)
+    expectEqual(w.registrations, 3, "classes ready before join")
+    local sends = 0
+    g_client = { getServerConnection = function() sends = sends + 1 end }
+    g_currentMission.playerUserId = 17
+    for _ = 1, 10 do w.mod:update(1000) end -- bound: ten seconds
+    expectEqual(sends, 0, "no hello")
+    expectEqual(w.mod.link.count, 0, "no recipients")
+    assert(frame(w):find("<fae_drive_to_source>", 1, true))
+end)
+
+case("client load skips files and sends hello on the first update", function()
+    local w = clientWorld()
+    expectEqual(w.fileCalls, 0, "no lookup or load")
+    expectEqual(w.mod.state.client, true, "client")
+    expectEqual(w.mod.state.canSave, false, "save disabled")
+    expectEqual(#Board.list(w.mod.state.view.board), 0, "empty")
+    expectEqual(frame(w), "<fae_notice_waiting>", "waiting")
+    expectEqual(#w.queue, 0, "no early hello")
+    w.mod:update(16)
+    request(w, "hello")
+end)
+
+case("first board refreshes the open dialog and stops hello", function()
+    local w = clientWorld()
+    seedJobs({ mod = w.server }, 2)
+    press(w, "FAE_BOARD_TOGGLE")
+    local dialog = assert(w.gui.current)
+    expectEqual(dialog.messageText.text, "<fae_notice_waiting>", "pending")
+    w.mod:update(16)
+    request(w, "hello")
+    expectEqual(#dialog.jobList.cells, 2, "rows")
+    expectEqual(dialog.jobList.cells[2].attributes.cargo.text, "Cargo2", "second cargo")
+    expectEqual(dialog.messageText.text, "", "cleared")
+    expectEqual(w.mod.state.notice, nil, "no waiting")
+    for _ = 1, 26 do w.mod:update(5000) end -- bound: beyond retry window
+    expectEqual(#w.queue, 0, "no more hello")
+end)
+
+case("client retries hello every five seconds only 24 times and accepts a late board", function()
+    local w = clientWorld()
+    w.mod:update(16)
+    for i = 1, 24 do -- bound: initial hello and 23 retries
+        expectEqual(#w.queue, i, "attempt " .. i)
+        expectEqual(w.queue[i].stream[2], "hello", "request kind")
+        w.mod:update(4999)
+        expectEqual(#w.queue, i, "too early")
+        w.mod:update(1)
+    end
+    for _ = 1, 4 do w.mod:update(5000) end -- bound: four extra intervals
+    expectEqual(#w.queue, 24, "no more attempts")
+    expectEqual(frame(w), "<fae_notice_no_answer>", "timeout")
+    expectEqual(printed(w, "no job board"), 1, "one timeout")
+    press(w, "FAE_BOARD_TOGGLE")
+    drain(w)
+    expectEqual(w.gui.current.messageText.text, "", "late board")
+    expectEqual(w.mod.state.notice, nil, "late answer clears timeout")
+end)
+
+case("client add act release and clear each wait for a server board", function()
+    local w = clientWorld()
+    w.mod:update(16)
+    request(w, "hello")
+    local view = w.mod.state.view
+    addJob(w)
+    request(w, "add")
+    expectEqual(#Board.list(view.board), 0, "pending add")
+    publish(w)
+    local dialog = assert(w.gui.current)
+    expectEqual(#dialog.jobList.cells, 1, "added")
+    for _, action in ipairs({ "claim", "handBack", "claim", "start", "finish" }) do -- bound: five steps
+        local old = Board.get(view.board, "job-1").state
+        if action == "handBack" then dialog:onClickRelease() else dialog:onClickAct() end
+        request(w, action)
+        expectEqual(Board.get(view.board, "job-1").state, old, "pending " .. action)
+        publish(w)
+        local job = Board.get(view.board, "job-1")
+        expectEqual(job.state, Board.get(w.server.state.view.board, "job-1").state, action)
+        assert(job.state ~= old, action .. " accepted")
+    end
+    dialog:onClickClear()
+    request(w, "clear")
+    expectEqual(#Board.list(view.board), 1, "pending clear")
+    publish(w)
+    expectEqual(#dialog.jobList.cells, 0, "cleared")
+end)
+
+--- Change the mirror behind the selected row to exercise the guard before any request is sent.
+case("a client sends only the step displayed after selection", function()
+    local w = clientWorld()
+    seedJobs({ mod = w.server }, 2)
+    local server = w.server.state.view.board
+    local epoch = assert(Board.claim(server, "job-1", "driver"))
+    assert(Board.start(server, "job-1", "driver", epoch))
+    assert(Board.claim(server, "job-2", "driver"))
+    w.mod:update(16)
+    request(w, "hello")
+    press(w, "FAE_BOARD_TOGGLE")
+    local dialog = assert(w.gui.current)
+    expectEqual(dialog.actButton.text, "<fae_button_finish>", "initial step")
+    dialog.jobList:selectIndex(2)
+    expectEqual(dialog.actButton.text, "<fae_button_start>", "selected step")
+    local mirror = w.mod.state.view.board
+    assert(Board.start(mirror, "job-2", "driver", Board.get(mirror, "job-2").claimEpoch))
+    dialog:onClickAct()
+    expectEqual(#w.queue, 0, "no stale request")
+    expectEqual(dialog.actButton.text, "<fae_button_finish>", "updated mirror step")
+end)
+
+case("a client board action never flushes", function()
+    local w = clientWorld()
+    w.mod:update(16)
+    request(w, "hello")
+    addJob(w)
+    request(w, "add")
+    publish(w)
+    local flushes, flush = 0, FaeDriveShell.flush
+    FaeDriveShell.flush = function(...)
+        flushes = flushes + 1
+        return flush(...)
+    end
+    local ok, problem = pcall(function()
+        w.gui.current:onClickAct()
+        request(w, "claim")
+        publish(w)
+        w.gui.current:onClickRelease()
+        request(w, "handBack")
+    end)
+    FaeDriveShell.flush = flush
+    assert(ok, problem)
+    expectEqual(flushes, 0, "no flush on a client")
+    expectEqual(w.mod.state.drive, nil, "no trip on a client")
+end)
+
+case("a host refusal appears on the open client message line", function()
+    local w = clientWorld()
+    seedJobs({ mod = w.server }, 1)
+    assert(View.act(w.server.state.view))
+    w.mod:update(16)
+    request(w, "hello")
+    press(w, "FAE_BOARD_TOGGLE")
+    w.gui.current:onClickRelease()
+    request(w, "handBack")
+    expectEqual(w.gui.current.messageText.text, "<fae_shared_taken>", "host owns job")
+end)
+
+case("client save touches no files or notices and helper and guidance stay off", function()
+    local w = clientWorld()
+    save(w)
+    expectEqual(w.mod.state.notice, "fae_notice_waiting", "save while waiting")
+    w.mod:update(16)
+    request(w, "hello")
+    save(w)
+    expectEqual(w.gameSaves, 2, "game saves")
+    expectEqual(w.fileCalls, 0, "no client files")
+    expectEqual(w.mod.state.notice, nil, "no save notice")
+    press(w, "FAE_HELPER")
+    expectEqual(frame(w), "<fae_notice_host_only>", "helper notice")
+    expectEqual(w.helperStarts, 0, "no start")
+    expectEqual(w.mod.state.auto, nil, "no auto")
+    expectEqual(w.mod.state.drive, nil, "no drive")
+    expectEqual(w.adds, 0, "no marker")
+end)
+
+case("a host delivery reaches the client and ten idle seconds send nothing", function()
+    local w = driveWorld(host)
+    connect(w)
+    w.client:update(16)
+    request(w, "hello")
+    sampleAt(w, -200, 0)
+    sampleAt(w, -200, 50, true)
+    sampleAt(w, 250, 50)
+    sampleAt(w, 250, 0, true)
+    publish(w)
+    expectHaul(w, 50, 50, 2)
+    expectEqual(Board.get(w.client.state.view.board, "j").state, "finished", "delivered")
+    for _ = 1, 10 do w.mod:update(1000) end -- bound: ten seconds
+    expectEqual(#w.queue, 0, "no duplicate")
+end)
+
+case("helper handover before the first send interval reaches the client", function()
+    local w = driveWorld(host)
+    attachHelper(w)
+    connect(w)
+    w.client:update(16)
+    request(w, "hello")
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    expectEqual(w.helperStarts, 1, "started")
+    publish(w)
+    expectEqual(Board.get(w.client.state.view.board, "j").claimant, "helper:native", "handover")
+end)
+
+case("host tick publishes direct changes even without guidance", function()
+    local w = driveWorld(host)
+    connect(w)
+    w.client:update(16)
+    request(w, "hello")
+    g_localPlayer = nil
+    publish(w)
+    assert(Board.start(w.mod.state.view.board, "j", "player", 1))
+    publish(w)
+    expectEqual(Board.get(w.client.state.view.board, "j").state, "active", "without guidance")
+end)
+
+case("host and offline reload reopen only remote player claims", function()
+    local w = newWorld()
+    start(w)
+    seedJobs(w, 3)
+    for i, claimant in ipairs({ "player", "player:1", "player:2" }) do -- bound: three holders
+        assert(Board.claim(w.mod.state.view.board, "job-" .. i, claimant))
+    end
+    save(w)
+    assert(w.files[PATH])
+    for _, setup in ipairs({ host, false }) do -- bound: server and no role
+        local again = newWorld(w.files, setup)
+        start(again)
+        local board = again.mod.state.view.board
+        expectEqual(Board.get(board, "job-1").claimant, "player", "host")
+        expectEqual(Board.get(board, "job-2").state, "open", "first guest")
+        expectEqual(Board.get(board, "job-3").state, "open", "second guest")
+    end
+end)
+
+case("second map reuses registered classes and starts both peers clean", function()
+    local w = clientWorld()
+    seedJobs({ mod = w.server }, 1)
+    w.client:update(16)
+    request(w, "hello")
+    assert(View.act(w.client.state.view))
+    request(w, "claim")
+    publish(w)
+    expectEqual(Board.get(w.client.state.view.board, "job-1").claimant, "player:1", "first map")
+    w.server:deleteMap()
+    w.client:deleteMap()
+    expectEqual(next(w.server.link.clients), nil, "old clients")
+    expectEqual(w.server.link.count, 0, "count")
+    expectEqual(w.client.link.mirror.board, nil, "old board")
+    expectEqual(dofile(modPath), w.client, "same mod")
+    w.server:loadMap("next")
+    start(w)
+    expectEqual(w.registrations, 3, "one registration per class")
+    seedJobs({ mod = w.server }, 2)
+    w.client:update(16)
+    request(w, "hello")
+    expectEqual(#Board.list(w.client.state.view.board), 2, "lower revision on second map")
+    assert(View.act(w.client.state.view))
+    request(w, "claim")
+    expectEqual(Board.get(w.server.state.view.board, "job-1").claimant, "player:1", "new first claimant")
+end)
+
+case("each missing network name leaves the host board save and guidance running", function()
+    local names = { "FaeBoardEvents", "Event", "Event.new", "InitEventClass", "Class",
+        "streamReadUInt8", "streamReadString", "streamWriteUInt8", "streamWriteString" }
+    for _, name in ipairs(names) do -- bound: nine network dependencies
+        local w = driveWorld(function()
+            host()
+            if name == "Event.new" then Event.new = nil else _G[name] = nil end
+        end)
+        expectEqual(w.mod.link, nil, name)
+        expectEqual(printed(w, "board network"), 1, "one network line")
+        expectEqual(printed(w, "board network: missing " .. name), 1, "reason " .. name)
+        w.mod:update(500)
+        assert(frame(w):find("<fae_drive_to_source>", 1, true), name)
+        assert(View.act(w.mod.state.view))
+        save(w)
+        assert(w.files[PATH], name)
+    end
+end)
+
+case("a tick error leaves guidance drawing and saving running", function()
+    local w = driveWorld(host)
+    local tick = Events.tick
+    Events.tick = function() error("tick exploded") end
+    w.mod:update(500)
+    w.mod:update(500)
+    Events.tick = tick
+    expectEqual(printed(w, "tick exploded"), 1, "one network failure")
+    expectEqual(w.adds, 1, "marker")
+    assert(frame(w):find("<fae_drive_to_source>", 1, true))
+    save(w)
+    assert(w.files[PATH])
+end)
+
+case("server logs each tick refusal once and still publishes when guidance raises", function()
+    local w = driveWorld(host)
+    connect(w)
+    w.client:update(16)
+    request(w, "hello")
+    local tick = Events.tick
+    Events.tick = function(_, seconds) return nil, "tick refused " .. seconds end
+    for _ = 1, 2 do -- bound: two repeats per reason
+        w.mod:update(1000)
+        w.mod:update(2000)
+    end
+    Events.tick = tick
+    expectEqual(printed(w, "tick refused 1"), 1, "first reason")
+    expectEqual(printed(w, "tick refused 2"), 1, "second reason")
+    assert(View.release(w.mod.state.view))
+    local drive = FaeDriveShell.tick
+    FaeDriveShell.tick = function() error("guidance failed while publishing") end
+    w.mod:update(1000)
+    FaeDriveShell.tick = drive
+    drain(w)
+    expectEqual(printed(w, "guidance failed while publishing"), 1, "guidance ran")
+    expectEqual(Board.get(w.client.state.view.board, "j").state, "open", "still published")
+end)
+
+case("a client without event registration cannot use files or edit locally", function()
+    local w = newWorld(nil, function()
+        g_client, InitEventClass = {}, nil
+        fileExists = function() error("unexpected file lookup") end
+    end)
+    start(w)
+    save(w)
+    expectEqual(printed(w, "unexpected file lookup"), 0, "no lookup")
+    expectEqual(w.mod.state.notice, "fae_notice_no_answer", "unavailable")
+    addJob(w)
+    expectEqual(#Board.list(w.mod.state.view.board), 0, "no local job")
+    expectEqual(w.opened, 0, "no documents")
 end)
 
 Spec.run()

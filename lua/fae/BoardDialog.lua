@@ -13,8 +13,9 @@
 -- XML element relies on `$l10n_`; `onListSelectionChanged` updates `actButton`'s label from `hooks.labels(index)`
 -- when the list holds jobs, without reloading, refreshing or changing the board. The `act`, `release` and `clear`
 -- buttons are disabled when the list holds no job. Each action click reads `jobList:getSelectedIndexInSection()` at
--- click time, calls its hook, and refreshes the dialog; no double-click handler is registered so menu accept cannot
--- fire twice.
+-- click time. Act and release pass the displayed row's job id. Act also passes the step key stored with
+-- the button caption on refresh or selection. Add and clear pass the index. The dialog
+-- refreshes after each click. No double-click handler is registered, so menu accept cannot fire twice.
 --
 -- Returns the controller, or `nil` plus a reason when `engine` or `hooks` is incomplete. Loaded with `source()` this
 -- module defines the global `FaeBoardDialog`; loaded with `dofile` it also returns the table.
@@ -73,6 +74,17 @@ local function selectedIndex(self)
     return self.jobList:getSelectedIndexInSection()
 end
 
+local function selectedId(self)
+    local row = self.items[selectedIndex(self)]
+    return row and row.id
+end
+
+--- Keep the untranslated step key with the caption that the player sees.
+local function setActLabel(self, labels)
+    setText(self.actButton, labels.act)
+    self.displayedStep = labels.step
+end
+
 --- Write column headers, button captions, the empty-list line and button states onto `self`.
 local function applyLabels(self, labels, hasJobs)
     setText(self.cargoHeader, labels.cargo)
@@ -83,7 +95,7 @@ local function applyLabels(self, labels, hasJobs)
     setText(self.claimantHeader, labels.claimant)
     setText(self.emptyText, not hasJobs and labels.empty or "")
     setText(self.backButton, labels.back)
-    setText(self.actButton, labels.act)
+    setActLabel(self, labels)
     setText(self.releaseButton, labels.release)
     setText(self.addButton, labels.add)
     setText(self.clearButton, labels.clear)
@@ -145,12 +157,12 @@ local function attachLifecycle(Dialog, hooks)
         end
     end
 
+    --- Update the step for a new selection without reloading the list.
     function Dialog:onListSelectionChanged(_, _, index)
         if #self.items == 0 then
             return
         end
-        local labels = hooks.labels(index) or {}
-        setText(self.actButton, labels.act)
+        setActLabel(self, hooks.labels(index) or {})
     end
 end
 
@@ -168,13 +180,14 @@ local function attachActions(Dialog, hooks)
         applyLabels(self, labels, #self.items > 0)
     end
 
+    --- Submit the displayed action, then show the latest rows even when the action was stale.
     function Dialog:onClickAct()
-        hooks.act(selectedIndex(self))
+        hooks.act(selectedId(self), self.displayedStep)
         self:refresh()
     end
 
     function Dialog:onClickRelease()
-        hooks.release(selectedIndex(self))
+        hooks.release(selectedId(self))
         self:refresh()
     end
 

@@ -32,11 +32,24 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <sourceFile filename="lua/fae/Units.lua"/>
         <sourceFile filename="lua/fae/JobLifecycle.lua"/>
         <sourceFile filename="lua/fae/RoadGraph.lua"/>
+        <sourceFile filename="lua/fae/RoadImport.lua"/>
+        <sourceFile filename="lua/fae/Guidance.lua"/>
         <sourceFile filename="lua/fae/JobBoard.lua"/>
+        <sourceFile filename="lua/fae/Handover.lua"/>
+        <sourceFile filename="lua/fae/HelperDriver.lua"/>
+        <sourceFile filename="lua/fae/AutoDriveDriver.lua"/>
+        <sourceFile filename="lua/fae/Receipts.lua"/>
         <sourceFile filename="lua/fae/BoardSave.lua"/>
+        <sourceFile filename="lua/fae/SharedBoard.lua"/>
         <sourceFile filename="lua/fae/Journal.lua"/>
         <sourceFile filename="lua/fae/BoardView.lua"/>
+        <sourceFile filename="lua/fae/BoardEvents.lua"/>
         <sourceFile filename="lua/fae/BoardDialog.lua"/>
+        <sourceFile filename="lua/fae/GameCargo.lua"/>
+        <sourceFile filename="lua/fae/Haul.lua"/>
+        <sourceFile filename="lua/fae/JobDrive.lua"/>
+        <sourceFile filename="lua/fae/DriveShell.lua"/>
+        <sourceFile filename="lua/fae/AutoShell.lua"/>
         <sourceFile filename="lua/fae/FaeMod.lua"/>
     </extraSourceFiles>
 
@@ -48,6 +61,7 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <action name="FAE_BOARD_RELEASE" category="ONFOOT VEHICLE"/>
         <action name="FAE_BOARD_ADD" category="ONFOOT VEHICLE"/>
         <action name="FAE_BOARD_CLEAR" category="ONFOOT VEHICLE"/>
+        <action name="FAE_HELPER" category="ONFOOT VEHICLE"/>
     </actions>
 
     <inputBinding>
@@ -72,9 +86,88 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <actionBinding action="FAE_BOARD_CLEAR">
             <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_delete"/>
         </actionBinding>
+        <actionBinding action="FAE_HELPER">
+            <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_k"/>
+        </actionBinding>
     </inputBinding>
 
     <l10n>
+        <text name="fae_haul_ground">
+            <en>Tipped on the ground: not counted</en>
+            <de>Auf den Boden gekippt: nicht gezählt</de>
+        </text>
+        <text name="fae_haul_disputed">
+            <en>Amounts disagree: not counted</en>
+            <de>Mengen stimmen nicht überein: nicht gezählt</de>
+        </text>
+        <text name="fae_haul_refused">
+            <en>Transfer not counted</en>
+            <de>Umladung nicht gezählt</de>
+        </text>
+        <text name="fae_drive_no_place">
+            <en>Station not found</en>
+            <de>Station nicht gefunden</de>
+        </text>
+        <text name="fae_drive_place_twice">
+            <en>Several stations match</en>
+            <de>Mehrere Stationen passen</de>
+        </text>
+        <text name="fae_drive_wrong_cargo">
+            <en>Wrong cargo for this station</en>
+            <de>Falsche Ladung für diese Station</de>
+        </text>
+        <text name="fae_drive_no_position">
+            <en>Position unknown</en>
+            <de>Position unbekannt</de>
+        </text>
+        <text name="fae_drive_no_road">
+            <en>No road nearby</en>
+            <de>Keine Straße in der Nähe</de>
+        </text>
+        <text name="fae_drive_no_route">
+            <en>No route</en>
+            <de>Keine Route</de>
+        </text>
+        <text name="fae_drive_to_source">
+            <en>Pick up at %s · %s · %s l left to load</en>
+            <de>Abholen bei %s · %s · noch %s l laden</de>
+        </text>
+        <text name="fae_drive_loading">
+            <en>Load at %s · %s · %s l left to load</en>
+            <de>Beladen bei %s · %s · noch %s l laden</de>
+        </text>
+        <text name="fae_drive_to_destination">
+            <en>Deliver to %s · %s · %s l left to load</en>
+            <de>Liefern an %s · %s · noch %s l laden</de>
+        </text>
+        <text name="fae_drive_unloading">
+            <en>Unload at %s · %s · %s l left to load</en>
+            <de>Entladen bei %s · %s · noch %s l laden</de>
+        </text>
+        <text name="fae_drive_done">
+            <en>Delivery complete</en>
+            <de>Lieferung abgeschlossen</de>
+        </text>
+        <text name="fae_drive_turn_left">
+            <en>Turn left in %s</en>
+            <de>In %s links abbiegen</de>
+        </text>
+        <text name="fae_drive_turn_right">
+            <en>Turn right in %s</en>
+            <de>In %s rechts abbiegen</de>
+        </text>
+        <text name="fae_drive_u_turn">
+            <en>Turn around in %s</en>
+            <de>In %s wenden</de>
+        </text>
+        <text name="fae_drive_straight">
+            <en>Straight ahead</en>
+            <de>Geradeaus</de>
+        </text>
+        <text name="fae_drive_direct">
+            <en>Direct · %d°</en>
+            <de>Luftlinie · %d°</de>
+        </text>
         <text name="input_FAE_BOARD_TOGGLE">
             <en>Job board</en>
             <de>Auftragstafel</de>
@@ -102,6 +195,10 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <text name="input_FAE_BOARD_CLEAR">
             <en>Job board: remove finished jobs</en>
             <de>Auftragstafel: erledigte Aufträge entfernen</de>
+        </text>
+        <text name="input_FAE_HELPER">
+            <en>Helper: hand over or take back the job</en>
+            <de>Helfer: Auftrag übergeben oder übernehmen</de>
         </text>
         <text name="fae_title">
             <en>Job board</en>
@@ -203,6 +300,78 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
             <en>you</en>
             <de>du</de>
         </text>
+        <text name="fae_claimant_helper">
+            <en>helper</en>
+            <de>Helfer</de>
+        </text>
+        <text name="fae_auto_board">
+            <en>Board refused the handover, check the job on the board</en>
+            <de>Tafel hat die Übergabe abgelehnt, Auftrag prüfen</de>
+        </text>
+        <text name="fae_auto_driver">
+            <en>Helper is unavailable, drive the job yourself</en>
+            <de>Helfer nicht verfügbar, Auftrag selbst fahren</de>
+        </text>
+        <text name="fae_auto_busy">
+            <en>Helper is still stopping, wait a moment</en>
+            <de>Helfer hält noch an, kurz warten</de>
+        </text>
+        <text name="fae_auto_check">
+            <en>Helper cannot take this vehicle or route</en>
+            <de>Helfer kann Fahrzeug oder Strecke nicht fahren</de>
+        </text>
+        <text name="fae_auto_start">
+            <en>Helper could not start, try again on a clear road</en>
+            <de>Helfer konnte nicht starten, auf freier Straße erneut versuchen</de>
+        </text>
+        <text name="fae_auto_idle">
+            <en>No helper is driving right now</en>
+            <de>Gerade fährt kein Helfer</de>
+        </text>
+        <text name="fae_auto_stale">
+            <en>Job changed on the board, check the board</en>
+            <de>Auftrag auf der Tafel geändert, Tafel prüfen</de>
+        </text>
+        <text name="fae_auto_manual">
+            <en>You have the job again</en>
+            <de>Du hast den Auftrag wieder</de>
+        </text>
+        <text name="fae_auto_returned">
+            <en>Helper handed the job back, claim it on the board</en>
+            <de>Helfer hat den Auftrag zurückgegeben, auf der Tafel übernehmen</de>
+        </text>
+        <text name="fae_auto_ended">
+            <en>Helper stopped early, claim the job again</en>
+            <de>Helfer hat vorzeitig gehalten, Auftrag erneut übernehmen</de>
+        </text>
+        <text name="fae_auto_blocked">
+            <en>Helper is blocked, clear the way and claim the job again</en>
+            <de>Helfer ist blockiert, Weg räumen und Auftrag erneut übernehmen</de>
+        </text>
+        <text name="fae_auto_gone">
+            <en>Helper left the job, claim it again</en>
+            <de>Helfer hat den Auftrag verlassen, erneut übernehmen</de>
+        </text>
+        <text name="fae_auto_poll">
+            <en>Lost track of the helper, claim the job again</en>
+            <de>Helferstatus verloren, Auftrag erneut übernehmen</de>
+        </text>
+        <text name="fae_auto_job">
+            <en>Claim a job on the board first</en>
+            <de>Übernimm zuerst einen Auftrag auf der Tafel</de>
+        </text>
+        <text name="fae_auto_vehicle">
+            <en>Get into the vehicle first</en>
+            <de>Steige zuerst in das Fahrzeug</de>
+        </text>
+        <text name="fae_auto_driving">
+            <en>Helper is driving the job</en>
+            <de>Helfer fährt den Auftrag</de>
+        </text>
+        <text name="fae_auto_driving_autodrive">
+            <en>AutoDrive is driving the job</en>
+            <de>AutoDrive fährt den Auftrag</de>
+        </text>
         <text name="fae_field_cargo">
             <en>Cargo</en>
             <de>Ladung</de>
@@ -270,6 +439,34 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <text name="fae_reason_full">
             <en>The board is full: 256 jobs. Finish jobs and remove them first.</en>
             <de>Die Auftragstafel ist voll: 256 Aufträge. Erst erledigte Aufträge entfernen.</de>
+        </text>
+        <text name="fae_shared_taken">
+            <en>Another player has this job now</en>
+            <de>Ein anderer Spieler hat diesen Auftrag jetzt</de>
+        </text>
+        <text name="fae_shared_changed">
+            <en>The job has changed. Look again and retry</en>
+            <de>Der Auftrag hat sich geändert. Sieh nach und versuche es erneut</de>
+        </text>
+        <text name="fae_shared_gone">
+            <en>This job is no longer on the board</en>
+            <de>Dieser Auftrag steht nicht mehr auf der Tafel</de>
+        </text>
+        <text name="fae_shared_bad">
+            <en>Invalid job board message</en>
+            <de>Ungültige Nachricht für die Auftragstafel</de>
+        </text>
+        <text name="fae_notice_waiting">
+            <en>Waiting for the job board of the host</en>
+            <de>Warte auf die Auftragstafel des Gastgebers</de>
+        </text>
+        <text name="fae_notice_no_answer">
+            <en>The host sent no job board</en>
+            <de>Der Gastgeber hat keine Auftragstafel geschickt</de>
+        </text>
+        <text name="fae_notice_host_only">
+            <en>Only the host can use the helper so far</en>
+            <de>Den Helfer kann bisher nur der Gastgeber nutzen</de>
         </text>
         <text name="fae_notice_not_saved">
             <en>FAE: job board NOT saved. Save again or into another slot; see log.txt.</en>

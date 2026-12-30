@@ -1,51 +1,49 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Versioned save of a fae job board.
+--- Version 2 saves a job board and its delivery receipts together.
 --
--- `write` stores a board made by lua/fae/JobBoard.lua and `read` rebuilds it. The module calls no game API: the
--- caller passes `xml`, a table of four functions that take a path and are called without `self`:
--- `setString(path, value)`, `setInt(path, value)`, `getString(path)` (a string, or nil when the path is absent) and
--- `getInt(path)` (an integer, or nil). Escaping text is the adapter's work, and an error an adapter function raises
--- reaches the caller.
+-- `write(board, xml, ledger, rejected)` requires `board` and `ledger` and takes an optional `rejected` checksum.
+-- `read(xml)` returns the board, ledger, stored checksum and any `rejected` checksum, or nil and a reason.
+-- Version 1 (0.1.0) uses its original checksum and loads with an empty ledger. The next save writes
+-- version 2. `otherFormat` identifies unsupported versions before a caller attempts recovery.
 --
--- Layout, indexes from 0:
+-- The caller supplies four functions called without self: setString(path, value), setInt(path, value),
+-- getString(path) and getInt(path). Getters return nil for absent paths. The adapter handles escaping and
+-- its errors reach the caller. Write into a fresh document. The format version goes last.
 --
---   faeJobBoard#formatVersion, faeJobBoard#jobCount, faeJobBoard#retiredCount, faeJobBoard#checksum   integers
---   faeJobBoard.jobs.job(i)#<field>   one string for every record field that is not nil
---   faeJobBoard.retired.id(i)#value   one string for every retired id
+-- faeJobBoard holds formatVersion, jobCount, retiredCount, receiptCount, checksum and optional rejected as integers
+-- and receiptScope as text. Jobs and receipts use zero-based jobs.job(i)#field and receipts.receipt(i)#field.
+-- Retired ids use retired.id(i)#value. Nil fields are absent. Numbers in records use "%.17g" text.
+-- One checksum covers ordered jobs, retired ids, scope and ordered receipts; `rejected` stays outside it and leaves
+-- `FORMAT_VERSION` unchanged so a reader without `rejected` support still loads version 1 and version 2 files.
+-- JobBoard.fromRecords and Receipts.fromRecords validate the records independently, including receipts for
+-- jobs no longer on the board. A refusal, including a `rejected` value outside whole numbers 0..2147483646,
+-- invalidates the entire save.
 --
--- Numbers of a record are written as "%.17g" text, so a double reads back unchanged. `write` writes the format
--- version last, so an interrupted write into an empty document has no version. It removes nothing, so the caller
--- passes a document that holds no earlier board. `read` checks the version before it reads any other path, and
--- leaves the checks of the jobs and retired ids to JobBoard.fromRecords.
---
--- The checksum covers what `write` stores of the jobs and retired ids. `read` computes it again from the board it
--- rebuilt and refuses a save without it or with another one. It guards against damage, not against a player who
--- edits the file and the checksum on purpose.
---
--- `otherFormat` tells a save of another format version from a damaged one without reading a reason.
---
--- `matches` compares two boards by what `write` would store of each, so a caller can check a file it read back.
---
--- `write` and `matches` return true and `read` returns a board, or each returns `nil` plus a reason. A reason counts
--- jobs and retired ids from 1, as JobBoard does. Load lua/fae/JobLifecycle.lua and lua/fae/JobBoard.lua first: with
--- the game's `source()` that defines the global this module reads. Loaded with `source()` this module defines the
--- global `FaeBoardSave`; loaded with `dofile` it also returns the table.
+-- `matches(board, stored, ledger, storedLedger)` compares all saved values in order. Both it and `write`
+-- return true or nil and a reason. Load JobLifecycle, JobBoard and Receipts first. source() defines
+-- FaeBoardSave and dofile also returns it.
 
 local JobBoard = FaeJobBoard or error("load lua/fae/JobBoard.lua before lua/fae/BoardSave.lua")
+local Receipts = FaeReceipts or error("load lua/fae/Receipts.lua before lua/fae/BoardSave.lua")
 
 local BoardSave = {}
 
 --- Root element of the saved board.
 BoardSave.ROOT = "faeJobBoard"
---- The one format version `write` writes and `read` accepts.
-BoardSave.FORMAT_VERSION = 1
+--- New writes always use this version.
+BoardSave.FORMAT_VERSION = 2
+--- Mirrors the private MAX_RECEIPTS in lua/fae/Receipts.lua.
+local MAX_RECEIPTS = 10000
 
 local VERSION_PATH = BoardSave.ROOT .. "#formatVersion"
 local JOB_COUNT_PATH = BoardSave.ROOT .. "#jobCount"
 local RETIRED_COUNT_PATH = BoardSave.ROOT .. "#retiredCount"
+local RECEIPT_COUNT_PATH = BoardSave.ROOT .. "#receiptCount"
+local SCOPE_PATH = BoardSave.ROOT .. "#receiptScope"
 local CHECKSUM_PATH = BoardSave.ROOT .. "#checksum"
+local REJECTED_PATH = BoardSave.ROOT .. "#rejected"
 --- The checksum stays below this, so it fits a signed 32 bit integer; every step of it is exact in a double.
 local CHECKSUM_MODULUS = 2147483647
 
@@ -66,14 +64,39 @@ local FIELDS = {
     { "carrier", "string" },
     { "custodyEpoch", "number" },
 }
-local KNOWN = {}
-for _, field in ipairs(FIELDS) do -- bound: thirteen record fields
-    KNOWN[field[1]] = true
+--- Fourteen caller fields followed by the two values checked on replay by Receipts.fromRecords.
+local RECEIPT_FIELDS = {
+    { "id", "string" },
+    { "job", "string" },
+    { "epoch", "number" },
+    { "claimant", "string" },
+    { "kind", "string" },
+    { "place", "string" },
+    { "cargo", "string" },
+    { "unit", "string" },
+    { "carrier", "string" },
+    { "tolerance", "number" },
+    { "carrierBefore", "number" },
+    { "carrierAfter", "number" },
+    { "placeBefore", "number" },
+    { "placeAfter", "number" },
+    { "state", "string" },
+    { "quantity", "number" },
+}
+
+local function layout(name, fields)
+    local known = {}
+    for _, field in ipairs(fields) do -- bound: thirteen job or sixteen receipt fields
+        known[field[1]] = true
+    end
+    return { name = name, fields = fields, known = known, prefix = BoardSave.ROOT .. "." .. name .. "s." .. name }
 end
 
---- Return the path of one field of the job at this 1-based index.
-local function jobPath(index, name)
-    return BoardSave.ROOT .. ".jobs.job(" .. (index - 1) .. ")#" .. name
+local JOB = layout("job", FIELDS)
+local RECEIPT = layout("receipt", RECEIPT_FIELDS)
+
+local function fieldPath(row, index, name)
+    return row.prefix .. "(" .. (index - 1) .. ")#" .. name
 end
 
 --- Return the path of the retired id at this 1-based index.
@@ -81,12 +104,12 @@ local function retiredPath(index)
     return BoardSave.ROOT .. ".retired.id(" .. (index - 1) .. ")#value"
 end
 
---- Return nil when FIELDS covers every field of every record, else a reason naming the job and the field.
-local function unknownFieldProblem(records)
-    for index, record in ipairs(records) do -- bound: MAX_JOBS records
-        for name in pairs(record) do -- bound: fields of one record
-            if not KNOWN[name] then
-                return "job " .. index .. " has a field this save format does not store: " .. tostring(name)
+--- Refuse fields absent from the layout before writing any part of the save.
+local function unknownFieldProblem(records, row)
+    for index, record in ipairs(records) do -- bound: MAX_JOBS or MAX_RECEIPTS
+        for name in pairs(record) do -- bound: up to sixteen fields and the first unknown key
+            if not row.known[name] then
+                return row.name .. " " .. index .. " has a field this save format does not store: " .. tostring(name)
             end
         end
     end
@@ -114,73 +137,108 @@ local function addToSum(sum, text)
     return sum
 end
 
---- Return the checksum of the two results of JobBoard.toRecords, from 0 to CHECKSUM_MODULUS - 1.
-local function checksum(records, retired)
-    local sum = addToSum(0, tostring(#records))
-    for _, record in ipairs(records) do -- bound: MAX_JOBS records
-        for _, field in ipairs(FIELDS) do -- bound: thirteen record fields
+local function addRecords(sum, records, row)
+    sum = addToSum(sum, tostring(#records))
+    for _, record in ipairs(records) do -- bound: MAX_JOBS or MAX_RECEIPTS
+        for _, field in ipairs(row.fields) do -- bound: at most sixteen fields
             sum = addToSum(sum, storedText(field[2], record[field[1]]))
         end
     end
+    return sum
+end
+
+--- Version 1 ends at the retired ids. Version 2 also covers the scope, count and every receipt field.
+local function checksum(records, retired, receipts)
+    local sum = addRecords(0, records, JOB)
     sum = addToSum(sum, tostring(#retired))
     for _, id in ipairs(retired) do -- bound: MAX_RETIRED ids
         sum = addToSum(sum, id)
+    end
+    if receipts then
+        sum = addToSum(sum, receipts.scope)
+        sum = addRecords(sum, receipts.entries, RECEIPT)
     end
     return sum
 end
 
 --- Write the fields of one record that are not nil, numbers as text with 17 significant digits.
-local function writeRecord(xml, index, record)
-    for _, field in ipairs(FIELDS) do -- bound: thirteen record fields
+local function writeRecord(xml, index, record, row)
+    for _, field in ipairs(row.fields) do -- bound: at most sixteen fields
         local name, kind = field[1], field[2]
         local value = storedText(kind, record[name])
         if value ~= nil then
-            xml.setString(jobPath(index, name), value)
+            xml.setString(fieldPath(row, index, name), value)
         end
     end
 end
 
---- Save `board` through `xml`. Returns true, or nil and the reason; a refusal writes nothing.
-function BoardSave.write(board, xml)
+--- Check an optional rejected-board checksum: nil, or a whole number from 0 to CHECKSUM_MODULUS - 1.
+local function rejectedProblem(rejected)
+    if rejected == nil then
+        return nil
+    end
+    if type(rejected) ~= "number" or rejected < 0 or rejected >= CHECKSUM_MODULUS or rejected % 1 ~= 0 then
+        return "the rejected checksum must be a whole number from 0 to " .. (CHECKSUM_MODULUS - 1)
+    end
+    return nil
+end
+
+--- Save the board and ledger together, with an optional rejected checksum. Returns true, or nil and the reason;
+-- a refusal writes nothing.
+function BoardSave.write(board, xml, ledger, rejected)
     local records, retired = JobBoard.toRecords(board)
     if records == nil then
         return nil, retired
     end
-    local problem = unknownFieldProblem(records)
+    local receipts, reason = Receipts.toRecords(ledger)
+    if not receipts then
+        return nil, reason
+    end
+    if #receipts.entries > MAX_RECEIPTS then
+        return nil, "the receipt count is above the limit " .. MAX_RECEIPTS
+    end
+    local problem = unknownFieldProblem(records, JOB) or unknownFieldProblem(receipts.entries, RECEIPT)
+        or rejectedProblem(rejected)
     if problem ~= nil then
         return nil, problem
     end
     xml.setInt(JOB_COUNT_PATH, #records)
     xml.setInt(RETIRED_COUNT_PATH, #retired)
+    xml.setInt(RECEIPT_COUNT_PATH, #receipts.entries)
+    xml.setString(SCOPE_PATH, receipts.scope)
     for index, record in ipairs(records) do -- bound: MAX_JOBS records
-        writeRecord(xml, index, record)
+        writeRecord(xml, index, record, JOB)
     end
     for index, id in ipairs(retired) do -- bound: MAX_RETIRED ids
         xml.setString(retiredPath(index), id)
     end
-    xml.setInt(CHECKSUM_PATH, checksum(records, retired))
+    for index, record in ipairs(receipts.entries) do -- bound: MAX_RECEIPTS
+        writeRecord(xml, index, record, RECEIPT)
+    end
+    if rejected ~= nil then
+        xml.setInt(REJECTED_PATH, rejected == 0 and 0 or rejected)
+    end
+    xml.setInt(CHECKSUM_PATH, checksum(records, retired, receipts))
     xml.setInt(VERSION_PATH, BoardSave.FORMAT_VERSION)
     return true
 end
 
---- Return nil when the save has the supported format version, else a reason.
-local function versionProblem(xml)
-    local version = xml.getInt(VERSION_PATH)
+--- Return nil for either supported version, otherwise a reason.
+local function versionProblem(version)
     if version == nil then
         return "the save has no format version"
     end
-    if version ~= BoardSave.FORMAT_VERSION then
-        return "the save has format version " .. tostring(version) .. ", the supported version is " ..
+    if version ~= 1 and version ~= BoardSave.FORMAT_VERSION then
+        return "the save has format version " .. tostring(version) .. ", the supported versions are 1 and " ..
             BoardSave.FORMAT_VERSION
     end
     return nil
 end
 
---- Report whether the save holds a format version other than the one `read` accepts. A save without a version is
--- damaged, not of another format.
+--- A missing version denotes damage. Only an explicit unsupported version prevents recovery.
 function BoardSave.otherFormat(xml)
     local version = xml.getInt(VERSION_PATH)
-    return version ~= nil and version ~= BoardSave.FORMAT_VERSION
+    return version ~= nil and version ~= 1 and version ~= BoardSave.FORMAT_VERSION
 end
 
 --- Read a saved count: a whole number from 0 to `maximum`. Returns it, or nil and the reason.
@@ -202,17 +260,18 @@ local function readCount(xml, path, maximum)
     return count
 end
 
---- Read one saved record. An absent path leaves its field nil for JobBoard.fromRecords to judge.
+--- Read one saved record. An absent path leaves its field nil for the record validator.
 -- Returns the record, or nil and the reason a number field holds no finite number.
-local function readRecord(xml, index)
+local function readRecord(xml, index, row)
     local record = {}
-    for _, field in ipairs(FIELDS) do -- bound: thirteen record fields
+    for _, field in ipairs(row.fields) do -- bound: at most sixteen fields
         local name, kind = field[1], field[2]
-        local value = xml.getString(jobPath(index, name))
+        local value = xml.getString(fieldPath(row, index, name))
         if value ~= nil and kind == "number" then
             local number = tonumber(value)
             if number == nil or number ~= number or number == math.huge or number == -math.huge then
-                return nil, "job " .. index .. " field " .. name .. " is no finite number: " .. tostring(value)
+                return nil, row.name .. " " .. index .. " field " .. name ..
+                    " is no finite number: " .. tostring(value)
             end
             value = number
         end
@@ -222,10 +281,10 @@ local function readRecord(xml, index)
 end
 
 --- Read `count` saved records. Returns the array, or nil and the reason.
-local function readRecords(xml, count)
+local function readRecords(xml, count, row)
     local records = {}
-    for index = 1, count do -- bound: count <= MAX_JOBS
-        local record, problem = readRecord(xml, index)
+    for index = 1, count do -- bound: count <= MAX_JOBS or MAX_RECEIPTS
+        local record, problem = readRecord(xml, index, row)
         if record == nil then
             return nil, problem
         end
@@ -248,8 +307,9 @@ local function readRetired(xml, count)
     return retired
 end
 
---- Return nil when the save holds the checksum of `board`, the board rebuilt from it, else a reason.
-local function checksumProblem(xml, board)
+--- Check canonical board fields and, for version 2, the receipt records validated by replay; return nil and the
+-- stored checksum, or a reason.
+local function checksumProblem(xml, board, receipts)
     local stored = xml.getInt(CHECKSUM_PATH)
     if stored == nil then
         return "the save has no checksum"
@@ -258,15 +318,37 @@ local function checksumProblem(xml, board)
     if records == nil then
         return retired
     end
-    if stored ~= checksum(records, retired) then
+    if stored ~= checksum(records, retired, receipts) then
         return "the checksum of the save differs"
     end
-    return nil
+    return nil, stored
 end
 
---- Rebuild the board saved through `xml`. Returns the board, or nil and the reason.
+local function readLedger(xml, version)
+    if version == 1 then
+        return Receipts.new("fae")
+    end
+    local count, reason = readCount(xml, RECEIPT_COUNT_PATH, MAX_RECEIPTS)
+    if count == nil then
+        return nil, reason
+    end
+    local entries, problem = readRecords(xml, count, RECEIPT)
+    if not entries then
+        return nil, problem
+    end
+    local records = { scope = xml.getString(SCOPE_PATH), entries = entries }
+    local ledger, refused = Receipts.fromRecords(records, records.scope)
+    if not ledger then
+        return nil, refused
+    end
+    return ledger, records
+end
+
+--- Rebuild the board and ledger together and return them with the stored checksum and any rejected checksum.
+-- On failure only nil and a reason reach the caller.
 function BoardSave.read(xml)
-    local problem = versionProblem(xml)
+    local version = xml.getInt(VERSION_PATH)
+    local problem = versionProblem(version)
     if problem ~= nil then
         return nil, problem
     end
@@ -278,7 +360,7 @@ function BoardSave.read(xml)
     if retiredCount == nil then
         return nil, retiredRefused
     end
-    local records, badRecord = readRecords(xml, jobCount)
+    local records, badRecord = readRecords(xml, jobCount, JOB)
     if records == nil then
         return nil, badRecord
     end
@@ -290,16 +372,25 @@ function BoardSave.read(xml)
     if board == nil then
         return nil, refused
     end
-    local mismatch = checksumProblem(xml, board)
+    local ledger, receipts = readLedger(xml, version)
+    if not ledger then
+        return nil, receipts
+    end
+    local rejected = xml.getInt(REJECTED_PATH)
+    local badRejected = rejectedProblem(rejected)
+    if badRejected ~= nil then
+        return nil, badRejected
+    end
+    local mismatch, stored = checksumProblem(xml, board, receipts)
     if mismatch ~= nil then
         return nil, mismatch
     end
-    return board
+    return board, ledger, stored, rejected == 0 and 0 or rejected
 end
 
 --- Return the name of the first record field that differs between two records, or nil.
-local function differingField(record, other)
-    for _, field in ipairs(FIELDS) do -- bound: thirteen record fields
+local function differingField(record, other, row)
+    for _, field in ipairs(row.fields) do -- bound: at most sixteen fields
         if record[field[1]] ~= other[field[1]] then
             return field[1]
         end
@@ -307,9 +398,21 @@ local function differingField(record, other)
     return nil
 end
 
---- Compare what `board` and `stored` save: every field of every job and every retired id, in their order.
--- Returns true, or nil and the reason, which names what `stored` holds differently.
-function BoardSave.matches(board, stored)
+local function compareRecords(wanted, others, row)
+    if #wanted ~= #others then
+        return nil, "the number of " .. row.name .. "s differs: " .. #others .. " instead of " .. #wanted
+    end
+    for index, record in ipairs(wanted) do -- bound: MAX_JOBS or MAX_RECEIPTS
+        local name = differingField(record, others[index], row)
+        if name ~= nil then
+            return nil, row.name .. " " .. index .. " field " .. name .. " differs"
+        end
+    end
+    return true
+end
+
+--- Compare all jobs, retired ids and receipts in order. Return true, or nil and the first difference.
+function BoardSave.matches(board, stored, ledger, storedLedger)
     local wanted, wantedRetired = JobBoard.toRecords(board)
     if wanted == nil then
         return nil, wantedRetired
@@ -318,14 +421,9 @@ function BoardSave.matches(board, stored)
     if others == nil then
         return nil, otherRetired
     end
-    if #wanted ~= #others then
-        return nil, "the number of jobs differs: " .. #others .. " instead of " .. #wanted
-    end
-    for index, record in ipairs(wanted) do -- bound: MAX_JOBS records
-        local name = differingField(record, others[index])
-        if name ~= nil then
-            return nil, "job " .. index .. " field " .. name .. " differs"
-        end
+    local same, problem = compareRecords(wanted, others, JOB)
+    if not same then
+        return nil, problem
     end
     if #wantedRetired ~= #otherRetired then
         return nil, "the number of retired ids differs: " .. #otherRetired .. " instead of " .. #wantedRetired
@@ -335,7 +433,18 @@ function BoardSave.matches(board, stored)
             return nil, "retired id " .. index .. " differs"
         end
     end
-    return true
+    local receipts, reason = Receipts.toRecords(ledger)
+    if not receipts then
+        return nil, reason
+    end
+    local saved, refused = Receipts.toRecords(storedLedger)
+    if not saved then
+        return nil, refused
+    end
+    if receipts.scope ~= saved.scope then
+        return nil, "the receipt scope differs"
+    end
+    return compareRecords(receipts.entries, saved.entries, RECEIPT)
 end
 
 FaeBoardSave = BoardSave
