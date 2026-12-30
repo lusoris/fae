@@ -14,6 +14,13 @@ make verify-all
 
 ### Test Dependencies
 
+`make test` and `make verify-all` require `lua5.1`, `luajit` and `lua5.4` on
+PATH by default. CI always requires all three. Only `FAE_LUA_REQUIRED=1`
+turns missing-runtime skips into failures. Use `make test FAE_LUA_REQUIRED=0`
+to run with the available runtimes and skip unavailable checks with a reason.
+Direct Python runs keep those skips when the variable is unset or has any
+value other than `1`.
+
 `make test` (invoked by `make verify-all`) runs the workflow pin oracle tests
 in `tests/test_pin_oracle.py`, which require PyYAML and fail rather than skip
 when it is missing, and the tests of the release `modDesc.xml` check, which
@@ -91,19 +98,25 @@ for `.config/lane-brief.yaml`. `tests/test_scope_owners.py` runs its filesystem
 calls under a deadline and a live-worker cap (refusing symlinked configuration
 files), validates the working-tree map against `git ls-files`, requires every
 present map to keep the `.config/scope-owners.txt` self row with `scopes` among
-its scopes, resolves `refs/remotes/origin/main` and `HEAD` once and peels those
-object IDs to commits (raising a Git error when a present ref, including a
-dangling symbolic ref or unborn `HEAD`, does not peel to a commit), reads UTF-8
-commit subjects with `--no-notes`, checks the net change from their merge base
-to the pinned `HEAD` commit against the `.config/scope-owners.txt` blobs at
-both the merge base and `HEAD` (treating an absent map as empty; removing a
-merge-base map at `HEAD` is a fault, while adding one where the merge base
-lacks it is allowed), requires a `scopes` commit when a merge-base row is
-dropped or changes scopes at `HEAD` (while added rows follow the self row's
-scopes), counts a rename as a change to the old path and requires a `HEAD`
-owner row for any destination Git's rename detection pairs with an owned
-merge-base path, reports owner-map and scope faults together, and skips the
-branch check when `refs/remotes/origin/main` or `HEAD` is absent. The check
+its scopes, resolves the target branch ref (`refs/remotes/origin/main` by
+default) and `HEAD` once and peels those object IDs to commits (raising a Git
+error when a present ref, including a dangling symbolic ref or unborn `HEAD`,
+does not peel to a commit), reads UTF-8 commit subjects with `--no-notes`,
+checks the net change from their merge base to the pinned `HEAD` commit against
+the `.config/scope-owners.txt` blobs at both the merge base and `HEAD`
+(treating an absent map as empty; removing a merge-base map at `HEAD` is a
+fault, while adding one where the merge base lacks it is allowed), requires a
+`scopes` commit when a merge-base row is dropped or changes scopes at `HEAD`
+(while added rows follow the self row's scopes), counts a rename as a change to
+the old path and requires a `HEAD` owner row for any destination Git's rename
+detection pairs with an owned merge-base path, reports owner-map and scope
+faults together, and skips the branch check when `FAE_SCOPE_BASE` is unset or
+empty and `refs/remotes/origin/main` or `HEAD` is absent. `FAE_SCOPE_BASE`
+names the target branch (`<branch>` or `refs/heads/<branch>`, checked as
+`refs/remotes/origin/<branch>`), and the `Lua specs` job sets it for pull
+requests and merge groups; unset or empty means `main`. When `FAE_SCOPE_BASE`
+names a branch, an absent target ref or `HEAD` is an error instead of a skip
+(and an invalid branch name raises `ValueError`). The check
 runs in `make verify-all` (the `test` target) and, for a ready pull request,
 in the advisory `Branch policy` workflow, which runs the default-branch copy of
 the check against the head and does not block a merge, so still run
@@ -119,5 +132,6 @@ clone, run `git fetch origin +refs/heads/main:refs/remotes/origin/main`; when
 `origin` is a fork, run
 `git fetch <canonical-remote> +refs/heads/main:refs/remotes/origin/main`. That
 refspec writes `refs/remotes/origin/main` in single-branch clones and replaces
-a stale fork `refs/remotes/origin/main`. Without `refs/remotes/origin/main`,
-the branch check is skipped and the skip is reported.
+a stale fork `refs/remotes/origin/main`. Without `refs/remotes/origin/main`
+(when `FAE_SCOPE_BASE` is unset or empty), the branch check is skipped and the
+skip is reported.

@@ -5,21 +5,25 @@
 Validates the working-tree `.config/scope-owners.txt` against `git ls-files -z`, `.gitattributes`
 LF rules and the required `.config/scope-owners.txt` self row with `scopes` among its scopes,
 parses Conventional Commit subjects `type(scope[,scope...])[!]: text` with `fullmatch`, resolves
-`refs/remotes/origin/main` and `HEAD` once and peels those OIDs to commits (skipping when a ref is
-absent and raising `CalledProcessError` when a present or dangling symbolic ref, including an
-unborn `HEAD`, fails to peel to a commit), collects first-parent non-merge UTF-8 subjects
-(`git log --first-parent --no-merges --no-notes --encoding=UTF-8 --format=%s`), `os.fsdecode`
-`--no-renames` diff paths and `git diff -M --name-status -z` rename pairs from their
-`git merge-base` to the pinned `HEAD` commit (ending every revision list with `--`), checks changed
-paths against `.config/scope-owners.txt` blobs at both `merge base` (empty when absent) and `head`
-validated against `git ls-tree -r -z` and the self-row rule (faulting when a `merge base` map is
-removed at `head` while allowing an absent `merge base` map to be added), requires a `head` owner
-row for rename destinations of `merge base` owned paths and a `scopes` commit when a `merge base`
-row is dropped or changes scopes at `head`, reports owner-map and scope faults together, streams
-Git pipes under byte and time bounds, runs every direct filesystem call (including `close`) in this
-module and `tests/test_renovate_preset.py` through `call_within` or symlink-refusing `read_config`
-under `READ_DEADLINE_S` and `MAX_LIVE_WORKERS` (checked on both ASTs), and replays PR 41 fixtures
-against `tests/fixtures/scope_owners/owners-snapshot.txt` and isolated temporary Git repositories.
+the target branch ref (`refs/remotes/origin/<branch>` from `FAE_SCOPE_BASE`, stripping one leading
+`refs/heads/` and raising `ValueError` on malformed names, or `refs/remotes/origin/main` when unset
+or empty) and `HEAD` once and peels those OIDs to commits (skipping the live check when
+`FAE_SCOPE_BASE` is unset or empty and a ref is absent, raising `MissingRefError` without skipping
+when `FAE_SCOPE_BASE` names a branch and a ref is absent, and raising `CalledProcessError` when a
+present or dangling symbolic ref, including an unborn `HEAD`, fails to peel to a commit), collects
+first-parent non-merge UTF-8 subjects (`git log --first-parent --no-merges --no-notes`
+`--encoding=UTF-8 --format=%s`), `os.fsdecode` `--no-renames` diff paths and
+`git diff -M --name-status -z` rename pairs from their `git merge-base` to the pinned `HEAD`
+commit (ending every revision list with `--`), checks changed paths against
+`.config/scope-owners.txt` blobs at both `merge base` (empty when absent) and `head` validated
+against `git ls-tree -r -z` and the self-row rule (faulting when a `merge base` map is removed at
+`head` while allowing an absent `merge base` map to be added), requires a `head` owner row for
+rename destinations of `merge base` owned paths and a `scopes` commit when a `merge base` row is
+dropped or changes scopes at `head`, reports owner-map and scope faults together, streams Git pipes
+under byte and time bounds, runs every direct filesystem call (including `close`) in this module
+and `tests/test_renovate_preset.py` through `call_within` or symlink-refusing `read_config` under
+`READ_DEADLINE_S` and `MAX_LIVE_WORKERS` (checked on both ASTs), and replays PR 41 fixtures against
+`tests/fixtures/scope_owners/owners-snapshot.txt` and isolated temporary Git repositories.
 """
 
 from __future__ import annotations
@@ -41,6 +45,7 @@ from typing import BinaryIO
 from unittest import mock
 
 import test_renovate_preset
+from scope_helpers import clear_import_settings
 from test_renovate_preset import READ_DEADLINE_S, call_within, make_temp_dir, read_config
 
 if not pathlib.Path(__file__).is_absolute():
@@ -54,6 +59,9 @@ SELF_OWNER_SCOPE = "scopes"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "scope_owners"
 OWNERS_SNAPSHOT_PATH = FIXTURES_DIR / "owners-snapshot.txt"
 DEFAULT_BASE_REF = "refs/remotes/origin/main"
+SCOPE_BASE_ENV = "FAE_SCOPE_BASE"
+HEADS_REF_PREFIX = "refs/heads/"
+ORIGIN_REF_PREFIX = "refs/remotes/origin/"
 
 GIT_TIMEOUT_S = 30.0
 REAP_TIMEOUT_S = 5.0
@@ -119,6 +127,7 @@ FIXTURE_LINE_RE = re.compile(r"(?P<kind>subject|path): (?P<value>[^\r\n]*\S[^\r\
 HEX_OID_RE = re.compile(r"[0-9a-f]{40,64}")
 SINGLE_STATUS_RE = re.compile(r"[ADMTUX](?:[0-9]{1,3})?")
 PAIR_STATUS_RE = re.compile(r"[RC](?:[0-9]{1,3})?")
+BRANCH_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 # bound: at most len(os.environ) inherited environment variables.
 GIT_ENV = {
@@ -906,6 +915,48 @@ def live_scope_faults(
         case.skipTest(str(error))
 
 
+def target_base_ref(value: str | None) -> str:
+    """Resolve `FAE_SCOPE_BASE` `value` into `refs/remotes/origin/<branch>`, returning a Git ref string.
+
+    Returns `DEFAULT_BASE_REF` when `value` is `None` or `""`. Otherwise removes one leading
+    `refs/heads/` prefix if present and returns `refs/remotes/origin/<name>`. Raises `ValueError`
+    naming `FAE_SCOPE_BASE` and `value` when `<name>` does not fullmatch
+    `[A-Za-z0-9][A-Za-z0-9._/-]*`, contains `..`, `//`, `/.` or `.lock/`, or ends with `/`, `.`
+    or `.lock`.
+    """
+    if value is None or value == "":
+        return DEFAULT_BASE_REF
+    name = value.removeprefix(HEADS_REF_PREFIX)
+    if (
+        BRANCH_NAME_RE.fullmatch(name) is None
+        or ".." in name
+        or "//" in name
+        or "/." in name
+        or ".lock/" in name
+        or name.endswith(("/", ".", ".lock"))
+    ):
+        raise ValueError(f"invalid {SCOPE_BASE_ENV} value {value!r}")
+    return f"{ORIGIN_REF_PREFIX}{name}"
+
+
+def configured_scope_faults(
+    case: unittest.TestCase,
+    cwd: pathlib.Path,
+    value: str | None,
+) -> list[str]:
+    """Return scope faults for `cwd` against `FAE_SCOPE_BASE` `value`, or default `live_scope_faults` when unset.
+
+    Calls `live_scope_faults(case, cwd)` (skipping `case` when `DEFAULT_BASE_REF` or `HEAD` is
+    absent) when `value` is `None` or `""`. Otherwise calls `branch_scope_faults` with
+    `target_base_ref(value)`, raising `ValueError` on an invalid branch name, `MissingRefError`
+    without skipping when the target ref or `HEAD` is absent, and `CalledProcessError` on broken
+    or dangling refs.
+    """
+    if value is None or value == "":
+        return live_scope_faults(case, cwd)
+    return branch_scope_faults(cwd, base_ref=target_base_ref(value))
+
+
 def read_fixture(path: pathlib.Path) -> tuple[list[str], list[str]]:
     """Read a non-symlink `subject:` / `path:` plain-text replay fixture via `read_config` into `(subjects, paths)`.
 
@@ -932,7 +983,7 @@ def read_fixture(path: pathlib.Path) -> tuple[list[str], list[str]]:
 
 
 class LiveRepositoryTests(unittest.TestCase):
-    """Verify `.gitattributes` LF rules, worktree owner map, and live branch maps against `refs/remotes/origin/main`."""
+    """Verify `.gitattributes` LF rules, worktree owner map, and live branch maps against the target branch."""
 
     root: pathlib.Path = ROOT
 
@@ -944,7 +995,10 @@ class LiveRepositoryTests(unittest.TestCase):
 
     def test_live_worktree_branch_has_no_scope_faults(self) -> None:
         """The live collector reports no owner-map or scope faults across merge-base and HEAD maps."""
-        self.assertEqual(live_scope_faults(self, self.root), [])
+        self.assertEqual(
+            configured_scope_faults(self, self.root, os.environ.get(SCOPE_BASE_ENV)),
+            [],
+        )
 
     def test_owner_map_and_fixtures_force_lf_checkout(self) -> None:
         """`.gitattributes` pins `eol: lf` on `.config/scope-owners.txt`, `owners-snapshot.txt` and replay fixtures."""
@@ -1496,12 +1550,42 @@ class SubjectAndPureCheckTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             owner_row_change_faults({}, {}, ["chore: x"] * (MAX_SUBJECTS + 1))
 
+    def test_target_base_ref_accepts_valid_branches_and_refuses_malformed_values(self) -> None:
+        """Return None after checking valid and refused `target_base_ref` inputs; raises AssertionError on fail."""
+        accepted = (
+            (None, DEFAULT_BASE_REF),
+            ("", DEFAULT_BASE_REF),
+            ("main", "refs/remotes/origin/main"),
+            ("lts-1", "refs/remotes/origin/lts-1"),
+            ("refs/heads/lts-1", "refs/remotes/origin/lts-1"),
+            ("a/b", "refs/remotes/origin/a/b"),
+            ("refs/heads/a/b_1.2", "refs/remotes/origin/a/b_1.2"),
+            ("refs/heads/refs/heads/lts-1", "refs/remotes/origin/refs/heads/lts-1"),
+        )
+        # bound: eight accepted target_base_ref inputs.
+        for raw, expected in accepted:
+            with self.subTest(raw=raw):
+                self.assertEqual(target_base_ref(raw), expected)
+        refused = (
+            "-x", "a..b", "a b", "a//b", "a/", "a.lock", "refs/heads/", "a\n",
+            "a.", ".a", "/a", "a/.b", "a.lock/b", "refs/heads/-x",
+        )
+        # bound: fourteen refused target_base_ref inputs.
+        for bad in refused:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError) as ctx:
+                    target_base_ref(bad)
+                message = str(ctx.exception)
+                self.assertIn(SCOPE_BASE_ENV, message)
+                self.assertIn(repr(bad), message)
+
 
 class TempRepositoryTests(unittest.TestCase):
-    """Hermetic temporary Git repository tests for `collect_branch` and `live_scope_faults`."""
+    """Hermetic temporary Git repository tests for `collect_branch`, `live_scope_faults` and `FAE_SCOPE_BASE`."""
 
     def setUp(self) -> None:
         """Seed an isolated Git repository with `seed_owner_map_text()` and owned files under `READ_DEADLINE_S`."""
+        clear_import_settings(self, (SCOPE_BASE_ENV,))
         self.repo = make_temp_dir(self)
         self.git("init", "-q", "--template=")
         self.write_repo_file(OWNERS_REL_PATH.as_posix(), seed_owner_map_text())
@@ -2002,6 +2086,62 @@ class TempRepositoryTests(unittest.TestCase):
             live_scope_faults(self, self.repo),
             [".config/lane-brief.yaml: owner scopes lanes; scopes seen lint"],
         )
+
+    def test_configured_scope_base_compares_against_target_branch(self) -> None:
+        """Return None after checking `configured_scope_faults` on `lts-1` vs `main`; raises AssertionError on fail."""
+        seed_oid = resolve_commit(self.repo, DEFAULT_BASE_REF)
+        self.commit_repo_file("main-only.txt", "main\n", "docs: advance origin main")
+        self.git("update-ref", DEFAULT_BASE_REF, "HEAD")
+        self.git("checkout", "-q", "--detach", seed_oid)
+        self.commit_repo_file(".config/lane-brief.yaml", "required_by_stage: {}\n", "fix(lint): historical lts edit")
+        self.git("update-ref", "refs/remotes/origin/lts-1", "HEAD")
+        self.commit_repo_file("notes.txt", "clean lts change\n", "docs: lts note")
+
+        self.assertEqual(configured_scope_faults(self, self.repo, "lts-1"), [])
+        self.assertEqual(configured_scope_faults(self, self.repo, "refs/heads/lts-1"), [])
+        expected_main_fault = [".config/lane-brief.yaml: owner scopes lanes; scopes seen lint"]
+        self.assertEqual(configured_scope_faults(self, self.repo, None), expected_main_fault)
+        self.assertEqual(configured_scope_faults(self, self.repo, ""), expected_main_fault)
+
+        live_case = LiveRepositoryTests("test_live_worktree_branch_has_no_scope_faults")
+        live_case.root = self.repo
+        with mock.patch.dict(os.environ, {SCOPE_BASE_ENV: "lts-1"}):
+            live_case.test_live_worktree_branch_has_no_scope_faults()
+        with self.assertRaises(AssertionError):
+            live_case.test_live_worktree_branch_has_no_scope_faults()
+
+        self.commit_repo_file("renovate.json", "{}\n", "fix(lint): head fault on lts")
+        expected_head_fault = ["renovate.json: owner scopes deps,renovate; scopes seen lint"]
+        self.assertEqual(configured_scope_faults(self, self.repo, "lts-1"), expected_head_fault)
+        self.assertEqual(configured_scope_faults(self, self.repo, "refs/heads/lts-1"), expected_head_fault)
+
+    def test_configured_scope_base_missing_target_raises_without_skipping(self) -> None:
+        """Return None after checking absent `FAE_SCOPE_BASE` raises `MissingRefError`; raises AssertionError."""
+        # bound: two missing target branch spellings.
+        for missing_value in ("lts-1", "refs/heads/lts-1"):
+            with self.subTest(value=missing_value):
+                try:
+                    with self.assertRaises(MissingRefError) as ctx:
+                        configured_scope_faults(self, self.repo, missing_value)
+                except unittest.SkipTest as error:
+                    self.fail(f"configured_scope_faults({missing_value!r}) skipped instead of failing: {error}")
+                self.assertIn("refs/remotes/origin/lts-1", str(ctx.exception))
+
+        live_case = LiveRepositoryTests("test_live_worktree_branch_has_no_scope_faults")
+        live_case.root = self.repo
+        with mock.patch.dict(os.environ, {SCOPE_BASE_ENV: "lts-1"}):
+            try:
+                with self.assertRaises(MissingRefError):
+                    live_case.test_live_worktree_branch_has_no_scope_faults()
+            except unittest.SkipTest as error:
+                self.fail(f"live test with {SCOPE_BASE_ENV}='lts-1' skipped instead of failing: {error}")
+
+        self.git("update-ref", "-d", DEFAULT_BASE_REF)
+        # bound: two unset/empty target settings.
+        for default_value in (None, ""):
+            with self.subTest(default_value=default_value):
+                with self.assertRaises(unittest.SkipTest):
+                    configured_scope_faults(self, self.repo, default_value)
 
 
 if __name__ == "__main__":
