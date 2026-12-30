@@ -177,11 +177,26 @@ LUA54_SPEC_CLASSES = (
     "AuthoritySpecTest",
     "JournalSpecTest",
     "RoadGraphSpecTest",
+    "GameCargoSpecTest",
+    "GuidanceSpecTest",
+    "JobDriveSpecTest",
+    "ReceiptsSpecTest",
+    "RoadImportSpecTest",
 )
 LUA51_SPEC_CLASSES = (
+    "AutoDriveDriverSpecTest",
+    "AutoShellSpecTest",
+    "BoardEventsSpecTest",
+    "DriveShellSpecTest",
+    "HandoverSpecTest",
+    "HaulSpecTest",
+    "HelperDriverSpecTest",
+    "SharedAddSpecTest",
+    "SharedBoardSpecTest",
     "FaeModSpecTest",
     "BoardViewSpecTest",
     "BoardSaveSpecTest",
+    "BoardDialogSpecTest",
 )
 SPEC_BASE_NAMES = frozenset(("Lua54SpecCase", "LuaSpecCase"))
 CANONICAL_SPEC_BASES = frozenset(("lua_spec.Lua54SpecCase", "lua_spec.LuaSpecCase"))
