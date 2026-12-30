@@ -728,12 +728,13 @@ client’s board message line (`lua/fae/BoardEvents.lua`, `lua/fae/FaeMod.lua`):
   whitespace-only answers are refused.
 - **Quantity input:** digits with an optional decimal point (`.`) or decimal
   comma (`,`), strictly greater than zero (for example `18000`, `2,5`, `2.50`,
-  `0,125`, `5000.125`, `1.2500`, `.5`). One to three digits with no leading
-  zero followed by `,` or `.` and exactly three digits (`5,000`, `12.000`,
-  `1,250`) is also refused with `fae_reason_quantity` (`Please enter a number
-  above zero, without a thousands separator`) because it is ambiguous with a
-  thousands separator. Quantities are stored as 64-bit floating-point numbers,
-  so very large integers may round; save files store numbers with 17
+  `0,125`, `.125`, `1000,5`, `1000,0000`, `1.2500`, `.5`). If the integer
+  part is greater than zero, exactly three digits after `,` or `.` are
+  ambiguous with a thousands group. The board refuses such input regardless
+  of integer length or leading zeros (`5,000`, `0005.000`, `5000.125`) with
+  `fae_reason_quantity` (`Please enter a number above zero, without a thousands
+  separator`). Quantities are stored as 64-bit floating-point numbers,
+  so very large integers may round. Save files store numbers with 17
   significant digits so a double reads back unchanged.
 - **Job numbers and claim epochs:** up to `9,007,199,254,740,991` (`2^53 - 1`,
   `JobBoard.MAX_NUMBER` and `JobLifecycle.MAX_EPOCH`). At the bound a new ID or

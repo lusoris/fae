@@ -751,8 +751,13 @@ local function ask()
     if state.askReason ~= nil then
         prompt = BoardView.text(state.askReason, translate) .. " - " .. prompt
     end
-    TextInputDialog.show(Mod.onText, Mod, "", prompt, prompt, MAX_CHARACTERS,
+    local ok, problem = pcall(TextInputDialog.show, Mod.onText, Mod, "", prompt, prompt, MAX_CHARACTERS,
         BoardView.text("fae_confirm", translate))
+    if not ok then
+        -- Drop the unfinished form so draw can reopen the board.
+        BoardView.cancelAdd(state.view)
+        error(problem, 0)
+    end
 end
 
 --- Start the add form and open its first dialog. Returns the field, or nil and the reason.

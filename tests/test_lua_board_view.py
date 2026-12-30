@@ -13,6 +13,7 @@ LIFECYCLE = SOURCE / "JobLifecycle.lua"
 BOARD = SOURCE / "JobBoard.lua"
 SHARED = SOURCE / "SharedBoard.lua"
 VIEW = SOURCE / "BoardView.lua"
+AMBIGUOUS = '"^0*[1-9]%d*%.%d%d%d$"'
 
 # Each mutant plants one defect in BoardView.lua the spec must catch: (name, original text, replacement).
 VIEW_MUTANTS = (
@@ -29,12 +30,13 @@ VIEW_MUTANTS = (
      "if false then"),
     ("decimal comma refused", 'string.gsub(text, ",", ".")', "text"),
     ("thousands group accepted",
-     '    if string.match(plain, "^[1-9]%d?%d?%.%d%d%d$") then\n        return nil\n    end\n', ""),
-    ("leading zero three decimals refused", '"^[1-9]%d?%d?%.%d%d%d$"', '"^%d%d?%d?%.%d%d%d$"'),
-    ("three-digit thousands group accepted", '"^[1-9]%d?%d?%.%d%d%d$"', '"^[1-9]%d?%.%d%d%d$"'),
-    ("four-digit integer with three decimals refused", '"^[1-9]%d?%d?%.%d%d%d$"', '"^[1-9]%d*%.%d%d%d$"'),
-    ("two decimals refused", '"^[1-9]%d?%d?%.%d%d%d$"', '"^[1-9]%d?%d?%.%d%d$"'),
-    ("four decimals refused", '"^[1-9]%d?%d?%.%d%d%d$"', '"^[1-9]%d?%d?%.%d%d%d"'),
+     f'    if string.match(plain, {AMBIGUOUS}) then\n        return nil\n    end\n', ""),
+    ("leading zero three decimals refused", AMBIGUOUS, '"^%d+%.%d%d%d$"'),
+    ("three-digit thousands group accepted", AMBIGUOUS, '"^0*[1-9]%d?%.%d%d%d$"'),
+    ("four-digit thousands group accepted", AMBIGUOUS, '"^0*[1-9]%d?%d?%.%d%d%d$"'),
+    ("zero-padded thousands group accepted", AMBIGUOUS, '"^[1-9]%d*%.%d%d%d$"'),
+    ("two decimals refused", AMBIGUOUS, '"^0*[1-9]%d*%.%d%d$"'),
+    ("four decimals refused", AMBIGUOUS, '"^0*[1-9]%d*%.%d%d%d"'),
     ("zero quantity accepted", "number <= 0 or number == math.huge", "number < 0 or number == math.huge"),
     ("blank accepted", 'or string.match(text, "^%s*$") then', "then"),
     ("window too long", "BoardView.MAX_LINES = 12", "BoardView.MAX_LINES = 13"),
@@ -77,7 +79,9 @@ VIEW_CASES = {
     "leading zero three decimals refused": "ambiguous three-decimal groups are refused while unambiguous decimals pass",
     "three-digit thousands group accepted":
         "ambiguous three-decimal groups are refused while unambiguous decimals pass",
-    "four-digit integer with three decimals refused":
+    "four-digit thousands group accepted":
+        "ambiguous three-decimal groups are refused while unambiguous decimals pass",
+    "zero-padded thousands group accepted":
         "ambiguous three-decimal groups are refused while unambiguous decimals pass",
     "two decimals refused": "ambiguous three-decimal groups are refused while unambiguous decimals pass",
     "four decimals refused": "ambiguous three-decimal groups are refused while unambiguous decimals pass",

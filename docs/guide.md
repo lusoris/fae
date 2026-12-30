@@ -54,11 +54,11 @@ clearing any refusal message), with `Left Ctrl + Up / Down` to select,
 finished jobs.
 
 Type quantities without a thousands separator (`18000`, or a decimal fraction
-such as `12.5`, `12,5` or `0,125`). One to three digits with no leading zero
-followed by `.` or `,` and three digits (such as `5,000`, `12.000` or `1,250`)
-is refused as ambiguous; write `5000` for five thousand or `1.25` (or
-`1.2500`) for one and a quarter. The first job step after adding is to claim
-it.
+such as `12.5`, `12,5` or `0,125`). If the part before `.` or `,` is greater
+than zero, exactly three digits after it look like a thousands group. The
+board refuses these entries, including `5,000`, `05,000`, `1000,000` and
+`1.250`. Write `5000` for five thousand or `1.25` (or `1.2500`) for one and
+a quarter. The first job step after adding is to claim it.
 
 ## One job from add to clear
 
@@ -89,8 +89,9 @@ to 64 characters each):
 3. **Source**: type `Silo` and confirm **OK**.
 4. **Destination**: type `Grain Barge Terminal 02` and confirm **OK**.
 
-If you cancel any prompt, the unfinished job is dropped and the board dialog
-opens again. If you leave a field blank or enter an invalid quantity, the same
+If you cancel a prompt or the game raises an error opening it, the unfinished
+job is dropped. The board dialog reopens on the next frame with no other menu
+visible. If you leave a field blank or enter an invalid quantity, the same
 prompt opens again with the reason in front of the label.
 
 Once all four fields are confirmed, the board dialog reopens on the next frame

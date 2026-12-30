@@ -169,21 +169,24 @@ case("ambiguous three-decimal groups are refused while unambiguous decimals pass
     local view = viewWith(0)
     assert(View.startAdd(view))
     assert(View.answer(view, "Wheat"))
-    local ambiguous = { "5,000", "5.000", "12,000", "12.000", "1,250", "1.250", "125,000", "125.000" }
-    for _, text in ipairs(ambiguous) do -- bound: eight ambiguous texts
+    local ambiguous = {
+        "5,000", "5.000", "12,000", "12.000", "1,250", "1.250", "125,000", "125.000",
+        "1000,000", "05,000", "0005.000", "5000,125", "5000.125",
+    }
+    for _, text in ipairs(ambiguous) do -- bound: thirteen ambiguous texts
         expectRefused("fae_reason_quantity", View.answer(view, text))
         expectEqual(View.field(view), "quantity", "quantity again after " .. text)
     end
     assert(View.cancelAdd(view))
     local accepted = {
-        { "0,125", 0.125 }, { "0.125", 0.125 },
+        { "0,125", 0.125 }, { "0.125", 0.125 }, { ".125", 0.125 }, { "000,125", 0.125 },
         { "2,5", 2.5 }, { "2.5", 2.5 },
         { "2,50", 2.5 }, { "2.50", 2.5 },
         { "5000", 5000 },
-        { "5000,125", 5000.125 }, { "5000.125", 5000.125 },
+        { "1000,5", 1000.5 }, { "1000,0000", 1000 },
         { "1,2500", 1.25 }, { "1.2500", 1.25 },
     }
-    for index, pair in ipairs(accepted) do -- bound: eleven accepted quantities
+    for index, pair in ipairs(accepted) do -- bound: thirteen accepted quantities
         expectEqual(fill(view, "C" .. index, pair[1]), "added", "accepted " .. pair[1])
         expectEqual(Board.get(view.board, "job-" .. index).quantity, pair[2], "value " .. pair[1])
     end

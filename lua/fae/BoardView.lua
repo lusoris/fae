@@ -259,7 +259,7 @@ local function quantityOf(text)
     if not (string.match(plain, "^%d+%.?%d*$") or string.match(plain, "^%.%d+$")) then
         return nil
     end
-    if string.match(plain, "^[1-9]%d?%d?%.%d%d%d$") then
+    if string.match(plain, "^0*[1-9]%d*%.%d%d%d$") then
         return nil
     end
     local number = tonumber(plain)

@@ -1993,6 +1993,31 @@ case("add closes, asks, reopens", function()
     expectEqual(dialog.jobList.cells[1].attributes.cargo.text, "Oats", "added cargo")
 end)
 
+case("a raising text prompt drops the form and reopens the board once", function()
+    for step = 1, 2 do -- bound: first prompt and one deferred prompt
+        local world = newWorld()
+        start(world)
+        press(world, "FAE_BOARD_TOGGLE")
+        local dialog = assert(world.gui.current, "dialog")
+        if step == 2 then dialog:onClickAdd() end
+        TextInputDialog.show = function() error("prompt failed") end
+        if step == 1 then
+            dialog:onClickAdd()
+        else
+            typeText(world, "Oats")
+        end
+        expectEqual(printed(world, "prompt failed"), 1, "original error logged")
+        expectEqual(world.gui.current, nil, "closed until draw")
+        world.mod:draw()
+        expectEqual(world.gui.current, dialog, "board reopened")
+        expectEqual(View.field(world.mod.state.view), nil, "form dropped")
+        expectEqual(#dialog.jobList.cells, 0, "no job added")
+        dialog:onClickBack()
+        world.mod:draw()
+        expectEqual(world.gui.current, nil, "no second reopen")
+    end
+end)
+
 case("cancel reopens", function()
     local world = newWorld()
     start(world)
