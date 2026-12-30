@@ -187,6 +187,7 @@ class ModDescTest(unittest.TestCase):
                 self.assertTrue((node.findtext(language) or "").strip(), f"{name} {language}")
 
     def test_u_turn_instructions(self) -> None:
+        """The turn-around line names the distance in English and German."""
         turn = l10n_texts(parse())["fae_drive_u_turn"]
         self.assertEqual(turn.findtext("en"), "Turn around in %s")
         self.assertEqual(turn.findtext("de"), "In %s wenden")
