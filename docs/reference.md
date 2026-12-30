@@ -30,9 +30,11 @@ toggles the text board open and closed and all eight `Left Ctrl` actions below
 remain active. List, button, text and class methods called inside `BoardDialog`
 callbacks (`setDataSource`, `reloadData`, `getSelectedIndexInSection`,
 `setDisabled`, `setText`, `superClass`; `setDelegate`, `super.onOpen` and
-`super.onClose` are checked before calling) are not checked at start: a missing
-one logs `FAE: menu board <callback> failed: <problem>` without switching to
-the text board.
+`super.onClose` are checked before calling) are not checked at start. An error
+in `onCreate` selects the text board before the first toggle. An error in
+`onOpen` closes the menu and opens the text board. Errors in other guarded
+callbacks log `FAE: menu board <callback> failed: <problem>` and leave the
+menu available.
 
 Checked in FS25 1.26 on 2026-12-29 in a single-player career: opening the
 dialog on foot and in a vehicle (`Esc` closes), the empty-board line, adding
@@ -51,9 +53,8 @@ only `FAE_BOARD_TOGGLE` and `FAE_HELPER` visible in the game’s key help; when
 no board view is loaded (`Mod.state == nil` or `Mod.state.view == nil`), only
 `FAE_BOARD_TOGGLE` stays visible. Text-board fallback mode already active at
 registration with a loaded view leaves all eight actions visible. If
-`g_gui:showDialog` returns `nil` in `openDialog()`, the text board opens and
-the other six keys work while staying hidden in the key help until the game
-registers the actions again.
+the menu fails to open, FAE restores the hidden keys from each input
+component’s last registration when the game’s key help method is available.
 
 | Default key / menu action | Action ID / button | Control settings or button label | Behaviour |
 | --- | --- | --- | --- |
@@ -754,6 +755,7 @@ client’s board message line (`lua/fae/BoardEvents.lua`, `lua/fae/FaeMod.lua`):
 | `FS25_FAE.zip` | Game `mods` folder (`Documents\My Games\FarmingSimulator2025\mods` on Windows; inside the Proton prefix on Linux) | Installable mod zip holding `modDesc.xml`, `icon_fae.dds`, `gui/FaeBoardDialog.xml`, `gui/FaeProfiles.xml`, `LICENSE.txt` (EUPL-1.2) and `lua/fae/*.lua`. Keep zipped and keep this exact file name. |
 | `faeJobBoard.xml` | Savegame folder (`savegame1`, `savegame2`, ...) | Current board and receipts. |
 | `faeJobBoardPrevious.xml` | Same savegame folder | Board and receipts from the previous save. |
+| Copies of unread board files | User profile under `modSettings/FS25_FAE/unread/<savegame folder>/` | FAE uses the original filename or adds a suffix from `.2` to `.1000` to leave earlier copies untouched. If all names are taken, FAE logs the failure and continues without a new copy. |
 | `log.txt` | Parent folder of `mods` (`Documents\My Games\FarmingSimulator2025\log.txt`) | Game log file where FAE writes `FAE:` status and diagnostic lines. |
 
 ## Save and load
@@ -823,10 +825,13 @@ Version 1 files from release 0.1.0 load with their original version 1 checksum
   `Left Ctrl + J` cannot open the board and instead toggles the yellow
   `fae_notice_not_loaded` notice on and off. On a career save into a new
   `tempsavegame` folder, `carryUnread` copies any existing board files across
-  unchanged with `copyFile` and writes no new board (`lua/fae/FaeMod.lua`). If
-  `copyFile` is missing or fails, FAE logs `was not carried to`; the game keeps
-  the older folder in `savegameBackup`. Back the files up before you repair or
-  remove them.
+  unchanged with `copyFile` and writes no new board (`lua/fae/FaeMod.lua`). At
+  load, FAE also tries to keep a copy of each unread file in the user profile.
+  If a failed copy and a folder swap leave a file missing, the next save can
+  use the profile copy made during this session. FAE never loads these copies
+  as boards. If `copyFile` is missing or fails, FAE logs `was not carried to`;
+  the game keeps the older folder in `savegameBackup`. Back the files up before
+  you repair or remove them.
 
 ### Saving a loaded board
 
@@ -878,7 +883,7 @@ failed, keep the game open while you check the log and back up your files.
 
 ### Menu board dialog (default)
 
-When `FAE: menu board ready` is logged, `Left Ctrl + J` opens `FaeBoardDialog`
+When `FAE: menu board ready` is logged, `Left Ctrl + J` tries to open `FaeBoardDialog`
 (pressing `Left Ctrl + J` again does not close it; `Esc` / `MENU_BACK` closes
 it) and `draw()` (`lua/fae/FaeMod.lua`) renders no HUD text rows while the
 dialog is open (while the board is closed, `draw()` renders any yellow notice
@@ -968,7 +973,7 @@ cannot start a forged log line.
 | --- | --- |
 | `FAE: job board ready, <N> jobs` | The mod loaded and the board holds `<N>` jobs. |
 | `FAE: menu board ready` | `gui/FaeProfiles.xml` and `gui/FaeBoardDialog.xml` loaded and the menu dialog is active. |
-| `FAE: menu board unavailable (<part>), the text board is used` | A startup GUI check in `dialogPart()` failed, loading the profiles or dialog XML failed, or `g_gui:showDialog` returned `nil` (`<part>` is `FaeBoardDialog`); the fallback text board is used for the rest of the session. |
+| `FAE: menu board unavailable (<part>), the text board is used` | A startup GUI check, profile or XML load, `onCreate` or `onOpen` failed, or `g_gui:showDialog` raised an error or returned `nil`. FAE uses the text board for the rest of the session. |
 | `FAE: this savegame has no folder yet, starting an empty board` | A newly started career slot has not been saved to disk yet. |
 | `FAE: the key for <ACTION> was not registered; another action may use its key` | The game answered `false` for `<ACTION>`, which has not registered since the map load; rebind it in the control settings (logged once per action and map load). Once the action registered, a later `false` prints nothing: the game registers again, for example after a change of vehicle, and answers `false` while the earlier event is still there. |
 | `FAE: <path> was not read: <reason>; the board of the save before was loaded from <previous>` | Primary board file was missing, damaged, or matched the `rejected` checksum mark in `faeJobBoardPrevious.xml` (`the file failed the check of the save before`); backup file loaded instead. |

@@ -16,10 +16,10 @@
 --
 -- Hosts load and save the job board with the savegame. All players open it as a menu dialog through
 -- lua/fae/BoardDialog.lua (mod/gui/FaeProfiles.xml and mod/gui/FaeBoardDialog.xml) when the game's GUI classes are
--- there. The mod falls back with one log line to drawing text lines and turning key actions into calls on
--- lua/fae/BoardView.lua when any part of the menu dialog is missing or fails to load. Engine names that are not on
--- the public documentation pages are checked before use; a missing one switches off the function that needs it and
--- prints one line. A saved file is read back and compared with the board; one that does not read back the same
+-- there. If setup or opening fails (including onCreate or onOpen), one fallback line names the reason. The mod
+-- uses lua/fae/BoardView.lua for the text board, closing a possibly shown menu and opening the text board immediately
+-- on an opening failure. Missing engine names checked by present switch off the affected feature and log once per
+-- name. A saved file is read back and compared with the board; one that does not read back the same
 -- counts as not saved. At each career save the game passes a new empty folder (tempsavegame), puts it in place of
 -- the savegame folder afterwards, and moves the old folder to savegameBackup. Mod.state.stored keeps a separate
 -- unmarked board object for what is last known on disk (read a second time at load, from the second file too, and taken
@@ -33,12 +33,15 @@
 -- mark write logs once and runs the single unmarked repair try). At load, a board file whose checksum matches the
 -- second file's `rejected` mark is refused in favour of the second file and stays marked; a passed save clears any
 -- matching mark on the second file after verifying the board file so no stop between writes loses a good board. When a
--- saved board was refused at load (another format version included), saving into another folder carries each file that
--- was there at load with copyFile when absent there (logging one line naming the source file and savegameBackup on
--- failure) and writes no board.
+-- saved board was refused at load (another format version included), the mod tries to keep each file under
+-- modSettings/FS25_FAE/unread/<slot>/ in the user profile, checking up to 1,000 names per file to avoid older copies.
+-- A save into another folder uses copyFile for missing targets, taking the loaded file first and this session's copy
+-- only if the original is gone. These copies are never loaded as boards. Failures are logged and no new board is
+-- written.
 -- The shell guards network updates separately from guidance, drawing and saving. When the menu dialog
 -- is in use, only the open key and the helper key stay visible in the game's key help; when no board view is
--- loaded, only the open key does. A board that was not read, cannot be saved or came from the second file is said in one line on screen while
+-- loaded, only the open key does. Opening failures restore the hidden keys of each component's latest registration.
+-- A board that was not read, cannot be saved or came from the second file is said in one line on screen while
 -- the board is closed (and above the fallback text board), and in the menu dialog's message line when opened, until
 -- the toggle key hides it; when no board view is loaded, the toggle key toggles the unread-board notice on and off.
 -- Hosts reopen saved player: and helper claims through SharedBoard and AutoShell. Without AutoShell or
@@ -524,27 +527,95 @@ local function unreadFile(state, path, previous)
     return fileExists(path) and path or fileExists(previous) and previous or nil
 end
 
---- Carry each board file that was in the loaded folder at a refused load into the save's target folder when absent
--- there, using `copyFile(source, target, true)`. Does nothing when the target folder is missing or is the loaded
--- folder itself; logs one line naming the source file and `savegameBackup` when `copyFile` is missing, raises or
--- leaves the target absent.
+--- Copy to an absent target. Accept a void return only if the file appeared. Return nil and a reason on failure.
+local function copyUnread(source, target)
+    local copied, problem = pcall(copyFile, source, target, true)
+    if not (copied and fileExists(target)) then
+        return nil, not copied and tostring(problem) or "the copy is missing"
+    end
+    if problem == false then
+        return nil, "copyFile returned false"
+    end
+    return true
+end
+
+--- Create the unread folder for the loaded slot under the user profile. The caller guards path and folder errors.
+local function unreadDirectory(directory)
+    local slot = string.match(directory, "([^/\\]+)[/\\]*$")
+    assert(slot and slot ~= "." and slot ~= "..", "missing savegame folder name")
+    local path = getUserProfileAppPath()
+    assert(type(path) == "string" and path ~= "", "missing user profile path")
+    for _, level in ipairs({ "modSettings", "FS25_FAE", "unread", slot }) do -- bound: four folder levels
+        path = path .. level .. "/"
+        assert(createFolder(path) ~= false, "could not create " .. path)
+    end
+    return path
+end
+
+--- Choose an unused name so a silent copy failure cannot pass the existence check on a prior session's file.
+-- Limit the search to 1,000 names per file and slot. Leave all older copies untouched.
+local function unusedPath(folder, name)
+    for index = 1, 1000 do -- bound: 1,000 candidate names
+        local path = folder .. name .. (index == 1 and "" or "." .. index)
+        if not fileExists(path) then
+            return path
+        end
+    end
+    error("no unused name for " .. folder .. name)
+end
+
+--- On a refused load, try each original once. Record only this map's successful copies, for carryUnread alone.
+-- Missing functions or folder errors disable the extra copy. A file error leaves the other file independent.
+local function keepUnread(state)
+    local what = "keeping a copy of the unread board"
+    if not present(getUserProfileAppPath, "getUserProfileAppPath", what)
+        or not present(createFolder, "createFolder", what) or not present(copyFile, "copyFile", what) then
+        return
+    end
+    local folder = unreadDirectory(state.directory)
+    state.kept = {}
+    for _, name in ipairs(state.carry) do -- bound: two board files
+        guarded("keeping a copy of " .. name, function()
+            local target = unusedPath(folder, name)
+            assert(copyUnread(state.directory .. "/" .. name, target))
+            state.kept[name] = target
+        end)
+    end
+end
+
+--- Fill a missing target from the loaded file or this session's copy. On failure name the actual source,
+-- or suggest checking savegameBackup when neither source remains.
+local function carryFile(state, name, target)
+    local source = state.directory .. "/" .. name
+    local original = fileExists(source)
+    if not original then
+        source = state.kept and state.kept[name]
+        if source == nil or not fileExists(source) then
+            log("FAE: " .. name .. " was not carried to " .. target .. "; check savegameBackup")
+            return
+        end
+    end
+    local copied, problem
+    if present(copyFile, "copyFile", "carrying an unread board") then
+        copied, problem = copyUnread(source, target)
+    end
+    if not copied then
+        local why = problem and (": " .. problem) or ""
+        log("FAE: " .. source .. " was not carried to " .. target .. why
+            .. (original and "; savegameBackup still has it" or ""))
+    end
+end
+
+--- Carry files identified at a refused load only to a different save folder, skipping existing targets.
 local function carryUnread(state, missionInfo)
     local directory = missionInfo ~= nil and missionInfo.savegameDirectory or nil
     if state.carry == nil or type(directory) ~= "string" or directory == state.directory then
         return
     end
     for _, name in ipairs(state.carry) do -- bound: two board files
-        local source, target = state.directory .. "/" .. name, directory .. "/" .. name
+        local target = directory .. "/" .. name
         if not fileExists(target) then
-            local copied, problem = false, nil
-            if present(copyFile, "copyFile", "carrying an unread board") then
-                copied, problem = pcall(copyFile, source, target, true)
-            end
-            if not (copied and fileExists(target)) then
-                local why = not copied and problem ~= nil and (": " .. tostring(problem)) or ""
-                log("FAE: " .. source .. " was not carried to " .. target .. why
-                    .. "; savegameBackup still has it")
-            end
+            carryFile(state, name, target)
         end
     end
 end
@@ -575,8 +646,8 @@ end
 --- A client save leaves files and notices alone. Hosts and offline players flush and save the board.
 -- At each career save the game passes a new empty folder (tempsavegame), puts it
 -- in place of the savegame folder afterwards, and moves the old folder to savegameBackup. When `state.view` is nil
--- after a refused load (another format version included), `carryUnread` copies each board file that was in the loaded
--- folder into a different target folder when absent there, `NOT_LOADED` stays set, and no board is written. When
+-- after a refused load (another format version included), `carryUnread` tries to fill missing files in a different
+-- folder from the originals or this session's copies. `NOT_LOADED` stays set and no new board is written. When
 -- `state.canSave` is false, `SAVE_OFF` is set and nothing is written. When the target folder holds neither board file,
 -- `keepPrevious` writes unmarked `state.stored` to the second file (if any, logging one line and going on if it fails)
 -- and `writeChecked` writes the live board to the board file. When the target folder holds either file, the in-place
@@ -707,9 +778,9 @@ local function installNetwork()
     Mod.link = link
 end
 
---- Close the menu board dialog when it is open.
-local function closeDialog(state)
-    if dialogOpen(state) then
+--- Close the open menu, also on a failed opening that may have shown it before the opened hook ran.
+local function closeDialog(state, openingFailed)
+    if openingFailed or dialogOpen(state) then
         if g_gui ~= nil and type(g_gui.closeDialogByName) == "function" then
             g_gui:closeDialogByName(DIALOG_NAME)
         else
@@ -725,18 +796,44 @@ local function guiBlocksToggle()
         and type(g_gui.getIsGuiVisible) == "function" and g_gui:getIsGuiVisible() == true
 end
 
---- Log that the menu board fell back to the on-screen text board because of `part`.
-local function fallbackLog(part)
+--- Restore each component's last hidden keys when the binding supports it. One bad event cannot block the others.
+local function restoreKeyHelp(state)
+    local binding = g_inputBinding
+    if state.hiddenKeys == nil or binding == nil or not present(
+        binding.setActionEventTextVisibility, "g_inputBinding.setActionEventTextVisibility", "restoring key help"
+    ) then
+        return
+    end
+    for _, ids in pairs(state.hiddenKeys) do -- bound: live input components registered for this map
+        for _, id in ipairs(ids) do -- bound: the actions hidden at registration
+            guarded("restoring key help", binding.setActionEventTextVisibility, binding, id, true)
+        end
+    end
+end
+
+--- Log the reason and switch to text for this map. On an opening failure, close any partial menu, open the
+-- text board even if the opened hook already ran, and restore the hidden keys.
+local function fallback(state, part)
+    if state.dialog ~= nil then
+        guarded("closing the menu board", closeDialog, state, true)
+        state.dialog = nil
+        state.view.open = true
+        restoreKeyHelp(state)
+        state.hiddenKeys = nil
+    end
     log("FAE: menu board unavailable (" .. tostring(part) .. "), the text board is used")
 end
 
---- Open the menu board dialog, passing `notice` into its message line, or fall back to the text board on nil.
+--- Pass `notice` to the board and try the menu. A raise, nil result or guarded onOpen failure opens text instead.
 local function openDialog(state, notice)
     BoardView.say(state.view, notice)
-    if g_gui:showDialog(DIALOG_NAME) == nil then
-        state.dialog = nil
-        fallbackLog(DIALOG_NAME)
-        BoardView.toggle(state.view)
+    local ok, shown = pcall(function() return g_gui:showDialog(DIALOG_NAME) end)
+    if state.dialog.faeFailure ~= nil then
+        fallback(state, state.dialog.faeFailure)
+    elseif not ok then
+        fallback(state, "showDialog: " .. tostring(shown))
+    elseif shown == nil then
+        fallback(state, DIALOG_NAME .. ": showDialog returned nil")
     end
 end
 
@@ -952,12 +1049,20 @@ local DIALOG_CALLS = {
     "onClickAct", "onClickRelease", "onClickAdd", "onClickClear", "onClickBack",
 }
 
---- Wrap every entry point the game's GUI calls on `controller` under `guarded`.
+--- Contain GUI errors. Save creation and opening errors for setupDialog and openDialog to report once through
+-- fallback, log other failures immediately and return zero if counting items fails.
 local function guardDialog(controller)
     for _, name in ipairs(DIALOG_CALLS) do -- bound: ten controller callbacks
         local method = controller[name]
         controller[name] = function(self, ...)
-            guarded("menu board " .. name, method, self, ...)
+            if name == "onCreate" or name == "onOpen" then
+                local ok, problem = pcall(method, self, ...)
+                if not ok then
+                    controller.faeFailure = name .. ": " .. tostring(problem)
+                end
+            else
+                guarded("menu board " .. name, method, self, ...)
+            end
         end
     end
     local countItems = controller.getNumberOfItemsInSection
@@ -970,11 +1075,11 @@ local function guardDialog(controller)
     end
 end
 
---- Load the menu board profiles and dialog into `state.dialog`, or log the fallback to the text board.
+--- Load profiles and keep the menu only if loading and onCreate succeed. Otherwise select the closed text board.
 setupDialog = function(state)
     local missingPart = dialogPart()
     if missingPart ~= nil then
-        fallbackLog(missingPart)
+        fallback(state, missingPart)
         return
     end
     local dir = Mod.modDirectory
@@ -989,14 +1094,14 @@ setupDialog = function(state)
             return
         end
         guardDialog(created)
-        if g_gui:loadGui(dialogPath, DIALOG_NAME, created) == nil then
-            failedPart = dialogPath
+        if g_gui:loadGui(dialogPath, DIALOG_NAME, created) == nil or created.faeFailure ~= nil then
+            failedPart = created.faeFailure or dialogPath
             return
         end
         controller = created
     end)
     if not ok or controller == nil then
-        fallbackLog(failedPart or "loading the menu board")
+        fallback(state, failedPart or "loading the menu board")
         return
     end
     state.dialog = controller
@@ -1185,6 +1290,7 @@ end
 -- takes these too. When the menu dialog is in use, only `FAE_BOARD_TOGGLE` and `FAE_HELPER` stay visible in the
 -- game's key help; with no board view loaded, only `FAE_BOARD_TOGGLE` does. Text-board fallback with a loaded view
 -- leaves all eight actions visible.
+-- Keep the latest hidden ids per live component for a later menu failure.
 local function registerActions(component)
     local binding = g_inputBinding
     local what = "the key controls"
@@ -1200,6 +1306,11 @@ local function registerActions(component)
     local canHide = hideOthers and present(
         binding.setActionEventTextVisibility, "g_inputBinding.setActionEventTextVisibility", "hiding key help"
     )
+    local hidden = {}
+    if Mod.state ~= nil and Mod.state.dialog ~= nil then
+        Mod.state.hiddenKeys = Mod.state.hiddenKeys or setmetatable({}, { __mode = "k" })
+        Mod.state.hiddenKeys[component] = hidden
+    end
     for _, action in ipairs(ACTIONS) do -- bound: eight actions
         local name, run = action[1], action[2]
         local callback = function() guarded(name, onAction, name, run) end
@@ -1213,9 +1324,11 @@ local function registerActions(component)
             if registered == false then
                 refused(name)
             elseif canHide and eventId ~= nil then
-                binding:setActionEventTextVisibility(
-                    eventId, name == "FAE_BOARD_TOGGLE" or (helperUsable and name == "FAE_HELPER")
-                )
+                local visible = name == "FAE_BOARD_TOGGLE" or (helperUsable and name == "FAE_HELPER")
+                binding:setActionEventTextVisibility(eventId, visible)
+                if not visible then
+                    hidden[#hidden + 1] = eventId
+                end
             end
         end)
     end
@@ -1482,7 +1595,7 @@ local function render(rows)
     end
 end
 
---- Reopen the menu board dialog from `draw` once the add form has ended and no other GUI is visible.
+--- From `draw`, reopen the menu or fall back to text once the add form has ended and no other GUI is visible.
 local function reopenDialog(state)
     if state.dialog == nil then
         state.reopen = false
@@ -1539,6 +1652,7 @@ end
 
 --- Determine the role at map load. Even if registration failed, a joined player must not touch disk.
 -- Key registrations and refusals count from here.
+-- A raising load is flagged, and files identified before a refused or failed read are kept where possible.
 function Mod.loadMap()
     for _, action in ipairs(ACTIONS) do -- bound: eight actions, each loses its key mark
         Mod.reported[keyMark(action[1])] = nil
@@ -1553,6 +1667,9 @@ function Mod.loadMap()
         Mod.state.notice = NOT_LOADED
     end
     Mod.state.server = role == "server"
+    if Mod.state.carry ~= nil and #Mod.state.carry > 0 then
+        guarded("keeping unread board files", keepUnread, Mod.state)
+    end
 end
 
 --- Mod event: advance the board network and local guidance by the elapsed milliseconds.
