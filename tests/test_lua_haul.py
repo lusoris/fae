@@ -11,6 +11,17 @@ HAUL = SOURCE / "Haul.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("closing reading dropped", "rebase(haul, prior or seen)", "rebase(haul, seen)",
+     "a direct handover delivers all 6000 litres"),
+    ("open job bridged", " or closing.epoch ~= job.handoffFrom", "",
+     "reclaim by another holder discards the closing reading"),
+    ("handover gap ignored", "or seconds > gap then", "then",
+     "handover requires the same trailer carrier and timely reading"),
+    ("handover chain ignored", "if seen.chain ~= haul.last.chain or",
+     "if not changed and seen.chain ~= haul.last.chain or",
+     "handover requires the same trailer carrier and timely reading"),
+    ("handover station ignored", "if before and before.name == place(seen, kind).name then return prior end",
+     "return prior", "handover needs the same station at the same end and no ground tipping"),
     ("attribution ignored", "math.min(assigned[id] or 0, held)", "held",
      "replacement trailer cannot spend the original load"),
     ("foreign unload accepted", "loss > (assigned[id] or 0) + haul.tolerance", "false",

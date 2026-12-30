@@ -543,6 +543,17 @@ its game names become unavailable (`lua/fae/Haul.lua`, `lua/fae/DriveShell.lua`,
 cargo sample, so a flowing load closes at the litres aboard at that moment; a
 failed or missing read closes the transfer at the last half-second reading.
 
+On a direct handover in either direction, the old holder keeps the transfer
+through the fresh closing reading. The next holder's first reading measures
+from those same litres. Both readings must cover the same carrier and
+coupled vehicles and reach the same station at the same end of the job.
+At most `1.5` seconds may pass, including any failed reads. The usual
+tolerance and ground discharge rules still apply. If any condition fails,
+the closing reading is missing, the job reopens or changes, or guidance
+is cleared, FAE starts again from the first new reading. The closing
+reading does not survive a reload. This correction has not been tried in
+the game yet (`lua/fae/DriveShell.lua`, `lua/fae/Haul.lua`).
+
 When before-and-after station stock readings exist at the same station and
 agree with the carrier change within `1.0` l (`tolerance`), the receipt is
 `verified` with `quantity = min(carrierChange, stationChange)`; without station
@@ -607,7 +618,7 @@ guidance returns to `source` for the next load.
 Small movements at a station can accumulate against the baseline until the
 change exceeds `1.0` l. Changes outside `60` m of the relevant station,
 changes on an already `finished` job, and cargo
-already aboard when selecting a claim or coupling a different vehicle chain are
+already aboard when claiming an open job or coupling a different vehicle chain are
 rebased without writing a receipt or showing a haul notice (`lua/fae/Haul.lua`).
 If `Dischargeable.DISCHARGE_STATE_GROUND` is missing in the game version,
 `lua/fae/FaeMod.lua` logs that ground discharge detection is off once and

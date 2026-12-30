@@ -2,7 +2,10 @@
 -- SPDX-License-Identifier: EUPL-1.2
 
 --- Observe one claimant's job and give JobDrive road geometry, station snapshots and live readings.
--- One shell per map. Keep the road index across claims, but never carry readings across claim epochs.
+-- One shell per map. Keep the road index across claims. On a direct handover in either direction,
+-- pass the fresh closing reading and elapsed time to Haul for the same job. Failed reads add to the
+-- interval. An idle tick, a failed closing read or clearing guidance drops the reading.
+-- This correction has not been tried in the game yet.
 -- Check the road spline fingerprint every ten seconds while a trip is held and before planning after an idle
 -- period (no spline reads while idle); rebuild on change, close altered old edges, rebase JobDrive, keep the
 -- previous network only while a drive still rides it, keep the current network on a failed refresh (logging
@@ -163,8 +166,9 @@ local function sameClaim(trip, board, claimant)
 end
 
 --- Drop attribution for finished and removed jobs when leaving a claim.
-local function selectTrip(shell, board, claimant)
+local function selectTrip(shell, board, claimant, seconds)
     local trip = shell.trip
+    local closing = shell.haul.closing
     local wasIdle = shell.idle
     if trip then
         if sameClaim(trip, board, claimant) then
@@ -177,8 +181,15 @@ local function selectTrip(shell, board, claimant)
     for _, job in ipairs(Board.list(board) or {}) do -- bound: JobBoard.MAX_JOBS
         if held(job, claimant) then
             shell.world = shell.world or world(shell)
+            -- Express the last successful sample on the new trip's clock, which starts at zero.
+            local lastSample
+            if closing and closing.job == job then
+                shell.haul.closing = closing
+                lastSample = trip.lastSample - trip.now - seconds
+            end
             trip = { job = job, epoch = job.claimEpoch, claimant = claimant, carried = 0, capacity = 0,
-                now = 0, sample = 0, refresh = 0, size = shell.vehicle or DEFAULT_SIZE, refused = {} }
+                now = 0, lastSample = lastSample, sample = 0, refresh = 0, size = shell.vehicle or DEFAULT_SIZE,
+                refused = {} }
             shell.trip = trip
             return trip
         end
@@ -397,6 +408,7 @@ function DriveShell.flush(shell, board)
         local position = ok and Units.toMap(FRAME, place)
         local sampled = position and trip.places and sample(shell, trip, board, position)
         Haul.flush(shell.haul, board, trip.receiptJob)
+        if not sampled then shell.haul.closing = nil end
         if trip.job.state == "finished" then
             delivered(shell, trip.job)
         else
@@ -409,7 +421,7 @@ end
 --- Advance by elapsed seconds. Check ownership even during the retry delay.
 function DriveShell.tick(shell, board, claimant, seconds)
     local previous = shell.trip
-    local trip = selectTrip(shell, board, claimant)
+    local trip = selectTrip(shell, board, claimant, seconds)
     if not trip then
         if shell.world then
             shell.idle = true

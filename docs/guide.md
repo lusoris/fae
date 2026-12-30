@@ -339,6 +339,14 @@ vehicle capacity again. If that reading fails, you keep the job and
 see `Helper cannot take this vehicle or route`. FAE uses the fresh
 reading to work out how many trips remain.
 
+If you hand the job directly to a helper or take it back during loading or
+unloading, the next driver's receipt starts where the previous one ended.
+FAE needs a fresh reading at handover and another within 1.5 seconds, with
+the same tractor and attached vehicles in reach of the same station at the
+same end of the job. Otherwise FAE starts measuring again at the next
+reading. Cargo moved while the job is open does not count. This correction
+has not been tried in the game yet.
+
 Once the helper starts, the `Claimant` column on the board shows `helper`, and
 the line below guidance says who drives while the board is closed.
 `AutoDrive is driving the job` identifies AutoDrive. `Helper is driving the job`

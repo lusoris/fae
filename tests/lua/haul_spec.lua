@@ -354,6 +354,148 @@ case("flush splits a continuous load without duplication", function()
     equal(rows[2].carrierBefore, 2000, "continued base")
 end)
 
+--- Pass the live job to the other driver without an intervening release.
+local function handOff(w)
+    local holder = w.job.claimant
+    local nextHolder = holder == "driver" and "helper:native" or "driver"
+    w.epoch = assert(Board.handOff(w.board, "j", holder, w.epoch, nextHolder))
+end
+
+--- Check both sides of the split, including the stock and the holder of each receipt.
+local function checkSplit(w, first, kind, before, after)
+    local rows = entries(w)
+    equal(#rows, first + 1, "one receipt per holder")
+    local old, new = rows[first], rows[first + 1]
+    equal(old.kind, kind, "old direction")
+    equal(new.kind, kind, "new direction")
+    equal(old.epoch, w.epoch - 1, "old epoch")
+    equal(new.epoch, w.epoch, "new epoch")
+    equal(old.claimant, w.job.claimant == "driver" and "helper:native" or "driver", "old holder")
+    equal(new.claimant, w.job.claimant, "new holder")
+    equal(old.carrierBefore, before, "initial litres")
+    equal(new.carrierAfter, after, "final litres")
+    equal(new.carrierBefore, old.carrierAfter, "continuous carrier litres")
+    equal(new.placeBefore, old.placeAfter, "continuous station stock")
+    equal(new.state, "verified", "station confirms the change")
+    equal(old.quantity + new.quantity, math.abs(after - before), "whole transfer")
+end
+
+--- Reproduce the missed 19.49 litres in both directions with exactly the job quantity aboard.
+case("a direct handover delivers all 6000 litres", function()
+    for _, helper in ipairs({ true, false }) do -- bound: two initial holders
+        local w = fixture(nil, 6000)
+        if helper then handOff(w) end
+        load(w, 6000)
+        sample(w, 6000, nil, 0)
+        sample(w, 4067.39, nil, 6000 - 4067.39)
+        flush(w)
+        handOff(w)
+        sample(w, 4047.90, nil, 6000 - 4047.90, false, 1.5)
+        sample(w, 0, nil, 6000)
+        flush(w)
+        checkSplit(w, 2, "unload", 6000, 0)
+        check(w, "finished", 0, 6000)
+    end
+end)
+
+--- A load can also continue through either change of holder.
+case("a direct handover counts the whole load", function()
+    for _, helper in ipairs({ false, true }) do -- bound: two initial holders
+        local w = fixture()
+        if helper then handOff(w) end
+        sample(w, 0, 8000)
+        sample(w, 2000, 6000)
+        flush(w)
+        handOff(w)
+        sample(w, 2050, 5950)
+        sample(w, 5000, 3000)
+        flush(w)
+        checkSplit(w, 1, "load", 0, 5000)
+        check(w, "active", 5000, 0)
+    end
+end)
+
+--- Retain the closing baseline until the new holder's movement exceeds tolerance.
+case("small unload steps after handover count once", function()
+    local w = fixture()
+    load(w, 8000)
+    sample(w, 8000, nil, 0)
+    sample(w, 6000, nil, 2000)
+    flush(w)
+    handOff(w)
+    sample(w, 5999.5, nil, 2000.5)
+    flush(w)
+    equal(#entries(w), 2, "below tolerance")
+    sample(w, 5990, nil, 2010)
+    flush(w)
+    flush(w)
+    checkSplit(w, 2, "unload", 8000, 5990)
+    equal(entries(w)[3].quantity, 10, "including first half litre")
+end)
+
+--- An open job breaks continuity even when the next observation misses the release.
+case("reclaim by another holder discards the closing reading", function()
+    local w = fixture()
+    sample(w, 0, 8000)
+    sample(w, 2000, 6000)
+    flush(w)
+    assert(Board.handBack(w.board, "j", "driver", w.epoch))
+    w.epoch = assert(Board.claim(w.board, "j", "helper:native"))
+    sample(w, 2100, 5900)
+    sample(w, 2300, 5700)
+    flush(w)
+    equal(entries(w)[2].quantity, 200, "only movement after reclaim")
+end)
+
+--- Neither a new rig nor a long interval can establish cargo movement at a handover.
+case("handover requires the same trailer carrier and timely reading", function()
+    for _, change in ipairs({ "trailer", "carrier", "late" }) do -- bound: three discontinuities
+        local w = fixture({ gap = 0.75 })
+        sample(w, 0, 8000)
+        sample(w, 2000, 6000)
+        flush(w)
+        handOff(w)
+        if change == "trailer" then w.chain = "a|c" end
+        if change == "carrier" then w.carrier = "c" end
+        sample(w, 2100, 5900, nil, false, change == "late" and 0.751 or 0.5)
+        flush(w)
+        equal(#entries(w), 1, change)
+    end
+end)
+
+--- Keep both station endpoints and the closing ground flag when ownership changes.
+case("handover needs the same station at the same end and no ground tipping", function()
+    for _, change in ipairs({ "away", "end", "name", "ground" }) do -- bound: four excluded transfers
+        local w = fixture()
+        load(w, 8000)
+        local seen = { carrier = "a", chain = w.chain, litres = 8000, ground = change == "ground" }
+        if change == "end" then seen.source = { name = "Mill" } end
+        if change == "name" then seen.destination = { name = "Other" } end
+        if change == "ground" then seen.destination = { name = "Mill" } end
+        Haul.observe(w.haul, w.board, w.job, seen, 0.5)
+        flush(w)
+        handOff(w)
+        sample(w, 7000, nil, 1000)
+        flush(w)
+        equal(#entries(w), 1, change)
+    end
+end)
+
+--- A stationary handover must not create a receipt or pass on an earlier fractional change.
+case("handover without movement creates no receipt", function()
+    local w = fixture()
+    sample(w, 0, 8000)
+    sample(w, 0.75, 7999.25)
+    flush(w)
+    handOff(w)
+    sample(w, 0.75, 7999.25)
+    flush(w)
+    equal(#entries(w), 0, "stationary")
+    sample(w, 10, 7990)
+    flush(w)
+    equal(entries(w)[1].quantity, 9.25, "only the new holder's load")
+end)
+
 case("cargo before claim and remote changes never count as loads", function()
     local w = fixture()
     sample(w, 3000, 7000)
