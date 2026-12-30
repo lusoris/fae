@@ -14,7 +14,7 @@ hide:
 
 FAE is a free Farming Simulator 25 mod that gives you a job board for your transport jobs.
 
-Haul wheat from the silo to the mill, save halfway through the trip and pick up where you left off. You drive and mark each delivery complete. The board keeps the list with your save.
+Haul wheat from the silo to the mill. Follow the turn directions or hand the job to a helper. FAE measures what you load and unload, then saves the receipts with your job board.
 
 Play in a single-player career on [Farming Simulator 25 for PC](https://www.farming-simulator.com/about.php?platform=pc&game=fs25).
 
@@ -39,7 +39,7 @@ python3 tools/release_pack/pack.py --out dist
 
 <div class="fae-status" markdown>
 
-**Try it in a new single-player career.** [Download `FS25_FAE.zip`](https://github.com/lusoris/fae/releases/download/v0.1.0/FS25_FAE.zip) or build it with the commands above. On PC, Farming Simulator 25 version 1.26.0.0 loaded the ZIP and restored a job after saving and reloading the career. Back up an existing save before testing. [Issue 237](https://github.com/lusoris/fae/issues/237) records the test results.
+**[Download FAE 0.2.0 (`FS25_FAE.zip`)](https://github.com/lusoris/fae/releases/download/v0.2.0/FS25_FAE.zip)** or build it with the commands above. Start a new single-player career or back up your save. See [what we checked in FS25 1.26.0.0](releases/0.2.0.md#checked-in-the-game).
 
 </div>
 
@@ -58,48 +58,49 @@ python3 tools/release_pack/pack.py --out dist
 
 <div class="grid cards fae-cards" markdown>
 
-- ### Job board (0.1.0)
+- ### Today (0.2.0)
 
     ---
 
-    - Single-player job board for PC, tested through save and reload on version 1.26.0.0.
-    - Add up to 256 jobs at once: cargo, quantity, source and destination.
-    - Claim, start, finish or hand back each job by hand, and clear finished jobs.
-    - Saved in the savegame folder with a backup file from the save before and a checksum check.
-    - English and German text; keys can be changed in the game's control settings.
+    - Add, claim, start, finish or hand back jobs in the menu. Clear finished jobs.
+    - See the next stop, distance and turns on screen. Find the green job sign on the map.
+    - Press `Left Ctrl + K` in your vehicle with the menu closed to hand a guided job to a helper. Press it again to take over.
+    - If the board file is missing or damaged, FAE loads the previous board when available and shows a message.
 
 - ### Not yet
 
     ---
 
-    - Does not drive vehicles, guide you on the map or run helpers.
-    - Does not check what cargo you loaded and does not pay money.
-    - Does not run in multiplayer.
-    - Does not run on consoles, which accept mods only from the publisher's ModHub.
+    - Multiplayer is switched off in 0.2.0. [Issue 152](https://github.com/lusoris/fae/issues/152) tracks it for 0.2.1.
+    - [Courseplay support](https://github.com/lusoris/fae/issues/261) is not included. We tried AutoDrive, an optional mod, only on a road network linked by hand.
+    - Gamepad and steering wheel controls are untested. Consoles are unsupported.
+    - FAE does not check sale payments or control real machines.
 
 </div>
 
 ## How a job moves through the board
+
+Use the buttons in the menu. If the menu cannot open, the text board uses the shortcuts below.
 
 <figure class="fae-figure" markdown>
 
 ![Job states: open moves to claimed, active and finished with Left Ctrl + Enter; claimed and active return to open with Left Ctrl + Backspace; finished jobs are removed with Left Ctrl + Delete.](assets/figures/job-flow.light.svg#only-light)
 ![Job states: open moves to claimed, active and finished with Left Ctrl + Enter; claimed and active return to open with Left Ctrl + Backspace; finished jobs are removed with Left Ctrl + Delete.](assets/figures/job-flow.dark.svg#only-dark)
 
-<figcaption markdown>A new job starts as `open`. `Left Ctrl + Enter` steps the selected job forward (`claim`, `start`, `finish`), `Left Ctrl + Backspace` hands a `claimed` or `active` job back to `open`, and `Left Ctrl + Delete` removes all `finished` jobs from the board. On a small screen, [open the figure on its own](assets/figures/job-flow.light.svg) to zoom in.</figcaption>
+<figcaption markdown>**Hand back** reopens a claimed or active job. **Remove finished** clears all finished jobs. [Open the figure on its own](assets/figures/job-flow.light.svg) to zoom in.</figcaption>
 
 </figure>
 
 ## Project links
 
-- [Roadmap](roadmap.md): what 0.1.0, 0.2.0 and later versions cover. No dates are set.
-- [Release notes](releases/0.1.0.md): what 0.1.0 contains.
-- [Issue list on GitHub](https://github.com/lusoris/fae/issues): [input and recovery checks](https://github.com/lusoris/fae/issues/253) and bug reports.
+- [Roadmap](roadmap.md) for planned work.
+- [Release notes](releases/0.2.0.md) for changes, limits and upgrade instructions.
+- [Issue list on GitHub](https://github.com/lusoris/fae/issues) for bug reports.
 - [Source repository on GitHub](https://github.com/lusoris/fae) with the [Lua](https://www.lua.org/) mod code, packer and tests under EUPL-1.2.
 - The [GIANTS scripting reference for FS25](https://gdn.giants-software.com/documentation_scripting_fs25.php) describes script version 1.20.0.0. We tested the mod on game version 1.26.0.0. Check version-specific behavior against the SDK bundled with your game. See the [runtime checks in FaeMod.lua](https://github.com/lusoris/fae/blob/main/lua/fae/FaeMod.lua) for calls the reference omits.
 
 ## The name
 
-The long-term aim is to help plan work on real farms, in forests, in transport and on building sites. The game is the first test environment. Today's mod only tracks jobs in the game.
+The long-term aim is to help plan work on real farms, in forests, in transport and on building sites. The game is the first test environment.
 
 FAE stands for Field Autonomy Engine and is spoken as one word, like "fay". "Field" means work out in the field of any kind: farm, forest, transport or building site. The first working title was "Farm Autonomy Engine".

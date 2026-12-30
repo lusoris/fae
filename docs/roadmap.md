@@ -12,36 +12,29 @@ and the [issue list](https://github.com/lusoris/fae/issues).
 
 ## Status today
 
-- The manual single-player job board (`lua/fae/` and `mod/`) and the release
-  packer (`tools/release_pack/pack.py`) are in the repository.
-- Automated tests run outside the game against stubbed game calls.
-- On 27 December 2026, FS25 1.26.0.0 under Proton loaded the ZIP built from
-  `c37a81e50d41` in a new single-player career. The game reported ModDesc 117,
-  accepted the mod’s descriptor version 104 and logged `FAE: job board ready, 0 jobs`.
-  After adding a job, saving and returning to the menu, the same career
-  reloaded with one job. The board file stayed unchanged during reload.
-  [Issue 237](https://github.com/lusoris/fae/issues/237) records the test results.
-  [Issue 253](https://github.com/lusoris/fae/issues/253) tracks further input and recovery checks.
+FAE 0.2.0 is for single player on PC. Multiplayer is switched off.
+See the [in-game checks](releases/0.2.0.md#checked-in-the-game) for results
+on the base map in FS25 1.26.0.0 on Linux with Proton.
 
 ## 0.1.0
 
-The first version covers the manual single-player job board. See the
-[release notes](releases/0.1.0.md) for features and the
-[releases page](https://github.com/lusoris/fae/releases) for downloads.
+The [first release](releases/0.1.0.md) introduced the manual job board.
 
 ## 0.2.0
 
-Planned scope on top of the job board:
+This release added a menu for the board, road guidance and helper handover.
+FAE measures loads and unloads and saves the receipts with the board.
+See the [release notes](releases/0.2.0.md) for limits and upgrade steps.
 
-- GPS guidance for manual driving
-- Automation
-- Road routing
-- Multiplayer support
-- Measured grain deliveries
+## 0.2.1
+
+[Issue 152](https://github.com/lusoris/fae/issues/152) tracks multiplayer
+for the 0.2.1 milestone.
 
 ## Later
 
-After 0.2.0, the plan continues in this order, with no dates set:
+[Issue 261](https://github.com/lusoris/fae/issues/261) tracks Courseplay
+support. Other ideas for later releases include the following.
 
 1. Several machines working on one job
 2. Field coverage

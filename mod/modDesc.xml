@@ -5,23 +5,23 @@ SPDX-License-Identifier: EUPL-1.2
 -->
 <modDesc descVersion="104">
     <author>Lusoris</author>
-    <version>0.1.0.0</version>
+    <version>0.2.0.0</version>
     <title>
         <en>FAE Job Board</en>
         <de>FAE Auftragstafel</de>
     </title>
     <description>
-        <en><![CDATA[A manual job board for single player.
-Add jobs, then claim, start, finish or hand back each one yourself.
-The board opens as a menu dialog and is saved with the savegame.
-
-Left Ctrl+J opens the menu board (keyboard and mouse; gamepad menu buttons untried);
-text fallback uses Left Ctrl with Up/Down, Return, Backspace, N and Delete.]]></en>
-        <de><![CDATA[Eine Auftragstafel von Hand für den Einzelspieler. Lege Aufträge an und übernimm,
-starte, beende oder gib jeden selbst zurück. Die Tafel öffnet als Menüdialog und wird mitgespeichert.
-
-Linke Strg+J öffnet den Menüdialog (Tastatur und Maus; Gamepad-Menütasten ungetestet);
-die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.]]></de>
+        <en><![CDATA[Single player only. Multiplayer is off in 0.2.0.
+Press Left Ctrl+J to open the job board. Add a transport job and claim it.
+Follow the turn directions on screen and the green marker on the map.
+Close the menu and press Left Ctrl+K in your vehicle to hand the job to a helper.
+Press the same keys again to take over.]]></en>
+        <de><![CDATA[Nur für Einzelspieler. Der Mehrspielermodus ist in 0.2.0 ausgeschaltet.
+Öffne die Auftragstafel mit der linken Strg-Taste und J.
+Lege einen Transportauftrag an und übernimm ihn.
+Folge den Abbiegehinweisen auf dem Bildschirm und der grünen Markierung auf der Karte.
+Schließe das Menü. Mit der linken Strg-Taste und K übergibst du im Fahrzeug den Auftrag an einen Helfer.
+Mit derselben Tastenkombination übernimmst du wieder selbst.]]></de>
     </description>
     <iconFilename>icon_fae.dds</iconFilename>
     <multiplayer supported="false"/>

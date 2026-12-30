@@ -164,7 +164,7 @@ target. Otherwise it calls `setPlaceable` with the station’s owner, then
 `addMapHotspot`. The full map page needs the full-size icon. Setting the type
 alone can leave only the minimap icon and cause a draw error every frame.
 FAE requests an exclamation mark to distinguish the job from the unloading icon.
-Whether the job marker appears in the game still needs checking.
+The marker appeared on the map in a test on FS25 1.26.0.0.
 If either setter, the numeric exclamation mark type or the full-size icon is missing,
 FAE logs the missing name once, deletes the new hotspot and disables markers
 for the rest of the map session. Text guidance stays visible in either case.
@@ -558,8 +558,8 @@ until it can confirm inactivity. On the first inactive reading it
 tries to restore the previous mode, fill type, loop count and helper handoff
 setting where the values still match its own writes. It leaves player edits
 intact. It does not restore markers, automatic targets, the selected list or
-completed loops. The integration has not run in the game yet. Marker distance
-and loading order at the trigger need verification. AutoDrive may load more
+completed loops. In the game, the integration drove one job on a road network
+linked by hand. It has not run on a road network supplied with a map. AutoDrive may load more
 than the job still needs.
 
 ### Helper states and lifecycle

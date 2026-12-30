@@ -127,7 +127,7 @@ class ModDescTest(unittest.TestCase):
         self.assertEqual(root.tag, "modDesc")
         self.assertEqual(root.get("descVersion"), "104")
         self.assertEqual(root.findtext("author"), "Lusoris")
-        self.assertEqual(root.findtext("version"), "0.1.0.0")
+        self.assertEqual(root.findtext("version"), "0.2.0.0")
         self.assertEqual(root.findtext("iconFilename"), "icon_fae.dds")
         multiplayer = root.find("multiplayer")
         self.assertIsNotNone(multiplayer)

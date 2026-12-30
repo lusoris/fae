@@ -1,42 +1,36 @@
 # Install the FAE job board
 
-FAE adds a job board to Farming Simulator 25. You write down a transport job,
-claim it, do it yourself and tick it off. The board opens as a dialog in the
-game's menu style (working with keyboard and mouse; gamepad and steering wheel
-menu buttons are expected to work once **Job board** is bound in the game's
-control settings, though not yet tried in the game), with the on-screen text
-board kept as a fallback. The board is saved with your game.
-
-Checked in FS25 1.26 on 2026-12-29 in a single-player career: opening the
-dialog on foot and in a vehicle (`Esc` closes), the empty-board line, adding
-and cancelling an add, claiming, starting, finishing, handing back and removing
-finished jobs, a new career starting empty, reloading a saved board, two saves
-keeping the previous board, loading the previous board when the main file is
-missing, and refusing two damaged files while carrying them across a career
-save. Gamepad and steering wheel controls, multiplayer, and a save the game
-cannot write have not been checked; back up your save before trying the mod.
+FAE 0.2.0 adds a transport job board to Farming Simulator 25. Drive with
+on-screen directions and a map marker, or hand the job to a helper.
+FAE saves the board and delivery receipts with your career.
 
 ## What you need
 
-- Farming Simulator 25 on a PC. Version 0.1.0 is written for game version
-  1.26.
-- A single-player savegame. Multiplayer is switched off in this version.
+- Farming Simulator 25 on PC. Consoles are unsupported.
+- A single-player career. **Multiplayer is switched off in 0.2.0.**
 
-Consoles are not supported: they take mods only from the publisher's ModHub.
+We checked the mod in FS25 1.26.0.0 on Linux with Proton on the base map.
+We did not try a gamepad or steering wheel. See the
+[release notes](releases/0.2.0.md) for helper limits and AutoDrive tests.
 
 ## Install
 
-1. [Download `FS25_FAE.zip` for version 0.1.0](https://github.com/lusoris/fae/releases/download/v0.1.0/FS25_FAE.zip)
+1. [Download `FS25_FAE.zip` for version 0.2.0](https://github.com/lusoris/fae/releases/download/v0.2.0/FS25_FAE.zip)
    or [build from source](#build-from-source).
 2. Copy `FS25_FAE.zip` into the game's `mods` folder. Keep the name and leave
    the ZIP packed. On Windows, use `Documents\My Games\FarmingSimulator2025\mods`.
    On Linux with Steam and Proton, use the same path inside the game's Proton
    prefix.
-3. Start the game, open a copy of your savegame and tick **FAE Job Board**
+3. Start a new career or open a copy of your save. Select **FAE Job Board**
    (**FAE Auftragstafel** in German) in the list of mods.
+4. Press `Left Ctrl + J` to open the board. Choose **Add job**. If the menu
+   cannot open, use `Left Ctrl + N` on the text board instead.
 
 To verify a download, compare the SHA-256 of `FS25_FAE.zip` with its entry
 in `SHA256SUMS` on the same release.
+
+Upgrading from 0.1.0? Back up your save, then replace the ZIP. Keep your
+board file. Your jobs carry over to 0.2.0.
 
 ## Build from source
 
