@@ -133,6 +133,29 @@ case("saved short loads allow a full unload without changing credited totals", f
     totals(back, -2, 0, 0, 0)
 end)
 
+--- Short station credits cannot leave spendable litres on an empty trailer, even after replay.
+case("unloads and returns spend the full carrier loss", function()
+    for _, kind in ipairs({ "unload", "giveBack" }) do -- bound: both outbound kinds
+        local ledger = fresh()
+        record(ledger, transfer({ carrierAfter = 300, placeAfter = 9700, tolerance = 1 }), "verified", 300)
+        for i = 1, 3 do -- bound: three 100 litre movements
+            local out = unload(400 - 100 * i, 300 - 100 * i)
+            out.id, out.kind, out.tolerance = JOB .. "/" .. (i + 1), kind, 1
+            out.place = kind == "giveBack" and "silo" or "mill"
+            out.placeBefore = (kind == "giveBack" and 9700 or 2000) + 99 * (i - 1)
+            out.placeAfter = out.placeBefore + 99
+            record(ledger, out, "verified", 99)
+        end
+        local replay = assert(Receipts.fromRecords(Receipts.toRecords(ledger), SCOPE))
+        local extra = unload(3, 0)
+        extra.id, extra.tolerance = JOB .. "/5", 1
+        for _, current in ipairs({ ledger, replay }) do -- bound: live ledger and saved replay
+            totals(current, kind == "giveBack" and 3 or 300, kind == "unload" and 297 or 0, 3, 0)
+            refuse(current, extra, "exceeds")
+        end
+    end
+end)
+
 case("a full destination accepts 3000 and the remaining 5000 arrive later", function()
     local ledger = loadedLedger()
     record(ledger, unload(8000, 5000), "verified", 3000)

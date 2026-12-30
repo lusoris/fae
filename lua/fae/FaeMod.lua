@@ -17,7 +17,9 @@
 -- Hosts load and save the job board with the savegame. All players open it as a menu dialog through
 -- lua/fae/BoardDialog.lua (mod/gui/FaeProfiles.xml and mod/gui/FaeBoardDialog.xml) when the game's GUI classes are
 -- there. A step or hand back follows the displayed job id even when earlier rows disappear.
--- there. A false result from loadProfiles stops setup before dialog creation. A nil or true result lets it proceed.
+-- When the job's next step differs from the button caption, the click only refreshes the dialog.
+-- This check also applies to joined clients and has not been tried in the game yet.
+-- A false result from loadProfiles stops setup before dialog creation. A nil or true result lets it proceed.
 -- If setup or opening fails (including onCreate or onOpen), one fallback line names the reason. The mod
 -- uses lua/fae/BoardView.lua for the text board, closing a possibly shown menu and opening the text board immediately
 -- on an opening failure. Missing engine names checked by present switch off the affected feature and log once per
@@ -891,10 +893,13 @@ local function addFromBoard(view)
     return add(view)
 end
 
---- Close a settling transfer, then run the next step. The transfer itself can start or finish the selected job;
--- that was the step the player asked for, so no further step follows.
-local function stepJob(view)
+--- Ignore a stale dialog step before flushing. The text board reads live rows and supplies no step key.
+-- A flush that starts or finishes the job already did the requested step.
+local function stepJob(view, displayedStep)
     local before = BoardView.nextStep(view)
+    if displayedStep ~= nil and displayedStep ~= before then
+        return true
+    end
     flushTrip(Mod.state)
     if BoardView.nextStep(view) ~= before then
         return true
@@ -909,7 +914,7 @@ local function releaseJob(view)
 end
 
 --- Resolve the displayed id against the current board before running a single-job action.
-local function actAt(id, fn)
+local function actAt(id, fn, displayedStep)
     local view = currentView()
     if view == nil then
         return
@@ -935,7 +940,7 @@ local function actAt(id, fn)
         BoardView.say(view, problem)
         return
     end
-    local outcome, why = fn(view)
+    local outcome, why = fn(view, displayedStep)
     if outcome ~= nil then
         why = nil
     end
@@ -958,7 +963,7 @@ local function clearAt(index)
     BoardView.say(view, why)
 end
 
---- Return the translated column titles, empty-list line and button labels for `index`.
+--- Return the translated labels and the untranslated step key for `index`.
 local function dialogLabels(index)
     local view = currentView()
     local stepKey = view ~= nil and BoardView.nextStep(view, index) or nil
@@ -970,6 +975,7 @@ local function dialogLabels(index)
         state = BoardView.text("fae_column_state", translate),
         claimant = BoardView.text("fae_column_claimant", translate),
         empty = BoardView.text("fae_empty_board", translate),
+        step = stepKey,
         act = BoardView.text(stepKey or "fae_button_act", translate),
         release = BoardView.text("fae_button_release", translate),
         add = BoardView.text("fae_button_add", translate),
@@ -1019,7 +1025,8 @@ local function dialogHooks()
         end,
         message = dialogMessage,
         labels = dialogLabels,
-        act = function(id) actAt(id, stepJob) end,
+        -- Resolve the row by id and compare its step with the displayed one.
+        act = function(id, step) actAt(id, stepJob, step) end,
         release = function(id) actAt(id, releaseJob) end,
         add = dialogAdd,
         clear = clearAt,

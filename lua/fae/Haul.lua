@@ -8,8 +8,10 @@
 -- receipts retain full readings even if custody is capped or the board refuses an update. A counted
 -- load or unload starts a claimed job; a giveBack does not.
 -- After a gap longer than 1.5 seconds, a new transfer needs the same station at the same end in the
--- baseline. Otherwise rebase without a receipt and log changes above tolerance. This gap rule has
--- not been tried in the game. The default tolerance is one litre and the settling time is two seconds.
+-- baseline, even when the new reading closes the previous transfer. Otherwise rebase without
+-- counting the new change and log changes above tolerance. The gap rule and the rounding correction
+-- for capped custody have not been tried in the game. The default tolerance is one litre and the
+-- settling time is two seconds.
 -- In FS25 1.26.0.0 run 5, the 8000 l load and unload
 -- matched within the default tolerance. Exact game quantisation remains unmeasured.
 -- Load JobBoard and Receipts first. source() defines FaeHaul and dofile also returns it.
@@ -41,6 +43,16 @@ function Haul.notice(haul)
     return haul.notice
 end
 
+--- Step down by one relative floating-point increment without relaxing the strict sum check.
+local function normalise(loaded, delivered, quantity)
+    for _ = 1, 2 do -- bound: two corrections at double precision
+        if loaded + delivered <= quantity then break end
+        loaded = loaded * (1 - 2 ^ -52)
+    end
+    return loaded
+end
+
+--- Cap custody at the job quantity without changing the receipt or reducing delivered litres.
 local function custody(haul, board, job, entry)
     local prior, reason = Board.custody(board, job.id)
     if not prior then
@@ -49,6 +61,7 @@ local function custody(haul, board, job, entry)
     local totals = assert(Receipts.totals(haul.ledger, job.id))
     local delivered = math.max(prior.delivered, math.min(totals.delivered, job.quantity))
     local loaded = math.min(totals.onCarrier, entry.carrierAfter, job.quantity - delivered)
+    loaded = normalise(loaded, delivered, job.quantity)
     local ok, problem = Board.recordCustody(board, job.id, entry.claimant, entry.epoch, {
         loaded = loaded, delivered = delivered, carrier = loaded > 0 and entry.carrier or nil,
     })
@@ -167,8 +180,8 @@ function Haul.observe(haul, board, job, reading, seconds)
         rebase(haul, seen)
         return
     end
-    local open = haul.kind ~= nil
-    if open and extend(haul, board, job, seen, seconds) then
+    local wasOpen = haul.kind ~= nil
+    if wasOpen and extend(haul, board, job, seen, seconds) then
         return
     end
     local change = seen.litres - haul.base.litres
@@ -178,7 +191,7 @@ function Haul.observe(haul, board, job, reading, seconds)
         return
     end
     local above = math.abs(change) > haul.tolerance
-    if not open and seconds > haul.gap then
+    if seconds > haul.gap then
         local before = place(haul.base, kind)
         if not before or before.name ~= place(seen, kind).name then
             if above then

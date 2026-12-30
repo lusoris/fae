@@ -97,6 +97,12 @@ Which step leads where on the player board (`lua/fae/BoardView.lua`):
 A job's ID, cargo, quantity, source and destination never change after the job
 is created.
 
+The menu remembers the step shown on the button for the selected row.
+If the job now has a different next step, the click refreshes the rows and
+labels without flushing cargo or sending a request. This check also applies
+to a joined client's copy of the board. The text board draws live rows each
+frame. The menu check has not been tried in the game yet.
+
 The underlying `JobLifecycle` (`lua/fae/JobLifecycle.lua`) and `JobBoard`
 (`lua/fae/JobBoard.lua`) modules also implement `cancel`, `handOff` between
 claimants, `releaseClaimant`, and cargo custody tracking. `JobLifecycle.start`
@@ -184,8 +190,14 @@ splines from `g_currentMission.aiSystem:getRoadSplines()` through
 `RoadImport.fingerprint`, `RoadImport.read` and `RoadImport.build`
 (`lua/fae/RoadImport.lua`) with two-way edges (`direction = "both"`), default
 clearance `width = 6` m and `height = 10` m, and sample step `5` game units
-(`RoadImport.DEFAULT_STEP`, `lua/fae/FaeMod.lua`). If that initial import
-fails, `DriveShell` logs `FAE: using direct guidance: <reason>` once per
+(`RoadImport.DEFAULT_STEP`, `lua/fae/FaeMod.lua`). When both ends of a road
+piece merge into one node, FAE splits the piece at the horizontally farthest
+interior sample outside that node's join or rise limit. If all samples lie
+within both limits, the piece adds no edge. This split has not been tried
+in the game yet.
+
+If that initial import fails, `DriveShell` logs
+`FAE: using direct guidance: <reason>` once per
 distinct reason and starts on an empty `RoadGraph` (`lua/fae/RoadGraph.lua`)
 with direct compass bearings. While a guided trip is held, `DriveShell`
 compares `RoadImport.fingerprint` every `10` s of tick time and before planning
@@ -449,15 +461,16 @@ It must name the same source for a load or return, or the same destination
 for an unload. Otherwise FAE uses the new reading as its baseline, keeps
 the current notice and logs the signed change only if it exceeds the
 tolerance in magnitude. At or below the time limit, a transfer can start
-without a station in the baseline. The gap check leaves open transfers
-alone. This rule has not been tried in the game.
+without a station in the baseline. A transfer can continue across a gap.
+If the reading closes it on departure or reversal, the gap check applies
+before a new transfer starts. This rule has not been tried in the game.
 
 An open transfer closes when carrier litres stay unchanged
 for `2.0` s (`settle`), when the vehicle leaves `60` m of that station (or the
 station name changes), when the cargo change reverses direction, when the root
 `carrier` or coupled `chain` ID list changes (closing against the old chain
 before rebasing), or when `DriveShell.flush` runs before a career save, a
-helper handover/exit, a **Hand back** or next step on the board (menu dialog
+helper handover/exit, a **Hand back** or the current step on the board (menu dialog
 button or key, on the host or offline only), or the clearing of guidance when
 its game names become unavailable (`lua/fae/Haul.lua`, `lua/fae/DriveShell.lua`,
 `lua/fae/FaeMod.lua`). `DriveShell.flush` first takes one fresh position and
@@ -471,7 +484,10 @@ stock readings (such as at a selling point or a station without a placeable ID
 or readable storages), the receipt is `observed` with `quantity = carrierChange`
 (`lua/fae/Receipts.lua`). Each counted receipt updates job custody through
 `JobBoard.recordCustody` (`lua/fae/Haul.lua`), clamping job `delivered` and
-`loaded` to `job.quantity` while keeping full readings in the ledger. When
+`loaded` to `job.quantity` while keeping full readings in the ledger. If
+rounding puts their sum above the limit, FAE reduces `loaded` by up to two
+relative floating-point increments before the strict custody check. This
+correction has not been tried in the game yet. When
 `delivered >= job.quantity - 0.5` on an `active` job, `lua/fae/Haul.lua` calls
 `JobBoard.finish` and `lua/fae/DriveShell.lua` clears guidance and the marker.
 A counted `load` or `unload` on a job that is still `claimed` (for example
@@ -482,7 +498,9 @@ the job `claimed` (`lua/fae/Haul.lua`).
 
 For each job, `Receipts` keeps a separate balance called `aboard` for
 checking unloads and returns. Each counted load adds the full carrier gain.
-Each counted unload or return subtracts its receipt quantity, down to zero.
+Each counted unload or return subtracts the full carrier loss, down to zero.
+For example, three unloads of 100 l each empty a 300 l balance even if
+the station credits only 99 l each time. The ledger credits 297 l delivered.
 Disputes leave the balance unchanged. Two loads that each add 100 l to the
 carrier and remove 99 l from the station credit 198 l but allow a 200 l
 unload. The reported `onCarrier` remains `max(0, loaded - delivered)`.

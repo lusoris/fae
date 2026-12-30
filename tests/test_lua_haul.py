@@ -11,6 +11,10 @@ HAUL = SOURCE / "Haul.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("open transfer skips gap", "if seconds > haul.gap then", "if not wasOpen and seconds > haul.gap then",
+     "a gap after an open load requires a destination baseline"),
+    ("rounded custody exceeds cap", "    loaded = normalise(loaded, delivered, job.quantity)\n", "",
+     "fractional unloads preserve custody after overfill"),
     ("gap ignored", "seconds > haul.gap", "false",
      "a gap without a matching baseline skips the change and rebases once"),
     ("borrowed stock", "source = station(reading.source)", "source = reading.source",

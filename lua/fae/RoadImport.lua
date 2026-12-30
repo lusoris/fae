@@ -35,8 +35,9 @@
 -- `rise`, get no node. Closed splines (and open loops whose ends merge while an interior point lies outside the node)
 -- are split at an interior sample into at least two edges because `RoadGraph.addEdge` refuses an edge from a node to
 -- itself; a closed spline wholly inside one join neighbourhood is left out of the graph and listed in `skipped`,
--- while an open stub whose points all lie
--- inside one merged node adds no self-edge. Near searches index ends and nodes in spatial grids of cell size `join`
+-- while an open stub whose points all lie inside one merged node adds no self-edge. If both ends of a piece merge
+-- into one node, its farthest interior sample outside that node's join or rise limit splits the piece in two.
+-- This split has not been tried in the game. Near searches index ends and nodes in spatial grids of cell size `join`
 -- instead of scanning all pairs. Each edge takes its road's width and height, and its length is the horizontal sum of
 -- its sampled pieces plus the straight distances from the merged `from` and `to` nodes to the piece's own ends (never
 -- below the straight line between the merged nodes). Split roads number their edges `"<id>/1"`, `"<id>/2"`, ..., and
@@ -623,6 +624,20 @@ local function scanSegmentSplits(road, roadIndex, seg, endGrid, ends, cfg, best,
     end
 end
 
+--- Return the horizontally farthest interior sample outside the origin's join or rise limit, first on ties.
+local function loopSplit(pts, origin, cfg)
+    local bestIndex, bestDist = nil, -1.0
+    for index = 2, #pts - 1 do -- bound: interior samples of one road or piece, at most RoadImport.MAX_SAMPLES
+        local dist = Units.distance(origin, pts[index]) or -1.0
+        if joinDistance(origin, pts[index], cfg.join, cfg.rise) == nil and dist > bestDist then
+            bestIndex, bestDist = index, dist
+        end
+    end
+    if bestIndex then
+        return { seg = bestIndex, t = 0.0, point = pts[bestIndex] }
+    end
+end
+
 --- Ensure a closed road or self-meeting loop has an interior split outside `(join, rise)` from `pts[1]`.
 local function ensureLoopSplit(road, splits, cfg)
     local pts = road.points
@@ -634,20 +649,12 @@ local function ensureLoopSplit(road, splits, cfg)
             return true
         end
     end
-    local bestIndex, bestDist = nil, -1.0
-    for index = 2, #pts - 1 do -- bound: #pts - 2 < RoadImport.MAX_SAMPLES
-        local dist = Units.distance(pts[1], pts[index]) or -1.0
-        if joinDistance(pts[1], pts[index], cfg.join, cfg.rise) == nil and dist > bestDist then
-            bestIndex, bestDist = index, dist
-        end
+    local split = loopSplit(pts, pts[1], cfg)
+    if split then
+        splits[#splits + 1] = split
+    elseif road.closed then
+        return nil, "closed road " .. road.id .. " lies within one join radius and cannot form two edges"
     end
-    if bestIndex == nil then
-        if road.closed then
-            return nil, "closed road " .. road.id .. " lies within one join radius and cannot form two edges"
-        end
-        return true
-    end
-    splits[#splits + 1] = { seg = bestIndex, t = 0.0, point = pts[bestIndex] }
     return true
 end
 
@@ -805,7 +812,7 @@ local function resolveNode(graph, nodeGrid, state, point, cfg)
             gap.metres = dist
         end
     end
-    return bestNode.id
+    return bestNode
 end
 
 --- Compute horizontal length of `piece`, adding straight distances from merged `fromPos` and `toPos` to piece ends.
@@ -862,22 +869,31 @@ end
 --- Resolve nodes and add forward (and optional `/back`) edges and shapes for one road's split pieces.
 local function addRoadPieces(graph, road, pieces, nodeGrid, state, roadNodes, cfg)
     local kept = {}
-    for index = 1, #pieces do -- bound: at most two end splits per road plus three pieces with loop splits
+    for index = 1, #pieces do -- bound: 2 * RoadImport.MAX_ROADS end splits, three loop splits and one initial piece
         local piece = pieces[index]
-        local fromId, fromReason = resolveNode(graph, nodeGrid, state, piece[1], cfg)
-        if fromId == nil then
+        local from, fromReason = resolveNode(graph, nodeGrid, state, piece[1], cfg)
+        if from == nil then
             return nil, fromReason
         end
-        local toId, toReason = resolveNode(graph, nodeGrid, state, piece[#piece], cfg)
-        if toId == nil then
+        local to, toReason = resolveNode(graph, nodeGrid, state, piece[#piece], cfg)
+        if to == nil then
             return nil, toReason
         end
-        roadNodes[fromId], roadNodes[toId] = true, true
-        if fromId ~= toId then
-            kept[#kept + 1] = { from = fromId, to = toId, piece = piece }
+        roadNodes[from.id], roadNodes[to.id] = true, true
+        local split = from == to and loopSplit(piece, from.first, cfg)
+        if split then
+            local turn, reason = resolveNode(graph, nodeGrid, state, split.point, cfg)
+            if not turn then return nil, reason end
+            roadNodes[turn.id] = true
+            state.joins = state.joins + 1 -- The second half starts at the first half's resolved endpoint.
+            local halves = sliceRoad(piece, { split })
+            kept[#kept + 1] = { from = from.id, to = turn.id, piece = halves[1] }
+            kept[#kept + 1] = { from = turn.id, to = to.id, piece = halves[2] }
+        elseif from ~= to then
+            kept[#kept + 1] = { from = from.id, to = to.id, piece = piece }
         end
     end
-    for index = 1, #kept do -- bound: #kept <= #pieces
+    for index = 1, #kept do -- bound: at most two legs per original piece
         local item = kept[index]
         local edgeId = #kept == 1 and road.id or string.format("%s/%d", road.id, index)
         local fromPos, toPos = graph.nodes[item.from], graph.nodes[item.to]
