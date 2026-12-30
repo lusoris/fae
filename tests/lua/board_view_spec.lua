@@ -161,6 +161,30 @@ case("a bad quantity or a blank text is refused and the field asked again", func
     end
 end)
 
+case("ambiguous three-decimal groups are refused while unambiguous decimals pass", function()
+    local view = viewWith(0)
+    assert(View.startAdd(view))
+    assert(View.answer(view, "Wheat"))
+    local ambiguous = { "5,000", "5.000", "12,000", "12.000", "1,250", "1.250", "125,000", "125.000" }
+    for _, text in ipairs(ambiguous) do -- bound: eight ambiguous texts
+        expectRefused("fae_reason_quantity", View.answer(view, text))
+        expectEqual(View.field(view), "quantity", "quantity again after " .. text)
+    end
+    assert(View.cancelAdd(view))
+    local accepted = {
+        { "0,125", 0.125 }, { "0.125", 0.125 },
+        { "2,5", 2.5 }, { "2.5", 2.5 },
+        { "2,50", 2.5 }, { "2.50", 2.5 },
+        { "5000", 5000 },
+        { "5000,125", 5000.125 }, { "5000.125", 5000.125 },
+        { "1,2500", 1.25 }, { "1.2500", 1.25 },
+    }
+    for index, pair in ipairs(accepted) do -- bound: eleven accepted quantities
+        expectEqual(fill(view, "C" .. index, pair[1]), "added", "accepted " .. pair[1])
+        expectEqual(Board.get(view.board, "job-" .. index).quantity, pair[2], "value " .. pair[1])
+    end
+end)
+
 case("cancel drops the form", function()
     local view = viewWith(0)
     expectRefused("fae_reason_not_adding", View.cancelAdd(view))
@@ -299,6 +323,24 @@ case("lines show a title, at most twelve jobs around the selection and a hint", 
     expectEqual(#assert(View.lines(viewWith(0), tr)), 2, "no jobs")
 end)
 
+case("title uses singular for one job and plural for zero and two", function()
+    local expected = {
+        { 0, "<fae_jobs>" },
+        { 1, "<fae_job>" },
+        { 2, "<fae_jobs>" },
+    }
+    for _, row in ipairs(expected) do -- bound: three job counts
+        local view = viewWith(row[1])
+        local count, word = View.jobCount(view, tr)
+        expectEqual(count, row[1], "count for " .. row[1])
+        expectEqual(word, row[2], "word for " .. row[1])
+        local title = assert(View.lines(view, tr))[1].text
+        expectEqual(title, "<fae_title> - " .. row[1] .. " " .. row[2], "title for " .. row[1])
+    end
+    expectRefused("fae_reason_translate", View.jobCount(viewWith(1), nil))
+    expectRefused("fae_reason_view", View.jobCount({}, tr))
+end)
+
 case("a job line shows cargo, quantity, places, state and claimant", function()
     local view = viewWith(1)
     local line = assert(View.lines(view, tr))[2].text
@@ -306,6 +348,67 @@ case("a job line shows cargo, quantity, places, state and claimant", function()
     assert(View.act(view))
     line = assert(View.lines(view, tr))[2].text
     expectEqual(line, "> WHEAT1 | 100 | silo -> mill | <fae_state_claimed> | <fae_claimant_player>", "claimed line")
+end)
+
+case("rows return all jobs in board order with six string fields", function()
+    expectEqual(#assert(View.rows(viewWith(0), tr)), 0, "empty rows")
+    local one = viewWith(1)
+    local first = assert(View.rows(one, tr))[1]
+    expectEqual(first.cargo, "WHEAT1", "cargo")
+    expectEqual(first.quantity, "100", "quantity")
+    expectEqual(first.source, "silo", "source")
+    expectEqual(first.destination, "mill", "destination")
+    expectEqual(first.state, "<fae_state_open>", "open state")
+    expectEqual(first.claimant, "-", "open claimant")
+    assert(View.act(one))
+    first = assert(View.rows(one, tr))[1]
+    expectEqual(first.state, "<fae_state_claimed>", "claimed state")
+    expectEqual(first.claimant, "<fae_claimant_player>", "player claimant")
+    local other = viewWith(1)
+    assert(Board.claim(other.board, "job-1", "helper"))
+    expectEqual(assert(View.rows(other, tr))[1].claimant, "helper", "other claimant")
+    local forty = assert(View.rows(viewWith(40), tr))
+    expectEqual(#forty, 40, "forty rows")
+    expectEqual(forty[1].cargo, "WHEAT1", "first of forty")
+    expectEqual(forty[40].cargo, "WHEAT40", "last of forty")
+    expectRefused("fae_reason_translate", View.rows(one, nil))
+end)
+
+case("select sets the selection inside the job count and refuses values outside", function()
+    local view = viewWith(3)
+    expectEqual(View.select(view, 2), 2, "second")
+    expectEqual(view.selected, 2, "stored")
+    expectEqual(View.select(view, 3), 3, "last")
+    expectEqual(View.select(view, 1), 1, "first")
+    expectEqual(View.select(view, 2), 2, "back to second")
+    local bad = { 0, 4, -1, 1.5, 0 / 0, math.huge, -math.huge, "2", false }
+    for _, value in ipairs(bad) do -- bound: nine invalid indices
+        expectRefused("fae_reason_step", View.select(view, value))
+        expectEqual(view.selected, 2, "unchanged after " .. tostring(value))
+    end
+    expectRefused("fae_reason_step", View.select(view, nil))
+    expectEqual(view.selected, 2, "unchanged after nil")
+    local empty = viewWith(0)
+    expectRefused("fae_reason_no_job", View.select(empty, 1))
+    expectRefused("fae_reason_step", View.select(empty, "1"))
+end)
+
+case("nextStep names the next transition or falls back to next step", function()
+    expectEqual(View.nextStep(viewWith(0), 1), "fae_button_act", "empty")
+    local view = viewWith(2)
+    expectEqual(View.nextStep(view, 1), "fae_button_claim", "open")
+    expectEqual(View.nextStep(view), "fae_button_claim", "selected open")
+    assert(View.select(view, 2))
+    assert(View.act(view))
+    expectEqual(View.nextStep(view, 2), "fae_button_start", "claimed")
+    assert(View.act(view))
+    expectEqual(View.nextStep(view, 2), "fae_button_finish", "active")
+    assert(View.act(view))
+    expectEqual(View.nextStep(view, 2), "fae_button_act", "finished")
+    expectEqual(View.nextStep(view), "fae_button_act", "selected finished")
+    expectEqual(View.nextStep(view, 0), "fae_button_act", "zero")
+    expectEqual(View.nextStep(view, 9), "fae_button_act", "above count")
+    expectEqual(View.nextStep(view, "bad"), "fae_button_act", "non-numeric index")
 end)
 
 case("the message line translates a key and keeps a refusal text", function()

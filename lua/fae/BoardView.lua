@@ -3,10 +3,11 @@
 
 --- View of the fae job board for one player who works it by hand.
 --
--- A view holds the board, the selected job, whether the board is shown, the add form and one message line. The
--- module calls no game API and holds no English or German sentence: every text of its own is an l10n key that the
--- caller's `translate(key)` turns into text. A reason is such a key (it starts with "fae_"), or the refusal of
--- lua/fae/JobBoard.lua, which is passed on as it is.
+-- A view holds the board, the selected job, whether the board is shown, the add form and one message line. It gives
+-- both the full table of string rows for the menu dialog (`rows`, `select`, `nextStep`, `jobCount`) and the scrolled
+-- twelve-line text window (`lines`, `move`). The module calls no game API and holds no English or German sentence:
+-- every text of its own is an l10n key that the caller's `translate(key)` turns into text. A reason is such a key (it
+-- starts with "fae_"), or the refusal of lua/fae/JobBoard.lua, which is passed on as it is.
 --
 -- Every function returns a result or `nil` plus a reason; none raises. Load lua/fae/JobLifecycle.lua and
 -- lua/fae/JobBoard.lua first. Loaded with `source()` this module defines the global `FaeBoardView`; loaded with
@@ -33,6 +34,11 @@ local STATE_KEYS = {
     [JobLifecycle.CLAIMED] = "fae_state_claimed",
     [JobLifecycle.ACTIVE] = "fae_state_active",
     [JobLifecycle.FINISHED] = "fae_state_finished",
+}
+local STEP_KEYS = {
+    [JobLifecycle.OPEN] = "fae_button_claim",
+    [JobLifecycle.CLAIMED] = "fae_button_start",
+    [JobLifecycle.ACTIVE] = "fae_button_finish",
 }
 --- `answer` counts job numbers up to this one, the board's largest numbered id.
 local MAX_NUMBER = JobBoard.MAX_NUMBER
@@ -115,6 +121,40 @@ function BoardView.move(view, step)
     end
     view.selected = clamp(view.selected + step, #jobs)
     return view.selected
+end
+
+--- Set the selection to job `index` inside 1..count. Returns the selection, or nil and the reason.
+function BoardView.select(view, index)
+    local jobs, problem = jobsOf(view)
+    if jobs == nil then
+        return nil, problem
+    end
+    if type(index) ~= "number" or index ~= index or index % 1 ~= 0 then
+        return nil, "fae_reason_step"
+    end
+    if #jobs == 0 then
+        return nil, "fae_reason_no_job"
+    end
+    if index < 1 or index > #jobs then
+        return nil, "fae_reason_step"
+    end
+    view.selected = math.floor(index)
+    return view.selected
+end
+
+--- Return the l10n key of the next step for job `index` (or the selection when `index` is nil),
+-- or "fae_button_act" when there is no job there or its state has no next step.
+function BoardView.nextStep(view, index)
+    local jobs, problem = jobsOf(view)
+    if jobs == nil then
+        return nil, problem
+    end
+    local target = index == nil and view.selected or index
+    if type(target) ~= "number" or target ~= target or target % 1 ~= 0 then
+        return "fae_button_act"
+    end
+    local job = jobs[target]
+    return (job ~= nil and STEP_KEYS[job.state]) or "fae_button_act"
 end
 
 --- Take the selected job one step on: open to claimed, claimed to active, active to finished.
@@ -214,10 +254,14 @@ function BoardView.cancelAdd(view)
     return true
 end
 
---- Read a quantity with a decimal comma or point. Returns a finite number above zero, or nil.
+--- Read a quantity with a decimal comma or point, refusing ambiguous three-decimal groups such as 5,000 or 12.000.
+-- Returns a finite number above zero, or nil.
 local function quantityOf(text)
     local plain = string.gsub(text, ",", ".")
     if not (string.match(plain, "^%d+%.?%d*$") or string.match(plain, "^%.%d+$")) then
+        return nil
+    end
+    if string.match(plain, "^[1-9]%d?%d?%.%d%d%d$") then
         return nil
     end
     local number = tonumber(plain)
@@ -336,20 +380,25 @@ function BoardView.text(reason, translate)
     return reason
 end
 
---- Return one job's line: cargo, quantity, source, destination, state and claimant.
-local function jobLine(view, job, translate)
+--- Return one job's fields as strings: cargo, quantity, source, destination, state and claimant.
+local function jobRow(view, job, translate)
     local claimant = job.claimant or "-"
     if job.claimant == view.claimant then
         claimant = BoardView.text("fae_claimant_player", translate)
     end
-    local state = BoardView.text(STATE_KEYS[job.state], translate)
-    return string.format("%s | %.14g | %s -> %s | %s | %s", job.cargo, job.quantity, job.source, job.destination,
-        state, claimant)
+    return {
+        cargo = job.cargo,
+        quantity = string.format("%.14g", job.quantity),
+        source = job.source,
+        destination = job.destination,
+        state = BoardView.text(STATE_KEYS[job.state], translate),
+        claimant = claimant,
+    }
 end
 
---- Return the lines to show as an array of { text, selected }: a title with the count of all jobs, at most
--- MAX_LINES jobs around the selection, the message when there is one, and a hint. Or nil and the reason.
-function BoardView.lines(view, translate)
+--- Return all jobs as an array of { cargo, quantity, source, destination, state, claimant } strings,
+-- in board order without cutting at MAX_LINES, or nil and the reason.
+function BoardView.rows(view, translate)
     if type(translate) ~= "function" then
         return nil, "fae_reason_translate"
     end
@@ -357,15 +406,49 @@ function BoardView.lines(view, translate)
     if jobs == nil then
         return nil, problem
     end
-    local title = BoardView.text("fae_title", translate) .. " - " .. #jobs .. " " ..
-        BoardView.text("fae_jobs", translate)
+    local result = {}
+    for index, job in ipairs(jobs) do -- bound: MAX_JOBS jobs
+        result[index] = jobRow(view, job, translate)
+    end
+    return result
+end
+
+--- Return one job's line built from its row: cargo, quantity, source, destination, state and claimant.
+local function jobLine(row)
+    return string.format("%s | %s | %s -> %s | %s | %s", row.cargo, row.quantity, row.source, row.destination,
+        row.state, row.claimant)
+end
+
+--- Return the board's job count and translated unit word ("fae_job" for 1, else "fae_jobs"),
+-- or nil and the reason.
+function BoardView.jobCount(view, translate)
+    if type(translate) ~= "function" then
+        return nil, "fae_reason_translate"
+    end
+    local jobs, problem = jobsOf(view)
+    if jobs == nil then
+        return nil, problem
+    end
+    local key = #jobs == 1 and "fae_job" or "fae_jobs"
+    return #jobs, BoardView.text(key, translate)
+end
+
+--- Return the lines to show as an array of { text, selected }: a title with the count of all jobs, at most
+-- MAX_LINES jobs around the selection, the message when there is one, and a hint. Or nil and the reason.
+function BoardView.lines(view, translate)
+    local allRows, problem = BoardView.rows(view, translate)
+    if allRows == nil then
+        return nil, problem
+    end
+    local count, word = BoardView.jobCount(view, translate)
+    local title = BoardView.text("fae_title", translate) .. " - " .. count .. " " .. word
     local lines = { { text = title, selected = false } }
-    local last = math.max(1, #jobs - BoardView.MAX_LINES + 1)
+    local last = math.max(1, #allRows - BoardView.MAX_LINES + 1)
     local first = math.min(math.max(1, view.selected - math.floor(BoardView.MAX_LINES / 2)), last)
-    for index = first, math.min(#jobs, first + BoardView.MAX_LINES - 1) do -- bound: MAX_LINES jobs
+    for index = first, math.min(#allRows, first + BoardView.MAX_LINES - 1) do -- bound: MAX_LINES jobs
         local selected = index == view.selected
         local marker = selected and "> " or "  "
-        lines[#lines + 1] = { text = marker .. jobLine(view, jobs[index], translate), selected = selected }
+        lines[#lines + 1] = { text = marker .. jobLine(allRows[index]), selected = selected }
     end
     if view.message ~= nil then
         lines[#lines + 1] = { text = BoardView.text(view.message, translate), selected = false }

@@ -182,6 +182,7 @@ LUA51_SPEC_CLASSES = (
     "FaeModSpecTest",
     "BoardViewSpecTest",
     "BoardSaveSpecTest",
+    "BoardDialogSpecTest",
 )
 SPEC_BASE_NAMES = frozenset(("Lua54SpecCase", "LuaSpecCase"))
 CANONICAL_SPEC_BASES = frozenset(("lua_spec.Lua54SpecCase", "lua_spec.LuaSpecCase"))
@@ -1009,7 +1010,7 @@ class CiRuleTests(unittest.TestCase):
                 (root / filename).write_text(sources[filename], encoding="utf-8")
             for filename, expected in (  # bound: two missing-class cases
                 ("test_lua_units.py", "UnitsSpecTest: listed for lua_spec.Lua54SpecCase but missing"),
-                ("test_lua_fae_mod.py", "FaeModSpecTest: listed for lua_spec.LuaSpecCase but missing"),
+                ("test_lua_board_save.py", "BoardSaveSpecTest: listed for lua_spec.LuaSpecCase but missing"),
             ):
                 (root / filename).unlink()
                 self.assertEqual(spec_class_faults(root), [expected])
