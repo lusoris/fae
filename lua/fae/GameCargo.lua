@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Read stations, stock and vehicle cargo for the fae mod (issues 158 and 159).
+--- Read stations, stock, vehicle cargo and clearance for the fae mod (issues 155, 158 and 159).
 --
 -- GIANTS script documentation v1.20 describes the station tables, supported and accepted fill types,
 -- AI targets, storage levels, child vehicles, fill units and fill type lookups. A game probe still has
@@ -51,6 +51,22 @@ end
 local function finite(value, what)
     assert(type(value) == "number" and value > -math.huge and value < math.huge, what .. " must be finite")
     return value * 1.0
+end
+
+local function readSize(vehicle, metresPerUnit)
+    local width, _, _, _, height = call(vehicle, "getAIAgentSize")
+    if width == nil and height == nil then return nil end
+    local scale = finite(metresPerUnit, "metres per unit")
+    width = finite(finite(width, "vehicle width") * scale, "width in metres")
+    height = finite(finite(height, "vehicle height") * scale, "height in metres")
+    assert(scale > 0 and width > 0 and height > 0, "invalid vehicle dimensions")
+    return { width = width, height = height }
+end
+
+--- AIDrivable includes attached tools. Its unit is undocumented, so use the position scale.
+-- No AI agent gives nil without a reason. A missing method or invalid size gives nil and a reason.
+function GameCargo.vehicleSize(vehicle, metresPerUnit)
+    return guarded(readSize, vehicle, metresPerUnit)
 end
 
 local function litres(value, what)

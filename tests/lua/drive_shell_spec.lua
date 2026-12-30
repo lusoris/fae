@@ -26,6 +26,10 @@ end
 
 local function rig(w)
     return {
+        getAIAgentSize = function(self)
+            w.sizeReads = (w.sizeReads or 0) + 1
+            return self.width or 3, 12, 1, 2, self.height or 4
+        end,
         getUniqueId = function() return "tractor" end,
         getChildVehicles = function(self) return { self } end,
         getFillUnits = function() return { {} } end,
@@ -683,6 +687,138 @@ local function editableFixture(initial)
     end
     return w
 end
+
+local function fork(width)
+    local w = editableFixture({
+        { from = { x = 10, z = 0 }, to = { x = 10, z = -100 } },
+        { from = { x = 10, z = -100 }, to = { x = 10, z = -300 }, maxWidth = 4, maxHeight = 4 },
+        { from = { x = 10, z = -300 }, to = { x = 10, z = -400 } },
+        { from = { x = 10, z = -100 }, to = { x = 90, z = -100 } },
+        { from = { x = 90, z = -100 }, to = { x = 90, z = -300 } },
+        { from = { x = 90, z = -300 }, to = { x = 10, z = -300 } },
+    })
+    priorLoad(w, 60)
+    w.litres, w.vehicle.width, w.vehicle.height = 60, width, 3.9
+    return w
+end
+
+case("live clearance takes the wider detour only above the road limit", function()
+    local exact, wide = fork(4), fork(4.01)
+    tick(exact)
+    tick(wide)
+    equal(exact.shell.trip.report.metres, 380, "exact width fits")
+    equal(wide.shell.trip.report.metres, 540, "one centimetre wider takes detour")
+    equal(wide.shell.trip.drive.guidance.route.height, 3.9, "height from fifth return")
+    local tall = fork(3)
+    tall.vehicle.height = 4.01
+    tick(tall)
+    equal(tall.shell.trip.report.metres, 540, "low bridge avoided")
+    local scaled = assert(FaeGameCargo.vehicleSize(wide.vehicle, 2))
+    equal(scaled.width, 8.02, "width in map metres")
+    equal(scaled.height, 7.8, "height in map metres")
+end)
+
+case("a trailer changes the plan once and the road edit uses its size", function()
+    local w, calls, original = fork(4), 0, FaeGuidance.start
+    assert(Board.recordCustody(w.board, "a", "player", w.epoch, { loaded = 0, delivered = 20 }))
+    tick(w)
+    local drive = w.shell.trip.drive
+    FaeGuidance.start = function(...)
+        calls = calls + 1
+        return original(...)
+    end
+    local ok, err = pcall(function()
+        w.vehicle.width = 4.049
+        tick(w, 0.5)
+        equal(calls, 0, "below threshold")
+        w.vehicle.width = 4.05
+        tick(w, 0.499)
+        equal(calls, 0, "before sample")
+        tick(w, 0.001)
+        equal(calls, 2, "trailer replans both endpoints")
+        equal(w.shell.trip.report.metres, 540, "trailer detour")
+        equal(w.shell.trip.drive, drive, "same drive")
+        equal(drive.phase, "to_destination", "phase kept")
+        equal(drive.job.id, "a", "job kept")
+        equal(drive.seen.carried, 60, "carried kept")
+        equal(drive.seen.delivered, 20, "delivered kept")
+        tick(w, 0.5)
+        equal(calls, 2, "unchanged size")
+        Shell.flush(w.shell, w.board)
+        equal(w.sizeReads, 4, "only scheduled samples")
+        w.order = { 1, 2, 3 }
+        tick(w, 8.5)
+        equal(lines(w)[3], "fae_drive_no_route", "edited road still too narrow")
+    end)
+    FaeGuidance.start = original
+    assert(ok, err)
+end)
+
+local fallbackLine = "FAE: vehicle size unavailable, using 3 m wide and 4 m high"
+
+case("invalid agent sizes fall back once per vehicle", function()
+    local w = fixture()
+    local readers = {
+        false, function() error("no agent") end, function() return nil, nil, nil, nil, nil end,
+        function() return 0 / 0, 1, 2, 3, 4 end, function() return 3, 1, 2, 3, 0 end,
+        function() return -1, 1, 2, 3, 4 end, function() return 3, 1, 2, 3, math.huge end,
+    }
+    for i, reader in ipairs(readers) do -- bound: seven invalid agent readings
+        w.vehicle = rig(w)
+        w.vehicle.getAIAgentSize = reader or nil
+        tick(w, 0.5)
+        tick(w, 0.5)
+        equal(logCount(w, fallbackLine), i, "one warning per vehicle")
+        equal(w.shell.trip.drive.vehicle.width, 3, "fallback width")
+        equal(w.shell.trip.drive.vehicle.height, 4, "fallback height")
+    end
+end)
+
+case("a gap preserves clearance and no route logs once per size and trip", function()
+    local w = fixture()
+    local vehicle = w.vehicle
+    vehicle.width, vehicle.height = 6.36, 3.9
+    tick(w)
+    local line = "FAE: no road route for a vehicle 6.4 m wide and 3.9 m high"
+    equal(lines(w)[3], "fae_drive_no_route", "too wide")
+    equal(lines(w)[2], "direct 0", "bearing retained")
+    equal(w.shell.trip.report.metres, 180, "distance retained")
+    w.vehicle = nil
+    tick(w, 0.5)
+    w.vehicle = vehicle
+    local read = vehicle.getAIAgentSize
+    vehicle.getAIAgentSize = function() return nil, nil, nil, nil, nil end
+    tick(w, 5)
+    equal(logCount(w, fallbackLine), 0, "gap after valid read")
+    equal(lines(w)[3], "fae_drive_no_route", "last size retained")
+    vehicle.getAIAgentSize, vehicle.width = read, 6.6
+    tick(w, 0.5)
+    equal(logCount(w, "FAE: no road route for a vehicle 6.6 m wide and 3.9 m high"), 1, "new size")
+    vehicle.width = 6.36
+    tick(w, 0.5)
+    equal(logCount(w, line), 1, "same size suppressed")
+    vehicle.width = 6.44
+    tick(w, 0.5)
+    equal(logCount(w, line), 2, "distinct sizes can round to the same text")
+    Shell.clear(w.shell)
+    tick(w)
+    equal(logCount(w, line), 3, "new trip")
+    w.vehicle = rig(w)
+    w.vehicle.getAIAgentSize = nil
+    tick(w, 0.5)
+    equal(lines(w)[2], "fae_drive_straight", "new vehicle uses fallback")
+end)
+
+case("the helper claimant logs one arrival with both distances", function()
+    local w = fixture()
+    local helper = "helper:native"
+    assert(Board.handOff(w.board, "a", "player", w.epoch, helper))
+    for _, z in ipairs({ -20, -70, -120, -160, -170 }) do -- bound: five helper observations
+        w.position.z = z
+        Shell.tick(w.shell, w.board, helper, 0.5)
+    end
+    equal(logCount(w, "FAE: leg to Farm: planned 180 m, driven 140 m"), 1, "helper arrival")
+end)
 
 case("no spline reads run while idle or before ten seconds and resuming checks before planning", function()
     local w = editableFixture({

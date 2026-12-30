@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Guide a human driver through one claimed job, including repeat trips and road edits (issues 149, 155, 157, 159).
+--- Guide a player or helper through one claimed job, including repeat trips and edits (issues 149, 155, 157, 159).
 -- FS25 1.26.0.0, run 5: guidance and the marker label used engine station names. Turn lines followed
 -- the drive in this map frame. Road edits during a session have not been tried in the game yet.
 -- The caller supplies map metres and litres. No steering, job writes or game globals.
@@ -10,6 +10,8 @@
 -- unaffected route without a jump until the next leg or off-route replan (which uses the newest network) and
 -- planning at once on the new network when the remaining route fails or no route was active, leaving phase,
 -- cargo readings, job and places unchanged. Without a nearby road, show a direct bearing.
+-- A clearance change invalidates the plan. Track the first distance and actual steps across replans,
+-- returning one legLine on arrival for the caller to log. Keep these measurements only on the drive.
 -- Load Units, RoadGraph, Guidance and GameCargo first. source() defines FaeJobDrive, dofile also returns it.
 
 local Units = FaeUnits or error("load lua/fae/Units.lua before lua/fae/JobDrive.lua")
@@ -20,6 +22,7 @@ local Cargo = FaeGameCargo or error("load lua/fae/GameCargo.lua before lua/fae/J
 local JobDrive = {}
 local DRIVE = {}
 local NEAR, LEAVE, REACH = 40.0, 60.0, 250.0
+local SIZE_CHANGE, MAX_STEP = 0.05, 50.0
 local MAX_COMPONENTS = 8
 local RETRY, TOLERANCE = 5.0, 0.5
 local CLOCK_EPSILON = 1e-9 -- Accumulated rounding when counting down in frame-sized steps.
@@ -262,6 +265,10 @@ local function planLeg(drive, target, seen, replan)
     if goal and retarget and drive.guidance and drive.guidance.graph == drive.world.graph then
         guidance = Guidance.retarget(drive.guidance, seen.position, goal.node)
     end
+    -- Count forced replans and successful retries, never a repeated failed search for the same road.
+    if drive.leg and target == drive.target and (replan or guidance) then
+        drive.leg.replans = drive.leg.replans + 1
+    end
     if guidance then
         drive.guidance, drive.off, drive.retry, drive.routeIndex = guidance, goal.off, nil, 1
         drive.hadLeg = true
@@ -301,7 +308,7 @@ local function roadStep(drive, target, phase, seen, seconds, previousSeen)
     local moved = rebased and drive.retry and previousSeen
         and (seen.position.east ~= previousSeen.position.east or seen.position.north ~= previousSeen.position.north)
     if target ~= drive.target or drive.phase == "done" or needPlan then
-        planLeg(drive, target, seen)
+        planLeg(drive, target, seen, needPlan and target == drive.target)
     elseif moved then
         planLeg(drive, drive.target, seen, true)
     elseif drive.retry and not rebased and seconds >= drive.retry - CLOCK_EPSILON then
@@ -332,6 +339,55 @@ local function bearing(from, to)
     return math.deg(atan2(east, north)) % 360.0
 end
 
+local function legLine(leg, name)
+    local plan = leg.planned and string.format("planned %.0f m", leg.planned) or "no road route"
+    local line = string.format("leg to %s: %s, driven %.0f m", name, plan, leg.driven)
+    if leg.replans > 0 then
+        line = line .. string.format(", replanned %d %s", leg.replans, leg.replans == 1 and "time" or "times")
+    end
+    return leg.incomplete and line .. ", incomplete" or line
+end
+
+--- Include the step into the arrival radius even if the load changes on that observation.
+local function measure(drive, seen, target, phase, metres, source, destination)
+    local leg, line = drive.leg
+    if leg then
+        local step = Units.distance(drive.seen.position, seen.position)
+        if step and step <= MAX_STEP then
+            leg.driven = leg.driven + step
+        else
+            leg.incomplete = true
+        end
+        local remaining = drive.target == drive.source and source or destination
+        if remaining <= NEAR and not drive.stopped then
+            line = legLine(leg, drive.target.name)
+        end
+        if target ~= drive.target or phase ~= drive.phase then drive.leg = nil end
+    end
+    if not drive.leg and (phase == "to_source" or phase == "to_destination") then
+        local planned = (not drive.retry or drive.entry) and metres or nil
+        drive.leg = { planned = planned, driven = 0, replans = 0 }
+    end
+    return line
+end
+
+--- Compare against the last planned size. Adding the threshold avoids subtraction error at exactly 5 cm.
+local function changed(a, b)
+    return a ~= b and math.max(a, b) >= math.min(a, b) + SIZE_CHANGE
+end
+
+--- Drop the old guidance (including its vehicle copy) before the next update or road rebase.
+function JobDrive.resize(drive, vehicle)
+    if not plain(drive) or drive[DRIVE] ~= true or not vehicleFitsSpec(vehicle) then
+        return nil, NO_ROUTE
+    end
+    if changed(vehicle.width, drive.vehicle.width) or changed(vehicle.height, drive.vehicle.height) then
+        drive.vehicle.width, drive.vehicle.height = vehicle.width + 0.0, vehicle.height + 0.0
+        drive.guidance, drive.retry, drive.routeIndex, drive.entry, drive.rebased = nil, nil, nil, nil, nil
+    end
+    return true
+end
+
 --- Advance one frame. Guidance starts ahead at the projection on the road, then the next point.
 function JobDrive.update(drive, seen, seconds)
     if not plain(drive) or drive[DRIVE] ~= true or not validSeen(seen) or not amount(seconds) then
@@ -357,11 +413,12 @@ function JobDrive.update(drive, seen, seconds)
         if not approach or not finite(approach + drive.entry.remaining) then return nil, NO_POSITION end
         metres = approach + drive.entry.remaining
     end
+    local arrival = measure(drive, seen, target, phase, metres, source, destination)
     drive.seen = copySeen(seen)
     drive.phase, drive.target = phase, target
     return {
         phase = phase, place = target.name, status = road.status, metres = metres + 0.0,
-        turn = road.next, ahead = ahead,
+        turn = road.next, ahead = ahead, legLine = arrival,
         bearing = bearing(seen.position, ahead[2] or ahead[1] or drive.entry or target),
         left = math.max(0.0, drive.job.quantity - seen.delivered - seen.carried),
     }

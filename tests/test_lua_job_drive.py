@@ -14,6 +14,12 @@ DRIVE = LUA / "JobDrive.lua"
 # Each row names the defect, its anchor, its replacement and the case that must fail.
 DEFECTS = (
     (
+        "teleport counted",
+        "step and step <= MAX_STEP",
+        "step",
+        "a sixty metre jump is omitted and subsequent driving still counts",
+    ),
+    (
         "U-turn called a right turn",
         'u_turn = "fae_drive_u_turn"',
         'u_turn = "fae_drive_turn_right"',

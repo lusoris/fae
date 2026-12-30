@@ -8,7 +8,8 @@
 -- previous network only while a drive still rides it, keep the current network on a failed refresh (logging
 -- once per distinct reason), and retry a failed import only once its fingerprint changes; a failure before any
 -- fingerprint is read retries at every check. Not tried in the game yet.
--- Sample vehicle and reachable station stock every half second. Haul records transfers in the
+-- Sample vehicle clearance, cargo and reachable station stock every half second. Log size fallback,
+-- refused routes and JobDrive's arrival distances for the player or helper. Haul records transfers in the
 -- ledger and updates the board. The caller supplies plain engine functions, including the log.
 -- The typed cargo resolves to an engine name (GameCargo.resolve) at each station scan; stations, readings, the plan
 -- and new receipts use that name, the board keeps the typed text. A station refusal names the typed station.
@@ -22,6 +23,7 @@ local FRAME = assert(Units.frame({
     east = "x", north = "-z", metresPerUnit = 1, source = "FS25 1.26.0.0 run 5, turn lines followed the drive",
 }))
 local CELL, EPSILON = 50, 1e-9
+local DEFAULT_SIZE = { width = 3, height = 4 }
 
 --- Allow for rounding when the elapsed time arrives in small frame increments.
 local function due(trip, deadline)
@@ -101,18 +103,17 @@ local function refreshRoads(shell, trip)
     local old = trip.oldWorld or shell.world
     assert(Import.closeChanged(old.graph, old.shapes, result.graph, result.shapes))
     shell.world = result
-    if trip.drive then
-        trip.oldWorld = old
-        assert(Drive.rebase(trip.drive, shell.world))
-        releaseOldWorld(trip)
-    end
+    -- Rebase after this tick's vehicle sample so a simultaneous attachment uses the new clearance.
+    if trip.drive then trip.oldWorld = old end
 end
 
 --- Make a shell without reading the map or the player.
 function DriveShell.new(engine, options)
-    local vehicle = options and options.vehicle or { width = 3, height = 4 }
+    local vehicle = options and options.vehicle or nil
     local ledger = options and options.ledger or assert(Receipts.new("fae"))
-    return { engine = engine, vehicle = vehicle, warned = {}, ledger = ledger,
+    -- Remember warning ownership across claims without retaining a discarded game vehicle.
+    local last = setmetatable({}, { __mode = "v" })
+    return { engine = engine, vehicle = vehicle, last = last, warned = {}, ledger = ledger,
         now = 0, roads = 0, haul = Haul.new(ledger, { log = engine.log }) }
 end
 
@@ -172,7 +173,7 @@ local function selectTrip(shell, board, claimant)
         if held(job, claimant) then
             shell.world = shell.world or world(shell)
             trip = { job = job, epoch = job.claimEpoch, claimant = claimant, carried = 0, capacity = 0,
-                now = 0, sample = 0, refresh = 0 }
+                now = 0, sample = 0, refresh = 0, size = shell.vehicle or DEFAULT_SIZE, refused = {} }
             shell.trip = trip
             return trip
         end
@@ -227,7 +228,7 @@ local function resolve(shell, trip)
     end
     if trip.drive then
         Drive.stop(trip.drive)
-        trip.drive = nil
+        trip.drive, trip.oldWorld = nil, nil
     end
     trip.places = nil
     if not source or not destination then
@@ -248,12 +249,32 @@ local function reachable(game, position, place, kind, cargo)
     return { name = place.name, stock = index and Cargo.stock(station, index) }
 end
 
-local function sample(shell, trip, board, position)
+local function sampleSize(shell, trip, vehicle)
+    if shell.vehicle then return end -- Explicit fixed clearance supplied by the caller.
+    local same = rawequal(shell.last.vehicle, vehicle)
+    if not same then
+        shell.last.vehicle, shell.sizeWarned = vehicle, false
+    end
+    local size, reason = Cargo.vehicleSize(vehicle, FRAME.metresPerUnit)
+    if not size then
+        if not reason and same and trip.hasSize then return end
+        if not shell.sizeWarned then
+            log(shell, string.format("vehicle size unavailable, using %g m wide and %g m high",
+                DEFAULT_SIZE.width, DEFAULT_SIZE.height))
+            shell.sizeWarned = true
+        end
+    end
+    trip.size, trip.hasSize = size or DEFAULT_SIZE, size ~= nil
+    if trip.drive then assert(Drive.resize(trip.drive, trip.size)) end
+end
+
+local function sample(shell, trip, board, position, scheduled)
     trip.sample = trip.now + 0.5
     local ok, vehicle = pcall(shell.engine.vehicle)
     if ok and vehicle == nil then
         return
     end
+    if scheduled and ok then sampleSize(shell, trip, vehicle) end
     local read, game = pcall(shell.engine.cargo)
     local cargo = ok and read and game and Cargo.carried(vehicle, game, trip.cargo)
     if cargo then
@@ -279,7 +300,7 @@ local function observe(shell, trip, board)
         return nil, "fae_drive_no_position"
     end
     if due(trip, trip.sample) then
-        sample(shell, trip, board, position)
+        sample(shell, trip, board, position, true)
         if trip.job.state == "finished" then
             return nil
         end
@@ -310,11 +331,13 @@ local function advance(shell, trip, board, seconds)
     if not trip.drive then
         local job = trip.job
         local guided = { id = job.id, cargo = trip.cargo, quantity = job.quantity, delivered = job.delivered }
-        trip.drive, reason = Drive.start(shell.world, guided, trip.places, seen, shell.vehicle)
+        trip.drive, reason = Drive.start(shell.world, guided, trip.places, seen, trip.size)
         if not trip.drive then
             return nil, reason
         end
         seconds = 0
+    elseif trip.drive.world.graph ~= shell.world.graph then
+        assert(Drive.rebase(trip.drive, shell.world))
     end
     local report, updateReason = Drive.update(trip.drive, seen, seconds)
     releaseOldWorld(trip)
@@ -323,6 +346,16 @@ end
 
 --- Update the marker only when the station identity, name or position changes.
 local function show(shell, trip, report)
+    if report.legLine then log(shell, report.legLine) end
+    if report.status == "no_route" then
+        local size = trip.drive.vehicle
+        local heights = trip.refused[size.width] or {}
+        if not heights[size.height] then
+            trip.refused[size.width], heights[size.height] = heights, true
+            log(shell, string.format("no road route for a vehicle %.1f m wide and %.1f m high",
+                size.width, size.height))
+        end
+    end
     if trip.phase ~= report.phase then
         trip.phase = report.phase
         log(shell, string.format("guidance %s %s, %.0f m", report.phase, report.place, report.metres))

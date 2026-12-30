@@ -278,6 +278,70 @@ case("only eight components in combined offset order reach the planner", functio
     equal(calls[16], "road8B", "eighth last")
 end)
 
+case("straight and detour legs include the arrival step and reset between stations", function()
+    local world = lanes({ { "in", 0, 0, 200 }, { "out", 0, 200, 400, nil, nil, "inB" } })
+    local pair = { source = station("s", "Farm Silo", 200, 0), destination = station("d", "Mill", 400, 0) }
+    local drive = assert(Drive.start(world, JOB, pair, seen(20, 0), CAR))
+    for _, x in ipairs({ 70, 120 }) do -- bound: two 50 m steps
+        equal(step(drive, seen(x, 0)).legLine, nil, "no early log")
+    end
+    equal(step(drive, seen(160, 0)).legLine, "leg to Farm Silo: planned 180 m, driven 140 m", "straight")
+    equal(step(drive, seen(200, 0)).legLine, nil, "no repeat while loading")
+    local delivery = step(drive, seen(200, 0, 100))
+    equal(delivery.metres, 200, "new plan")
+    step(drive, seen(230, 40, 100))
+    step(drive, seen(260, 0, 100))
+    step(drive, seen(310, 0, 100))
+    step(drive, seen(350, 0, 100))
+    equal(step(drive, seen(380, 0, 100)).legLine, "leg to Mill: planned 200 m, driven 220 m", "detour")
+    equal(step(drive, seen(390, 0, 100)).legLine, nil, "no repeat while unloading")
+end)
+
+case("a sixty metre jump is omitted and subsequent driving still counts", function()
+    local drive = start()
+    step(drive, seen(70, 0))
+    step(drive, seen(130, 0))
+    equal(step(drive, seen(170, 0)).legLine,
+        "leg to Farm: planned 190 m, driven 90 m, incomplete", "jump excluded")
+end)
+
+case("a roadless leg logs only driven metres even after a failed retry", function()
+    local drive = start(seen(110, 10), emptyMap())
+    step(drive, seen(150, 10), 5)
+    equal(step(drive, seen(160, 10)).legLine, "leg to Farm: no road route, driven 50 m", "direct")
+    equal(step(start(seen(180, 10)), seen(185, 10)).legLine, nil, "already at station")
+end)
+
+case("road edits count replans without replacing the first planned distance", function()
+    local world = lanes({ { "road", 0, 0, 400 } })
+    local drive = pickup(world, seen(260, 0))
+    step(drive, seen(300, 0))
+    assert(Roads.closeEdge(world.graph, "road"))
+    assert(Drive.rebase(drive, lanes({ { "new", 0, 0, 400, 800 } })))
+    local first = step(drive, seen(330, 0))
+    equal(first.metres, 140, "changed distance")
+    assert(Roads.closeEdge(drive.world.graph, "new"))
+    assert(Drive.rebase(drive, lanes({ { "again", 0, 0, 400 } })))
+    equal(step(drive, seen(360, 0)).legLine,
+        "leg to Silo: planned 140 m, driven 100 m, replanned 2 times", "original plan")
+end)
+
+case("height changes survive retargeting and preserve the original leg", function()
+    local drive = start(seen(110, 0))
+    local first = drive.guidance
+    refused("fae_drive_no_route", Drive.resize(drive, { width = 2, height = 0 }))
+    equal(drive.guidance, first, "invalid dimensions cannot clear a plan")
+    local size = { width = 2, height = 5.01 }
+    assert(Drive.resize(drive, size))
+    size.height = 3
+    equal(step(drive, seen(150, 0)).status, "no_route", "height alone invalidates plan")
+    equal(step(drive, seen(170, 0)).legLine,
+        "leg to Farm: planned 100 m, driven 60 m, replanned 1 time", "first plan and both steps")
+    equal(step(drive, seen(200, 0, 100)).status, "no_route", "new leg keeps height")
+    assert(Drive.resize(drive, CAR))
+    equal(step(drive, seen(200, 0, 100)).status, "driving", "smaller vehicle clears retry")
+end)
+
 case("full trip counts road and final metres then loads unloads and finishes", function()
     local drive = start()
     local first = step(drive, seen(20, 0))
@@ -708,6 +772,7 @@ case("plain tables required at public boundaries and inside snapshots", function
         goal = { tables = { 1, 2, 3, 4 }, world, pair.source, sample.position, CAR },
         start = { tables = { 1, 2, 3, 4, 5 }, world, JOB, pair, sample, CAR },
         update = { tables = { 1, 2 }, drive, sample, 1 },
+        resize = { tables = { 1, 2 }, drive, CAR },
         rebase = { tables = { 1, 2 }, drive, world },
         stop = { tables = { 1 }, drive },
         lines = { tables = { 1 }, report, translate },

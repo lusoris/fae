@@ -341,9 +341,29 @@ because the ledger holds one cargo name per job (`lua/fae/Receipts.lua`).
   `lua/fae/RoadGraph.lua`; `50` m grid cells (`CELL = 50` in
   `lua/fae/DriveShell.lua`), up to `4,096` polyline points per edge
   (`Guidance.MAX_SHAPE_POINTS`) and `262,144` grid entries
-  (`Guidance.MAX_INDEX_CELLS`) in `lua/fae/Guidance.lua`; route clearance check
-  `width = 3` m and `height = 4` m (`DriveShell.new` in
-  `lua/fae/DriveShell.lua`).
+  (`Guidance.MAX_INDEX_CELLS`) in `lua/fae/Guidance.lua`.
+- **Vehicle clearance.** Every 0.5 seconds, `DriveShell` samples the guided
+  vehicle, including attached tools. `GameCargo.vehicleSize` reads width and
+  height from the first and fifth results of `AIDrivable:getAIAgentSize()`.
+  The unit is undocumented. FAE treats both values as game units and applies
+  the same `metresPerUnit` scale as for positions. A missing or failed method,
+  a non-finite or non-positive dimension, or an absent first reading gives a
+  fallback of 3 m wide and 4 m high. During a gap on foot or a temporary
+  lack of an AI agent, FAE keeps the last size for that vehicle on this trip.
+  An edge at the exact limit is usable. If either dimension changes by at
+  least 0.05 m from the size used to plan, `JobDrive.resize` discards the old
+  route. Guidance replans with the new size and keeps the job, phase and
+  cargo amounts. If no road route fits, the distance and direct pointer
+  still lead to the station.
+- **Leg distances.** For both players and helpers, `JobDrive` keeps the
+  first guidance distance for each trip to pick up or deliver cargo.
+  The log gives this distance in whole metres before display rounding.
+  If the leg starts without a road plan, the log says `no road route`.
+  FAE sums horizontal steps between observations through arrival within
+  40 m of the station. A step over 50 m is skipped and adds `, incomplete`
+  to the line. Forced replans and successful retries add a count such as
+  `, replanned 2 times`. Repeated failed retries do not add to the count.
+  These measurements appear only in the log and stay out of the board file.
 - **Road snap, corridor and arrival:** `REACH = 250.0` m
   (`lua/fae/JobDrive.lua`) from a station to an open road edge (and for driver
   lookup in `JobDrive.goal` and `planLeg` retargets);
@@ -1018,6 +1038,10 @@ cannot start a forged log line.
 | `FAE: using direct guidance: <reason>` | Road spline import failed with no road network loaded yet; guidance uses direct bearings on an empty road graph (logged once per distinct reason, `lua/fae/DriveShell.lua`). |
 | `FAE: road import failed, keeping current roads: <reason>` | A `10` s or post-idle road spline refresh failed while a road network was already loaded; guidance keeps the current road network (logged once per distinct reason, `lua/fae/DriveShell.lua`). |
 | `FAE: guidance <phase> <place>, <metres> m` | Guidance entered a new phase for `<place>` (`lua/fae/DriveShell.lua`). |
+| `FAE: vehicle size unavailable, using 3 m wide and 4 m high` | FAE logs this once until the vehicle changes. |
+| `FAE: no road route for a vehicle 6.4 m wide and 3.9 m high` | FAE logs the size once per size and trip. |
+| `FAE: leg to Farm Silo: planned 702 m, driven 731 m` | FAE logs the first plan and measured distance on arrival. |
+| `FAE: leg to Farm Silo: no road route, driven 731 m` | The leg began with direct guidance alone. |
 | `FAE: PlaceableHotspot.setPlaceable is missing in this game version, the guidance marker is off` | No owner setter. |
 | `FAE: PlaceableHotspot.TYPE.EXCLAMATION_MARK is missing in this game version, the guidance marker is off` | No type. |
 | `FAE: PlaceableHotspot.icon is missing in this game version, the guidance marker is off` | No full-size icon. |
