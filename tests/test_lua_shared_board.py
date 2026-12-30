@@ -21,6 +21,19 @@ DEFECTS = (
      "handback makes an open job stale even in the same state"),
     ("holder ignored", "if held and job.claimant ~= claimant", "if false",
      "foreign holder takes precedence even with the current epoch"),
+    ("confirmation removed", "if custody.observedEpoch > 0 and not custody.current then", "if false then",
+     "start keeps counted cargo across claims and reload until unload finishes"),
+    ("unobserved custody confirmed", "custody.observedEpoch > 0 and ", "",
+     "start leaves unrecorded custody at epoch zero"),
+    ("current custody confirmed", " and not custody.current", "",
+     "start skips recording current custody"),
+    ("amounts cleared", "Board.recordCustody(board, id, claimant, epoch, custody)",
+     "Board.recordCustody(board, id, claimant, epoch, { loaded = 0, delivered = 0 })",
+     "start keeps counted cargo across claims and reload until unload finishes"),
+    ("active custody confirmed", 'action == "start" and job.state == Lifecycle.CLAIMED', 'action == "start"',
+     "start on an active handoff cannot change custody"),
+    ("confirmation refusal ignored", "if not ok then return nil, problem end", "",
+     "refused starts leave old custody and revision untouched"),
     ("revision on refusal", "if not result then return nil, reason", "if not result then SharedBoard.touch(shared) "
      "return nil, reason", "VS08 first of two claimants wins in either order"),
     ("no revision on success", "SharedBoard.touch(shared)\n    return true", "return true",
@@ -54,7 +67,7 @@ class SharedBoardSpecTest(lua_spec.LuaSpecCase):
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "shared_board_spec.lua"
     MODULES = (SOURCE / "JobLifecycle.lua", SOURCE / "JobBoard.lua", SOURCE / "Receipts.lua",
-               SOURCE / "BoardSave.lua", SHARED)
+               SOURCE / "BoardSave.lua", SHARED, SOURCE / "Haul.lua")
     MUTATED = SHARED
     MUTANTS = tuple((name, old, new) for name, old, new, _ in DEFECTS)  # bound: declared defects
     MUTANT_CASES = {name: case for name, _, _, case in DEFECTS}  # bound: declared defects

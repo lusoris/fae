@@ -96,9 +96,18 @@ is created.
 
 The underlying `JobLifecycle` (`lua/fae/JobLifecycle.lua`) and `JobBoard`
 (`lua/fae/JobBoard.lua`) modules also implement `cancel`, `handOff` between
-claimants, `releaseClaimant`, and cargo custody tracking (`recordCustody`,
-where `start` refuses a job whose custody was recorded under an earlier claim
-until fresh custody is recorded). `BoardView` (`lua/fae/BoardView.lua`) uses
+claimants, `releaseClaimant`, and cargo custody tracking. `JobLifecycle.start`
+requires custody to be unrecorded or recorded under the current claim.
+
+Pressing **Start** on a claimed job confirms that any cargo recorded under
+an earlier claim is unchanged. After checking the claimant, state and claim
+epoch, `SharedBoard` (`lua/fae/SharedBoard.lua`) calls `recordCustody` with
+the same `loaded`, `delivered` and `carrier` under the current claim before
+calling `start`. A refusal from `recordCustody` leaves the job unchanged.
+The board skips this write when custody is already current or was never
+recorded (`custodyEpoch = 0`).
+
+`BoardView` (`lua/fae/BoardView.lua`) uses
 local claimant `"player"` (`you` / `du`), translates any `"helper:*"` claimant
 to `helper` / `Helfer`, displays any other claimant by name, and binds no key
 to `cancel`. A joined client's view does not know which `"player:<serial>"`
@@ -451,6 +460,11 @@ after a hand back and a new claim with cargo still aboard) records custody
 under the present claim and starts the job first, so an `unload` that
 completes it also finishes it; a counted `giveBack` records custody and leaves
 the job `claimed` (`lua/fae/Haul.lua`).
+
+After a new claim, **Start** can confirm the previous cargo amounts and
+carrier even when neither station resolves. This confirmation writes no
+receipt and counts no litres. A later counted unload uses the existing
+ledger balance and can finish the job as usual.
 
 ### Partial unload and repeat trips
 
@@ -943,10 +957,9 @@ game’s key help:
    - `The job has changed. Look again and retry`
    - `This job is no longer on the board`
    - `Invalid job board message`
-   - Or a direct refusal string from `JobBoard` / `JobLifecycle` if a saved
-     record carries another claimant or stale custody, a job has exhausted
-     its claim counter, or clearing finished jobs would exceed the limit of
-     4,096 retained IDs.
+   - Or a direct refusal string from `JobBoard` / `JobLifecycle` if a job
+     has exhausted its claim counter or clearing finished jobs would exceed
+     the limit of 4,096 retained IDs.
 4. **Hint line:**
    `Ctrl+Up/Down select, Return next step, Backspace hand back, N add, Delete clear`.
 

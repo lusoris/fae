@@ -7,6 +7,7 @@ local Board = dofile(arg[2])
 local Receipts = dofile(arg[3])
 local Save = dofile(arg[4])
 local Shared = dofile(arg[5])
+local Haul = dofile(arg[6])
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
 local case, equal, refused = Spec.case, Spec.expectEqual, Spec.expectRefused
 local empty = assert(Receipts.new("fae"))
@@ -120,6 +121,144 @@ case("handback makes an open job stale even in the same state", function()
     equal(job.state, "open", "returned")
     equal(s.revision, 3, "two actions")
     denied(s, "B", old, changed)
+end)
+
+local function sample(haul, board, job, litres, station)
+    Haul.observe(haul, board, job, {
+        carrier = "truck", chain = "truck", litres = litres,
+        source = station == job.source and { name = station } or nil,
+        destination = station == job.destination and { name = station } or nil,
+    }, 0.5)
+end
+
+local function reclaim(loaded, delivered, holder)
+    local s, job = fixture()
+    local haul = Haul.new(assert(Receipts.new("fae")), { log = function() end })
+    apply(s, "A", job, "claim")
+    sample(haul, s.board, job, 0, job.source)
+    sample(haul, s.board, job, loaded, job.source)
+    Haul.flush(haul, s.board, job)
+    if delivered > 0 then
+        sample(haul, s.board, job, loaded - delivered, job.destination)
+        Haul.flush(haul, s.board, job)
+    end
+    equal(job.state, "active", "counted load")
+    equal(job.delivered, delivered, "counted delivery")
+    apply(s, "A", job, "handBack")
+    apply(s, holder, job, "claim")
+    equal(job.custodyEpoch, 1, "previous observation")
+    equal(job.claimEpoch, 2, "new claim")
+    return s, job, haul
+end
+
+local function reload(board, ledger)
+    local values = {}
+    local function set(path, value) values[path] = value end
+    local function get(path) return values[path] end
+    assert(Save.write(board, { setInt = set, setString = set }, ledger))
+    local stored, receipts = Save.read({ getInt = get, getString = get })
+    assert(stored, receipts)
+    assert(Save.matches(board, stored, ledger, receipts))
+    return stored, receipts
+end
+
+case("start keeps counted cargo across claims and reload until unload finishes", function()
+    local s, job, haul = reclaim(100, 0, "B")
+    apply(s, "B", job, "start")
+    equal(job.state, "active", "started")
+    local seen = assert(Board.custody(s.board, job.id))
+    equal(seen.loaded, 100, "still aboard")
+    equal(seen.delivered, 0, "nothing delivered")
+    equal(seen.carrier, "truck", "same carrier")
+    equal(seen.current, true, "current custody")
+    equal(seen.observedEpoch, 2, "new observation")
+    local board, ledger = reload(s.board, haul.ledger)
+    job = assert(Board.get(board, job.id))
+    haul = Haul.new(ledger, { log = function() end })
+    sample(haul, board, job, 100, job.destination)
+    sample(haul, board, job, 0, job.destination)
+    Haul.flush(haul, board, job)
+    equal(job.state, "finished", "counted unload")
+    equal(job.delivered, 100, "delivery")
+    equal(job.loaded, 0, "empty")
+    local rows = assert(Receipts.list(ledger))
+    equal(#rows, 2, "only load and unload")
+    equal(rows[1].epoch, 1, "original load")
+    equal(rows[2].epoch, 2, "new unload")
+    local totals = assert(Receipts.totals(ledger, job.id))
+    equal(totals.loaded, 100, "loaded once")
+    equal(totals.delivered, 100, "delivered once")
+    equal(totals.onCarrier, 0, "balance")
+    reload(board, ledger)
+end)
+
+case("start preserves partial delivery with no carrier through manual finish", function()
+    local s, job, haul = reclaim(40, 40, "B")
+    apply(s, "B", job, "start")
+    equal(job.state, "active", "started")
+    equal(job.loaded, 0, "empty")
+    equal(job.carrier, nil, "no carrier")
+    equal(job.custodyEpoch, 2, "current observation")
+    apply(s, "B", job, "finish")
+    equal(job.state, "finished", "manual finish")
+    equal(job.delivered, 40, "delivery retained")
+    equal(#Receipts.list(haul.ledger), 2, "no new receipt")
+end)
+
+case("start and finish work without either station after reclaim", function()
+    local s, job, haul = reclaim(80, 20, "A")
+    sample(haul, s.board, job, 60)
+    apply(s, "A", job, "start")
+    sample(haul, s.board, job, 0)
+    Haul.flush(haul, s.board, job)
+    apply(s, "A", job, "finish")
+    equal(job.state, "finished", "manual finish")
+    equal(job.loaded, 60, "last counted load")
+    equal(job.delivered, 20, "last counted delivery")
+    equal(#Receipts.list(haul.ledger), 2, "unresolved transfer not counted")
+end)
+
+local function withCustodyRefused(check, ...)
+    local record = Board.recordCustody
+    Board.recordCustody = function() return nil, "custody refused" end
+    local ok, reason = pcall(check, ...)
+    Board.recordCustody = record
+    assert(ok, reason)
+end
+
+case("refused starts leave old custody and revision untouched", function()
+    local s, job = reclaim(100, 0, "B")
+    local request = assert(Shared.request(job, "start"))
+    denied(s, "A", request, taken)
+    denied(s, "B", { "start", job.id, "claimed", "1" }, changed)
+    denied(s, "B", { "start", job.id, "active", "2" }, changed)
+    withCustodyRefused(denied, s, "B", request, "custody refused")
+end)
+
+case("start skips recording current custody", function()
+    local s, job = fixture()
+    apply(s, "A", job, "claim")
+    assert(Board.recordCustody(s.board, job.id, "A", 1, { loaded = 0, delivered = 20 }))
+    withCustodyRefused(apply, s, "A", job, "start")
+    equal(job.state, "active", "started")
+    equal(job.delivered, 20, "delivery retained")
+end)
+
+case("start on an active handoff cannot change custody", function()
+    local s, job = fixture()
+    apply(s, "A", job, "claim")
+    apply(s, "A", job, "start")
+    assert(Board.recordCustody(s.board, job.id, "A", 1, { loaded = 10, delivered = 0, carrier = "truck" }))
+    assert(Board.handOff(s.board, job.id, "A", 1, "B"))
+    local _, reason = Board.start(s.board, job.id, "B", 2)
+    denied(s, "B", Shared.request(job, "start"), reason)
+end)
+
+case("start leaves unrecorded custody at epoch zero", function()
+    local s, job = fixture()
+    apply(s, "A", job, "claim")
+    apply(s, "A", job, "start")
+    equal(job.custodyEpoch, 0, "never observed")
 end)
 
 case("double click uses one epoch", function()

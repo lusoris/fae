@@ -5,6 +5,8 @@
 -- The server supplies the connection's claimant, applies each request once in arrival order and sends
 -- parts after changes and on join. Refresh tracks ordered job ids, states, claimants and epochs between
 -- calls. Use touch for other changes, leave on disconnect and reopen for player prefixes on load.
+-- On Start, the holder confirms the amounts and carrier recorded under an earlier claim. Record them
+-- under the present claim without a receipt. Leave current or never recorded custody untouched.
 -- Clients may request actions and display complete mirrors.
 -- They must never apply actions to their own copy. No game network, farm rights or client receipts here.
 -- Requests carry at most five strings of up to 256 bytes each. BoardSave writes the board with an
@@ -169,6 +171,14 @@ local function act(board, claimant, request)
     local epoch = tonumber(request[4])
     if job.state ~= request[3] or job.claimEpoch ~= epoch then return nil, "fae_shared_changed" end
     if action == "claim" then return Board.claim(board, id, claimant) end
+    if action == "start" and job.state == Lifecycle.CLAIMED then
+        local custody, reason = Board.custody(board, id)
+        if not custody then return nil, reason end
+        if custody.observedEpoch > 0 and not custody.current then
+            local ok, problem = Board.recordCustody(board, id, claimant, epoch, custody)
+            if not ok then return nil, problem end
+        end
+    end
     return Board[action](board, id, claimant, epoch)
 end
 

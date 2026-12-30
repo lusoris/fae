@@ -181,8 +181,10 @@ source station reduces your counted load again.
 If you need to put a `claimed` or `active` job aside, activate **Hand back**
 (or `Left Ctrl + Backspace` on the fallback text board). That returns the job
 to `open` with `-` as its claimant, clears guidance and the map marker, and
-keeps any receipts already recorded so you can claim the job again later. If a
-load or unload is still settling when you hand back (or press the next step),
+keeps any receipts already recorded so you can claim the job again later.
+When you press **Start** again, you take over the recorded load, carrier and
+delivered amount without counting any litres twice.
+If a load or unload is still settling when you hand back (or press the next step),
 FAE first records it as a receipt at the litres aboard at that moment, so
 cargo that went on or off in those last seconds still counts. When that receipt
 already starts or finishes the job, the button takes no further step.

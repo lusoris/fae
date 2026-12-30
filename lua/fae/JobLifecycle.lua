@@ -31,6 +31,9 @@
 -- job over from there. `custody` reports whether the observation is current.
 -- If a release or handoff leaves custody from an earlier claim, `start` refuses
 -- the job until the holder records a fresh observation with `recordCustody`.
+-- Pressing Start on the board confirms an earlier claim's observation.
+-- In that case SharedBoard records the same amounts and carrier under the
+-- present claim before calling `start`.
 -- A claimed job can start if custody was never recorded or was recorded under
 -- the present claim. How the game reports loaded and delivered amounts, and
 -- in which unit, waits for the P01 probe.
