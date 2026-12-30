@@ -786,48 +786,16 @@
   color: #0b1020;
 }
 
-.md-typeset .vx-hero__command {
+.md-typeset .fae-tractor {
   align-self: center;
+  display: block;
   min-width: 0;
 }
 
-.md-typeset .vx-hero__command > p {
-  color: var(--vx-hero-fg-2);
-  font-size: var(--vx-text-small);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  margin: 0 0 var(--vx-space-2);
-  text-transform: uppercase;
-}
-
-.md-typeset .vx-hero .highlight pre {
-  font-size: 0.92em;
-}
-
-.md-typeset .vx-hero .highlight pre > code {
-  background-color: #070b16;
-  border-color: var(--vx-ink-line);
-  color: #e2e8f0;
-}
-
-.md-typeset .vx-hero .highlight {
-  --md-code-hl-name-color: #e2e8f0;
-  --md-code-hl-operator-color: #a9b4c7;
-  --md-code-hl-punctuation-color: #a9b4c7;
-  --md-code-hl-string-color: #6ee7b7;
-  --md-code-hl-number-color: #fca5a5;
-  --md-code-hl-keyword-color: #93c5fd;
-  --md-code-hl-variable-color: #fdba74;
-  --md-code-hl-comment-color: #8f9cb4;
-  --md-code-hl-function-color: #d8b4fe;
-  --md-code-hl-constant-color: #c4b5fd;
-  --md-code-hl-special-color: #f9a8d4;
-  --md-code-hl-generic-color: #a9b4c7;
-}
-
-.md-typeset .vx-hero .md-code__button,
-.md-typeset .vx-hero .md-clipboard {
-  color: #a9b4c7;
+.md-typeset .fae-tractor img {
+  display: block;
+  height: auto;
+  width: 100%;
 }
 
 .md-typeset .vx-section-label {
