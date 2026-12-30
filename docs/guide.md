@@ -236,13 +236,17 @@ FAE remembers which trailers gained cargo for the job. You can uncouple
 a trailer and bring it back with another tractor, hand back the job and
 claim it again, or let a helper take over. Unloading the same crop from
 a replacement trailer that was loaded elsewhere does not count.
+Cargo you move from one of your trailers to another does not count either:
+the credit stays with the trailer that was loaded for the job.
 
 The save keeps receipts but loses the link to individual vehicles.
 After loading a save, FAE waits for the first reading with that crop
 aboard. It assigns the recorded balance once, in vehicle ID order,
 up to the litres each holds. A replacement trailer can inherit credit
-at that point. Bring the original trailers first. This tracking has
-not been tried in the game yet.
+at that point. Bring the original trailers first. If another vehicle with
+that crop is read first, the original trailer has no credit left and its
+unload shows `Transfer not counted`. This tracking has not been tried in
+the game yet.
 
 When you unload more than 1 litre within 60 metres of the destination and the
 reading settles for 2 seconds (or you leave 60 metres), FAE records an unload
