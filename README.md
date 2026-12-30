@@ -7,6 +7,11 @@ FAE is a free Farming Simulator 25 mod that gives you a job board for your trans
 [![Code scanning](https://github.com/lusoris/fae/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/lusoris/fae/actions/workflows/codeql.yml)
 [![REUSE](https://github.com/lusoris/fae/actions/workflows/reuse.yml/badge.svg?branch=main)](https://github.com/lusoris/fae/actions/workflows/reuse.yml)
 
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/assets/readme-phone.svg">
+  <img src="docs/assets/readme.svg" width="100%" alt="fae — work in the field, game first. A red tractor crosses from pixel art into a wheat field.">
+</picture>
+
 **[Player site](https://lusoris.github.io/fae/)** · [Installation](docs/install.md) · [Controls](docs/guide.md) · [Roadmap](docs/roadmap.md)
 
 Haul wheat from the silo to the mill, save halfway through the trip and pick up where you left off. You drive and mark each delivery complete. The board keeps the list with your save.
