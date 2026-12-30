@@ -450,6 +450,7 @@ class JobDriveSpecTest(lua_spec.Lua54SpecCase):
     MUTANT_CASES = {name: case for name, _, _, case in DEFECTS}  # bound: DEFECTS
 
     def test_delivery_and_turn_texts(self) -> None:
+        """The delivery, unloading and turn-around lines read as agreed in English and German."""
         root = ET.parse(lua_spec.ROOT / "mod" / "modDesc.xml")
         texts = (
             ("to_destination", "Deliver to %s · %s · %s l aboard", "Liefern an %s · %s · %s l geladen"),
