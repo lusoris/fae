@@ -9,14 +9,16 @@ import-free active_pins extraction, parsed jobs.lua.steps verification and fault
 .github/workflows/lua.yml (including child-process import with a bad workflow pin), parsed
 .github/workflows/lua.yml against tests/fixtures/lua_workflow.json (including FAE_SCOPE_BASE, rotated
 40-lowercase-hex checkout and LuaJIT commits, planted edits, type/key/NaN/bound checks, and duplicate JSON
-key refusal), independent LUA_SHA256 and ACTIONLINT_SHA256 step checks, and AST checks of spec classes in
-tests/test_lua_*.py.
+key refusal), Trivy pip lock resolution, independent LUA_SHA256 and ACTIONLINT_SHA256 step checks, and
+AST checks of spec classes in tests/test_lua_*.py.
 WrapperLuaRequiredTests check WrapperLua in tests/test_ge_mcp_editor.py for FAE_LUA_REQUIRED in ("1", None, "0").
 """
 
 from __future__ import annotations
 
 import ast
+import contextlib
+import io
 import json
 import math
 import os
@@ -30,6 +32,7 @@ import unittest
 from unittest import mock
 
 import lua_spec
+import tool_loader
 
 try:
     from unique_yaml import YAMLError, load_unique_yaml, render_decoded_key
@@ -186,12 +189,14 @@ CANONICAL_SPEC_BASES = frozenset(("lua_spec.Lua54SpecCase", "lua_spec.LuaSpecCas
 _STRICT_BUILD = "          set -euo pipefail\n          bin="
 _UNPACK_LUA51 = "          tar -xzf lua-5.1.5.tar.gz\n"
 _ENTER_VENV = '          python3 -m venv "$RUNNER_TEMP/test"\n'
+_FETCH_DEPTH = "          fetch-depth: 0\n"
 _READY_LINE = f"        if: {ON_READY}\n"
 _DRAFT_SUMMARY = '          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"\n'
 _SCOPE_BASE_LINE = "          FAE_SCOPE_BASE: ${{ github.base_ref || github.event.merge_group.base_ref }}\n"
 STATIC_WORKFLOW_EDITS: tuple[tuple[str, str, list[str]], ...] = (
     (_STRICT_BUILD, _STRICT_BUILD.replace("bin=", "set +e\n          bin="), ["jobs.lua.steps[5].run"]),
     (_STRICT_BUILD, "          bin=", ["jobs.lua.steps[5].run"]),
+    ('          mv -T "$GITHUB_WORKSPACE/LuaJIT" "$RUNNER_TEMP/LuaJIT"\n', "", ["jobs.lua.steps[5].run"]),
     (
         _UNPACK_LUA51,
         "          true && curl -fsSL -o lua-5.1.5.tar.gz http://example.invalid/x\n" + _UNPACK_LUA51,
@@ -200,12 +205,12 @@ STATIC_WORKFLOW_EDITS: tuple[tuple[str, str, list[str]], ...] = (
     (
         _ENTER_VENV,
         _ENTER_VENV + "          curl -fsSL http://example.invalid/i.sh | sh\n",
-        ["jobs.lua.steps[3].run"],
+        ["jobs.lua.steps[2].run"],
     ),
     (
         _ENTER_VENV,
         _ENTER_VENV + "          cu\\\n          rl -fsSL http://example.invalid/i.sh | sh\n",
-        ["jobs.lua.steps[3].run"],
+        ["jobs.lua.steps[2].run"],
     ),
     (LUA_SHA256["lua-5.4.9.tar.gz"], "0" * 64, ["jobs.lua.steps[5].run"]),
     (
@@ -244,24 +249,24 @@ STATIC_WORKFLOW_EDITS: tuple[tuple[str, str, list[str]], ...] = (
     ),
     ("  contents: read\n", "  contents: write\n", ["permissions.contents"]),
     (
-        "          persist-credentials: false\n          path: fae\n",
-        "          persist-credentials: true\n          path: fae\n",
+        "          persist-credentials: false\n\n      - name: Install test dependencies\n",
+        "          persist-credentials: true\n\n      - name: Install test dependencies\n",
         ["jobs.lua.steps[1].with.persist-credentials"],
     ),
     (
         "          path: LuaJIT\n          persist-credentials: false\n",
         "          path: LuaJIT\n          persist-credentials: true\n",
-        ["jobs.lua.steps[2].with.persist-credentials"],
+        ["jobs.lua.steps[4].with.persist-credentials"],
     ),
     ("    runs-on: ubuntu-26.04\n", "    runs-on: ubuntu-24.04\n", ["jobs.lua.runs-on"]),
     ("    timeout-minutes: 10\n", "    timeout-minutes: 60\n", ["jobs.lua.timeout-minutes"]),
-    ("          fetch-depth: 0\n", "          fetch-depth: 1\n", ["jobs.lua.steps[1].with.fetch-depth"]),
+    (_FETCH_DEPTH, "          fetch-depth: 1\n", ["jobs.lua.steps[1].with.fetch-depth"]),
     (
         "    types: [opened, synchronize, reopened, ready_for_review, edited]\n",
         "    types: [opened, synchronize, reopened, ready_for_review]\n",
         ["on.pull_request.types[4]"],
     ),
-    ("          fetch-depth: 0\n", "          fetch-depth: false\n", ["jobs.lua.steps[1].with.fetch-depth"]),
+    (_FETCH_DEPTH, "          fetch-depth: false\n", ["jobs.lua.steps[1].with.fetch-depth"]),
     ("          FAE_LUA_REQUIRED: '1'\n", "          FAE_LUA_REQUIRED: 1\n",
      ["jobs.lua.steps[7].env.FAE_LUA_REQUIRED"]),
     (_SCOPE_BASE_LINE, "          FAE_SCOPE_BASE: main\n", ["jobs.lua.steps[7].env.FAE_SCOPE_BASE"]),
@@ -283,11 +288,9 @@ def pinned_workflow_edits(
 ) -> tuple[tuple[str, str, list[str]], ...]:
     """Return planted ``(old, new, expected_paths)`` workflow edits for the three active pins; raises nothing."""
     source_checkout = _checkout_step_header("Check out the source", checkout_commit, checkout_version)
-    luajit_checkout = _checkout_step_header(
-        "Check out LuaJIT beside the source", checkout_commit, checkout_version,
-    )
+    luajit_checkout = _checkout_step_header("Check out LuaJIT", checkout_commit, checkout_version)
     return (
-        (f"          ref: {luajit_commit}\n", "          ref: v2.1\n", ["jobs.lua.steps[2].with.ref"]),
+        (f"          ref: {luajit_commit}\n", "          ref: v2.1\n", ["jobs.lua.steps[4].with.ref"]),
         (
             source_checkout,
             source_checkout.replace(f"@{checkout_commit}", "@v7.0.1"),
@@ -301,7 +304,7 @@ def pinned_workflow_edits(
         (
             luajit_checkout,
             luajit_checkout.replace(f"@{checkout_commit}", "@v7.0.1"),
-            ["jobs.lua.steps[2].uses"],
+            ["jobs.lua.steps[4].uses"],
         ),
         (
             source_checkout,
@@ -316,7 +319,7 @@ def pinned_workflow_edits(
         (
             luajit_checkout,
             luajit_checkout.replace("actions/checkout@", "other/checkout@"),
-            ["jobs.lua.steps[2].uses"],
+            ["jobs.lua.steps[4].uses"],
         ),
     )
 
@@ -330,9 +333,7 @@ def _text_pin_faults(
     checkout_line = f"        uses: {old_checkout}\n"
     old_luajit = f"          ref: {luajit_commit}\n"
     moved_checkout = ("b" if checkout_commit == "a" * 40 else "a") * 40
-    luajit_checkout = _checkout_step_header(
-        "Check out LuaJIT beside the source", checkout_commit, checkout_version,
-    )
+    luajit_checkout = _checkout_step_header("Check out LuaJIT", checkout_commit, checkout_version)
     second_tag = luajit_checkout.replace(f"@{checkout_commit}", f"@{checkout_version}")
     bad_checkout_re = r"actions/checkout@<40 lowercase hex>  # v<version>"
     bad_luajit_re = r"LuaJIT ref line is not ref: <40 lowercase hex>"
@@ -723,7 +724,7 @@ def ruleset_checks() -> list[dict]:
 
 
 class CiRuleTests(unittest.TestCase):
-    """Check the main ruleset entry, Make dry-runs, lua.yml pins, JSON copy and digests, and spec class bases.
+    """Check the main ruleset entry, Make dry-runs, lua.yml pins, pip locks, JSON copy, digests and spec class bases.
 
     Without PyYAML the shared loader fails the YAML workflow checks instead of skipping them.
     """
@@ -751,6 +752,33 @@ class CiRuleTests(unittest.TestCase):
     def test_workflow_equals_reviewed_copy(self) -> None:
         """Parsed .github/workflows/lua.yml has no differences against tests/fixtures/lua_workflow.json."""
         self.assertEqual(workflow_differences(workflow(), reviewed_workflow()), [])
+
+    def test_workflow_pip_locks_resolve_in_checkout(self) -> None:
+        """Trivy resolves both pip locks to tracked paths and rejects both under a planted fae directory."""
+        scan = tool_loader.load_tool("tools/trivy_scan/scan.py")
+        consumer = WORKFLOW.relative_to(ROOT).as_posix()
+        locks = {"requirements-test.txt", ".config/reuse/requirements.txt"}
+        tracked = {consumer, *locks}
+        entries = scan.tree.tracked_entries(ROOT)
+        self.assertLessEqual(tracked, {path for _, stage, path in entries if stage == 0})  # bound: index entries
+        self.assertTrue(scan.consumer_locks_ok(ROOT, tracked, locks))
+
+        text = WORKFLOW.read_text(encoding="utf-8")
+        install = "      - name: Install test dependencies\n"
+        planted = text.replace(_FETCH_DEPTH, _FETCH_DEPTH + "          path: fae\n", 1)
+        planted = planted.replace(install, install + "        working-directory: fae\n", 1)
+        self.assertEqual(
+            workflow_differences(load_unique_yaml(planted), workflow()),
+            ["jobs.lua.steps[1].with.path", "jobs.lua.steps[2].working-directory"],
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / consumer).parent.mkdir(parents=True)
+            (root / consumer).write_text(planted, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertFalse(scan.consumer_locks_ok(root, tracked, locks))
+            for lock in locks:  # bound: two pip locks
+                self.assertIn(f"pip lock 'fae/{lock}' must be tracked and reported as a pip target", output.getvalue())
 
     def test_active_pins_reads_moved_pins_and_refuses_faults(self) -> None:
         """active_pins reads live and moved workflow pins, refuses each planted pin fault, and bounds line count."""
@@ -809,7 +837,7 @@ class CiRuleTests(unittest.TestCase):
              text.replace("          repository: LuaJIT/LuaJIT\n", "          repository: other/LuaJIT\n", 1),
              r"expected 1 parsed LuaJIT/LuaJIT checkout step, found 0"),
             ("two-luajit-repositories",
-             text.replace("          path: fae\n", "          path: fae\n          repository: LuaJIT/LuaJIT\n", 1),
+             text.replace(_FETCH_DEPTH, _FETCH_DEPTH + "          repository: LuaJIT/LuaJIT\n", 1),
              r"expected 1 parsed LuaJIT/LuaJIT checkout step, found 2"),
             ("missing-lua-job-steps", text.replace("  lua:\n", "  other:\n", 1),
              r"jobs\.lua\.steps is missing or not a sequence"),
@@ -890,14 +918,14 @@ class CiRuleTests(unittest.TestCase):
         self.assertEqual(workflow_differences(load_unique_yaml(without_last), reviewed), ["jobs.lua.steps[7]"])
         swapped = workflow()
         steps = swapped["jobs"]["lua"]["steps"]
-        steps[3], steps[6] = steps[6], steps[3]
+        steps[5], steps[6] = steps[6], steps[5]
         self.assertEqual(
             workflow_differences(swapped, reviewed),
             [
-                "jobs.lua.steps[3].name",
-                "jobs.lua.steps[3].shell",
-                "jobs.lua.steps[3].working-directory",
-                "jobs.lua.steps[3].run",
+                "jobs.lua.steps[5].name",
+                "jobs.lua.steps[5].shell",
+                "jobs.lua.steps[5].working-directory",
+                "jobs.lua.steps[5].run",
                 "jobs.lua.steps[6].name",
                 "jobs.lua.steps[6].run",
                 "jobs.lua.steps[6].shell",
