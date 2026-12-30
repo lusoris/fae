@@ -2,6 +2,7 @@
 -include .config/praetor/engine.mk
 # Praetor ships one binary under two names; resolve whichever is installed.
 PRAETORCTL ?= $(shell command -v praetorctl 2>/dev/null || command -v standardsctl 2>/dev/null || echo praetorctl)
+FAE_LUA_REQUIRED ?= 1
 .PHONY: all verify-all compile-context compile-context-verify caveman-sources audit secrets build test
 
 all: build
@@ -24,7 +25,7 @@ secrets:
 	@if command -v gitleaks >/dev/null 2>&1; then $(PRAETORCTL) security secrets; else echo gitleaks is not installed, install it with mise use --global gitleaks@8.30.1 or the gitleaks v8.30.1 release archive binary - a Go-built gitleaks lacks the version stamp and shadows the pinned binary when earlier on PATH e.g. ~/go/bin >&2; exit 1; fi
 test: build
 	@python3 -I handoff/tools/run_references.py
-	@python3 -I -m unittest discover -s tests -p 'test_*.py'
+	@FAE_LUA_REQUIRED="$(FAE_LUA_REQUIRED)" python3 -I -m unittest discover -s tests -p 'test_*.py'
 
 build:
 	@python3 -I handoff/tools/verify.py
