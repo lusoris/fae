@@ -72,7 +72,7 @@ or priority logs once per name and leaves the keys registered.
 | Menu back (`Esc`, `buttonBack`) | `backButton` (`onClickBack`) | Back | Closes the menu dialog without showing a notice and sets `view.open` to `false`. |
 | Fallback Left Ctrl + Up | `FAE_BOARD_UP` | Job board: job above | Text-board fallback only: moves the selection one line up, stopping at the first job. Requires the text board to be open. |
 | Fallback Left Ctrl + Down | `FAE_BOARD_DOWN` | Job board: job below | Text-board fallback only: moves the selection one line down, stopping at the last job. Requires the text board to be open. |
-| Left Ctrl + K | `FAE_HELPER` | Helper: hand over or take back the job | When no game menu blocks toggle (`g_gui:getIsGuiVisible()` when the menu dialog is loaded), offers the player’s guided `claimed` or `active` job in the player’s occupied vehicle to AutoDrive first and the game’s `LOAD_AND_DELIVER` AI helper second, or stops a running helper and returns its claim to `"player"` (`lua/fae/FaeMod.lua`, `lua/fae/AutoShell.lua`). On a joined client, sets `fae_notice_host_only`. |
+| Left Ctrl + K | `FAE_HELPER` | Helper: hand over or take back the job | See [Hired helper](#hired-helper). |
 
 ## Job states and transitions
 
@@ -124,7 +124,7 @@ claimant is its own, so it labels no claim `you` / `du`: the host's claim shows
 as `player` and the client's own claim as its raw `player:<serial>` value,
 because no text key for another player's claim exists. `Handover`
 (`lua/fae/Handover.lua`) uses `handOff` between
-`"player"` and `"helper:autodrive"` or `"helper:native"` and calls
+`"player"` and `"helper:native"` and calls
 `releaseClaimant` on load,
 `SharedBoard` (`lua/fae/SharedBoard.lua`) calls `releaseClaimant` for departed
 or reloaded `"player:*"` clients, and `Haul` (`lua/fae/Haul.lua`) calls
@@ -151,8 +151,8 @@ accelerates or brakes any vehicle (`lua/fae/Guidance.lua`,
 clients never run guidance or place map markers (`lua/fae/FaeMod.lua`).
 
 `DriveShell` (`lua/fae/DriveShell.lua`) selects the first `claimed` or `active`
-job in board order held by the active claimant (`"helper:autodrive"` or
-`"helper:native"` while a helper trip runs, otherwise `"player"`,
+job in board order held by the active claimant
+(`"helper:native"` while a helper trip runs, otherwise `"player"`,
 `lua/fae/AutoShell.lua`). Position and
 heading come from the helper’s vehicle while a helper trip is active or still
 stopping, else the player’s occupied vehicle (`getWorldTranslation` and
@@ -184,6 +184,10 @@ right of the game’s key help list, with the top row (the notice) at y `0.95`
 drawn first in black at alpha `0.75`, `0.001` right and down, then in its own
 colour; bold and colour go back to plain white after the rows, also when a
 drawing call raises (`lua/fae/FaeMod.lua`).
+
+If `g_currentMission.aiSystem` or its `getRoadSplines` method is missing,
+`FaeMod` logs the missing name once and disables guidance for every vehicle.
+This check runs before road import.
 
 On the first guided trip on a map, `lua/fae/DriveShell.lua` imports road
 splines from `g_currentMission.aiSystem:getRoadSplines()` through
@@ -660,56 +664,21 @@ save holds 10,000 entries (`lua/fae/Receipts.lua`, `lua/fae/Haul.lua`).
 
 ## Hired helper
 
-`FAE_HELPER` (`Left Ctrl + K`) offers the guided job to AutoDrive first and the
-game’s native helper second. Press it again to take the job back.
-FAE tries the next driver only after a refused check, while the handover is
-idle and the player still holds the unfinished job at the same epoch.
-A failed start triggers cleanup and rollback.
-The last refusal or the start failure appears on screen. On a native check
-refusal, FAE appends up to 80 characters of the game's validation text to the
-translated message, stripping controls and line breaks. The board displays
-both `"helper:autodrive"` and `"helper:native"` as `helper` / `Helfer`
-(`lua/fae/FaeMod.lua`, `lua/fae/AutoShell.lua`, `lua/fae/BoardView.lua`).
-Courseplay is not supported yet: `setupAuto` in `lua/fae/FaeMod.lua` builds
-`drivers` from `AutoDriveDriver` (`"autodrive"`, when loaded) and
-`HelperDriver` (`"native"`), so FAE hands a job to AutoDrive or to the game’s
-own helper ([Issue 261](https://github.com/lusoris/fae/issues/261)).
+`FAE_HELPER` (`Left Ctrl + K`) offers the guided job to the game's own
+helper. Press it again to take the job back. When the menu dialog is loaded,
+`g_gui:getIsGuiVisible()` blocks both actions while a menu is open. `setupAuto` in
+`lua/fae/FaeMod.lua` registers only `HelperDriver` (`"native"`).
+FAE leaves AutoDrive and Courseplay alone if they are installed.
 
-### AutoDrive
-
-`lua/fae/AutoDriveDriver.lua` uses the vehicle interface of
-[AutoDrive](https://github.com/Stephan-S/FS25_AutoDrive) by Stephan and
-contributors (MIT licence, version 3.0.1.4, commit `8fc6741a4e5c`).
-Vehicles without AutoDrive go straight to the native helper without an AutoDrive
-refusal log. Other AutoDrive check refusals log once per offer. If the adapter script
-is missing, FAE logs that at setup and registers only the native driver.
-
-The adapter requires the server, an idle vehicle, the AutoDrive methods,
-a valid fill type and a positive whole trip count. For each station it picks
-the nearest marker within 40 m of the station’s AI target in the horizontal
-plane. The lower marker ID wins a tie. The two nearest markers must be
-different. AutoDrive vehicles can use direct guidance without AI road splines.
-
-After the board grants the claim, FAE disables handoff to another helper,
-selects pickup and delivery, clears both automatic targets, sets the fill type
-and selection, and requests exactly `trips` loops starting at zero completed.
-The selection setter adds missing types. FAE copies the live list before
-removing other types and checks the active type and the single remaining
-selection before calling `StartDriving`. If this fails, FAE tries to restore
-the old settings without starting the vehicle.
-It verifies activation, mode, both markers and fill type immediately. If the
-active order differs at start, FAE stops it. A later change, including marker
-rotation, blocks the trip and triggers a stop. A player stop ends the trip
-once FAE sees AutoDrive inactive. FAE leaves any subsequent run alone.
-
-FAE clears helper handoff again before stopping AutoDrive. It retries a stop
-until it can confirm inactivity. On the first inactive reading it
-tries to restore the previous mode, fill type, crop selection, loop count
-and helper handoff setting where the values still match its own writes.
-It does not restore markers, automatic targets or completed loops.
-The integration has not run in the game yet. Marker distance
-and loading order at the trigger need verification. AutoDrive may load more
-than the job still needs.
+`AutoShell` accepts an ordered list of drivers. It offers the job to the
+next driver only after a refused check, while the handover is idle and the
+player still holds the unfinished job at the same epoch. The claimant is
+`"helper:<name>"`. The board displays any helper as `helper` / `Helfer`
+(`lua/fae/AutoShell.lua`, `lua/fae/BoardView.lua`).
+A failed start triggers cleanup and rollback. The last refusal or the start
+failure appears on screen. On a native check refusal, FAE appends up to 80
+characters of the game's validation text to the translated message,
+stripping controls and line breaks.
 
 ### Helper states and lifecycle
 
@@ -721,7 +690,7 @@ than the job still needs.
   `HelperDriver.poll` (`lua/fae/HelperDriver.lua`) allows `2` s after
   `aiSystem:startJob` for initial activation before requiring the job in
   `aiSystem.activeJobs` and `vehicle:getIsAIActive() == true`. When
-  either driver reports `"ended"`, `lua/fae/AutoShell.lua` keeps
+  the driver reports `"ended"`, `lua/fae/AutoShell.lua` keeps
   reporting `"driving"` and sampling cargo for `3` s (`auto.now + 3`) before
   calling `DriveShell.flush` so a final unload (`2.0` s settle) finishes the
   job cleanly.
@@ -734,12 +703,13 @@ than the job still needs.
 
 While `auto.job` is active and the board is closed, `AutoShell.line`
 (`lua/fae/AutoShell.lua`, drawn by `lua/fae/FaeMod.lua`) shows
-`fae_auto_driving` or `fae_auto_driving_autodrive`. After a refusal, takeover
+`fae_auto_driving`. After a refusal, takeover
 or non-finishing exit, the `fae_auto_*` message remains visible for `10` s of
 tick time (`auto.now + 10`) unless a flush finished the job. At map
 load, `Handover.restore` (`lua/fae/Handover.lua`, called by
-`lua/fae/AutoShell.lua`) releases every `"helper:*"` claimant back to `open`
-(`releaseReason = "handBack"`). While either helper holds a job, clicking
+`lua/fae/AutoShell.lua`) reopens every `claimed` or `active` job held by a
+`"helper:*"` claimant, including `"helper:autodrive"` in older saves
+(`releaseReason = "handBack"`). While the helper holds a job, clicking
 **Start**, **Finish** or **Hand back** on that row as `"player"` in the board
 dialog refuses with `fae_shared_taken` (`lua/fae/SharedBoard.lua`);
 `Left Ctrl + K` takes the job back via `Handover.takeOver`.
@@ -806,7 +776,6 @@ use the translations in `mod/modDesc.xml`.
 | Key | English text | Cause |
 | --- | --- | --- |
 | `fae_auto_driving` | `Helper is driving the job` | The native helper holds the job. |
-| `fae_auto_driving_autodrive` | `AutoDrive is driving the job` | AutoDrive holds the job. |
 | `fae_auto_manual` | `You have the job again` | Shown for `10` s after `Left Ctrl + K` stops the helper and hands the claim back to `"player"` (unless the flush finished the job). |
 | `fae_auto_job` | `Claim a job on the board first` | `"player"` has no guided `claimed` or `active` job (including when guidance is off), or the job finished or changed claim during the pre-handover flush. |
 | `fae_auto_vehicle` | `Get into the vehicle first` | `"player"` holds a guided job and pressed `Left Ctrl + K` while on foot. |
@@ -887,7 +856,7 @@ client’s board message line (`lua/fae/BoardEvents.lua`, `lua/fae/FaeMod.lua`):
 
 | Key | English text | Cause |
 | --- | --- | --- |
-| `fae_shared_taken` | `Another player has this job now` | The job is `claimed` or `active` under another claimant (also shown locally when `"helper:autodrive"` or `"helper:native"` holds the job). |
+| `fae_shared_taken` | `Another player has this job now` | Another player or the helper holds the job. |
 | `fae_shared_changed` | `The job has changed. Look again and retry` | The job’s `state` or `claimEpoch` on the host differs from the client’s request (for example when another player claimed an `open` job first). |
 | `fae_shared_gone` | `This job is no longer on the board` | The requested job ID is not on the host’s board (such as after finished jobs were cleared). |
 | `fae_shared_bad` | `Invalid job board message` | Malformed request, unknown peer (before `"hello"`), `64`-client cap or `2^53 - 1` revision cap reached, client `BoardEvents.send` error, or a non-`fae_` refusal mapped for wire transport. |
@@ -1111,11 +1080,16 @@ For a job step or **Hand back**, `BoardDialog` passes the ID from the selected
 row to `FaeMod`, which finds its current position before acting. If the ID
 has disappeared, the action stops with `fae_reason_no_job` and the rows
 refresh. **Remove finished** still applies to all finished jobs.
-After a refresh, the dialog tries to follow the selected ID. If the ID
-is gone, the list keeps its own index. If the job moved and the list
-cannot select it, job steps and **Hand back** report `fae_reason_no_job`
-until a new selection. The guarded `setSelectedIndex` call is unconfirmed
-in public documentation and has not been tried in the game yet.
+On refresh the dialog tries to follow the selected ID. If the job vanished
+or the list cannot select its new row, job steps and **Hand back** refuse
+with `fae_reason_no_job` until the player selects a row or reopens the board.
+Reload callbacks do not count as player selections. An empty list resets the
+block. Clearing the selected finished job with **Remove finished** lets the
+player act on the next row, including after a client receives the new board.
+A failed `reloadData` releases the refresh guard and propagates the error.
+If rows remain, the same selection block protects them after the error.
+The guarded `setSelectedIndex` call is unconfirmed in public documentation
+and has not been tried in the game yet.
 
 ### Fallback text board (while open)
 
@@ -1226,9 +1200,8 @@ cannot start a forged log line.
 | `FAE: board refused <id>: <problem>` | Updating board custody, `start` or `finish` after a counted receipt was refused (`lua/fae/Haul.lua`). |
 | `FAE: job <id> delivered, <quantity> l` | Measured deliveries finished `<id>` and cleared guidance (`lua/fae/DriveShell.lua`). |
 | `FAE: AutoShell or HelperDriver is not loaded, the hired helper is off` | Required helper scripts were absent when setting up the board (`lua/fae/FaeMod.lua`). |
-| `FAE: AutoDriveDriver is not loaded, using the native helper only` | `AutoDriveDriver` was absent when setting up the board; only `HelperDriver` is registered (`lua/fae/FaeMod.lua`). |
 | `FAE: the hired helper is off: <reason>` | `AutoShell.new` refused setup or `Handover.restore` failed at load (`lua/fae/FaeMod.lua`). |
-| `FAE: <driver> refused: <reason>` | Once per refused check, including the last driver. See AutoDrive above. |
+| `FAE: <driver> refused: <reason>` | Once per refused check, including the last driver. |
 | `FAE: native helper delivers the cargo aboard, loading was refused: <message>` | FAE started a single delivery. |
 | `FAE: helper stop failed, retrying` | The active helper driver’s `stop` failed; `Handover` entered `stopping` and retries on each tick (`lua/fae/Handover.lua`). |
 | `FAE: the board network: <reason>` | Network event setup, transport or validation diagnostic (logged once per distinct line, `lua/fae/FaeMod.lua`, `lua/fae/BoardEvents.lua`). |

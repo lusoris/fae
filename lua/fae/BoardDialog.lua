@@ -14,12 +14,13 @@
 -- when the list holds jobs, without reloading, refreshing or changing the board. The `act`, `release` and `clear`
 -- buttons are disabled when the list holds no job. Each action click reads `jobList:getSelectedIndexInSection()` at
 -- click time. Act and release pass the displayed row's job id. Act also passes the step key stored with
--- the button caption on refresh or selection. Add and clear pass the index. The dialog
+-- the button caption on refresh or selection. Add and clear pass the index. Clear also passes the
+-- selected id and returns it for a requested removal of that finished job. The dialog
 -- refreshes after each click. No double-click handler is registered, so menu accept cannot fire twice.
 --
 -- Refresh tries to follow the selected job id. SmoothList:setSelectedIndex is unconfirmed in the public
 -- documentation and has not been tried in the game. If the job moves and the list cannot select it,
--- act and release pass nil until the player selects a row again. A vanished job leaves the list index alone.
+-- or the job vanished unexpectedly, act and release pass nil until a new selection, opening or empty list.
 --
 -- Returns the controller, or `nil` plus a reason when `engine` or `hooks` is incomplete. Loaded with `source()` this
 -- module defines the global `FaeBoardDialog`; loaded with `dofile` it also returns the table.
@@ -130,13 +131,14 @@ local function attachLifecycle(Dialog, hooks)
         bindList(self)
     end
 
+    --- Start a fresh selection even when the previous row vanished while the dialog was closed.
     function Dialog:onOpen()
         local super = Dialog:superClass()
         if super ~= nil and type(super.onOpen) == "function" then
             super.onOpen(self)
         end
         bindList(self)
-        self.selectionBlocked = false -- the player sees a fresh list on every opening
+        self.items, self.selectionBlocked, self.clearingId = {}, false, nil
         hooks.opened()
         self:refresh()
     end
@@ -176,8 +178,12 @@ local function attachLifecycle(Dialog, hooks)
     end
 end
 
---- Keep the list's index when the old id disappeared. Verify any attempted move by reading it back.
+--- Verify moves by reading the index back. A client can receive its own clear on a later refresh.
 local function restoreSelection(self, id)
+    if #self.items == 0 then
+        self.selectionBlocked, self.clearingId = false, nil
+        return
+    end
     if not id or selectedId(self) == id then return end
     local list = self.jobList
     for index, row in ipairs(self.items) do -- bound: JobBoard.MAX_JOBS rows
@@ -189,20 +195,31 @@ local function restoreSelection(self, id)
             return
         end
     end
+    self.selectionBlocked = id ~= self.clearingId
+    self.clearingId = nil
+end
+
+--- Ignore list callbacks throughout reload and any programmatic selection.
+local function reloadList(self, id)
+    self.jobList:reloadData()
+    restoreSelection(self, id)
 end
 
 --- Attach `refresh` and the four button click handlers to `Dialog`.
 local function attachActions(Dialog, hooks)
-    -- Capture the previous id before the rows and their indices change.
+    --- Capture the previous id before replacing the rows. Always release the guard before rethrowing.
     function Dialog:refresh()
         local id = selectedId(self)
         local rows = hooks.rows()
         self.items = type(rows) == "table" and rows or {}
         if self.jobList ~= nil then
             self.refreshing = true
-            self.jobList:reloadData()
-            restoreSelection(self, id)
+            local ok, problem = pcall(reloadList, self, id)
             self.refreshing = false
+            if not ok then
+                self.selectionBlocked = #self.items > 0
+                error(problem, 0)
+            end
         end
         local labels = hooks.labels(selectedIndex(self)) or {}
         setText(self.dialogTitle, hooks.title())
@@ -226,8 +243,9 @@ local function attachActions(Dialog, hooks)
         self:refresh()
     end
 
+    --- Only a deliberate clear may leave the replacement row immediately actionable.
     function Dialog:onClickClear()
-        hooks.clear(selectedIndex(self))
+        self.clearingId = hooks.clear(selectedIndex(self), selectedId(self))
         self:refresh()
     end
 end

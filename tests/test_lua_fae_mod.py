@@ -21,11 +21,20 @@ MOD = SOURCE / "FaeMod.lua"
 
 # Each mutant plants one defect in FaeMod.lua the spec must catch: (name, original text, replacement).
 MOD_MUTANTS = (
-    ("native offered first", "drivers[#drivers + 1] = HelperDriver.new(helper)",
-     "table.insert(drivers, 1, HelperDriver.new(helper))"),
-    ("native AI required for both", "    fillNative(engine, mission)\n",
-     "    fillNative(engine, mission)\n    if not engine.system then return end\n"),
-    ("log unsupported vehicle", 'if name == "autodrive" and vehicle.spec_autodrive == nil then', "if false then"),
+    ("foreign vehicle hook called", "    fillHelper(state.helper)\n",
+     "    fillHelper(state.helper)\n    local vehicle = playerVehicle()\n"
+     "    if vehicle and vehicle.spec_autodrive then vehicle.spec_autodrive:StartDriving() end\n"),
+    ("foreign driver registered", "    state.auto, state.helper = auto, helper",
+     '    auto.names[2] = "second"\n    state.auto, state.helper = auto, helper'),
+    ("road check bypassed", 'and present(ai.getRoadSplines, "g_currentMission.aiSystem.getRoadSplines", what)',
+     'and ((guidedVehicle() or {}).spec_autodrive or\n'
+     '            present(ai.getRoadSplines, "g_currentMission.aiSystem.getRoadSplines", what))'),
+    ("restore on empty board", "setupAuto(Mod.state, snapshot.board)", "setupAuto(Mod.state, JobBoard.new())"),
+    ("native refusal lost", "AutoShell.new(board, { HelperDriver.new(helper) }, { log = log })",
+     "AutoShell.new(board, { HelperDriver.new(helper) })"),
+    ("refused clear still pending", "if state.dialog then state.dialog.clearingId = nil end", ""),
+    ("client clear forgotten", 'if removed ~= nil and job and job.state == "finished" then return id end',
+     'if removed and removed > 0 and job and job.state == "finished" then return id end'),
     ("client reads the file", "if client then return ready(emptySnapshot(),",
      "if client then fileExists(FILE_NAME) return ready(emptySnapshot(),"),
     ("client saves", "if state == nil or state.client then",
@@ -362,9 +371,13 @@ MOD_MUTANTS = (
 
 # The spec case each mutant must fail, by mutant name.
 MOD_CASES = {
-    "native offered first": "AutoDrive gets the guided job before native and reopens it on load",
-    "native AI required for both": "AutoDrive can start without native AI names",
-    "log unsupported vehicle": "no AutoDrive vehicle stays quiet but missing markers log once and fall back",
+    "foreign vehicle hook called": "a vehicle with spec_autodrive uses only the native helper",
+    "foreign driver registered": "a vehicle with spec_autodrive uses only the native helper",
+    "road check bypassed": "missing road bindings disable guidance with spec_autodrive",
+    "restore on empty board": "a saved helper:autodrive job reopens without the adapter",
+    "native refusal lost": "native check refusal logs detail and displays safe text after the translation",
+    "refused clear still pending": "a client distinguishes its clear from another player's clear",
+    "client clear forgotten": "a client distinguishes its clear from another player's clear",
     "client reads the file": "client load skips files and sends hello on the first update",
     "client saves": "client save touches no files or notices and helper and guidance stay off",
     "client save changes notice": "client save touches no files or notices and helper and guidance stay off",
@@ -586,6 +599,17 @@ MOD_CASES = {
 
 # Each mutant plants one defect in BoardDialog.lua the spec must catch: (name, original text, replacement).
 DIALOG_MUTANTS = (
+    ("vanished id accepted", "self.selectionBlocked = id ~= self.clearingId", "self.selectionBlocked = false"),
+    ("own clear blocks", "self.selectionBlocked = id ~= self.clearingId", "self.selectionBlocked = true"),
+    ("old selection on open", "self.items, self.selectionBlocked, self.clearingId = {}, false, nil",
+     "self.selectionBlocked = false"),
+    ("empty stays blocked", "self.selectionBlocked, self.clearingId = false, nil", ""),
+    ("reload error leaves guard", "self.refreshing = false", "self.refreshing = not ok"),
+    ("reload error swallowed", "error(problem, 0)", "return"),
+    ("reload error exposes neighbour", "self.selectionBlocked = #self.items > 0", ""),
+    ("player selection ignored", "        self.selectionBlocked = false\n", ""),
+    ("reopening keeps block", "self.items, self.selectionBlocked, self.clearingId = {}, false, nil",
+     "self.items, self.clearingId = {}, nil"),
     ("selection not restored", "pcall(list.setSelectedIndex, list, index)", ""),
     ("selection guard missing", "if self.selectionBlocked then return nil end", ""),
     ("act by index", "hooks.act(selectedId(self),", "hooks.act(selectedIndex(self),"),
@@ -607,6 +631,15 @@ DIALOG_MUTANTS = (
 )
 
 DIALOG_CASES = {
+    "vanished id accepted": "refresh blocks the neighbour of a vanished selection",
+    "own clear blocks": "remove finished leaves the next job available",
+    "old selection on open": "opening and repopulating an empty board allow the first action",
+    "empty stays blocked": "opening and repopulating an empty board allow the first action",
+    "reload error leaves guard": "a failed reload releases the refresh guard",
+    "reload error swallowed": "a failed reload releases the refresh guard",
+    "reload error exposes neighbour": "a failed reload releases the refresh guard",
+    "player selection ignored": "refresh blocks the neighbour of a vanished selection",
+    "reopening keeps block": "refresh blocks the neighbour of a vanished selection",
     "selection not restored": "refresh follows the selected job to its new row",
     "selection guard missing": "failed selection restoration blocks actions until reselection",
     "act by index": "dialog actions follow the displayed job when an earlier row disappears",

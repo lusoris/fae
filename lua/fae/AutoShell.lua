@@ -5,7 +5,7 @@
 -- Recheck the guided claim and capacity after flushing before calculating the helper's trip count.
 -- Keep sampling for up to three seconds after the helper ends so a final transfer can settle.
 -- Refuse a missing handover sample. Only fresh capacity and counted cargo reach a driver. Untested in game.
--- Driving text uses fae_auto_driving for native and fae_auto_driving_<name> for other drivers.
+-- Every driver uses the same driving text. Claims and refusal logs identify the driver.
 -- source() defines FaeAutoShell and dofile also returns it.
 
 local Board, DriveShell, Handover = FaeJobBoard, FaeDriveShell, FaeHandover
@@ -146,7 +146,7 @@ function AutoShell.toggle(auto, shell, claimant, vehicle)
         auto.refused, auto.detail, auto.validation = false, nil, nil
         local token, reason, returned = Handover.begin(auto.handover, job.id, claimant, trip.epoch, name, plan)
         if token then
-            auto.job, auto.claimant, auto.name, auto.reason = job, token.claimant, name, nil
+            auto.job, auto.claimant, auto.reason = job, token.claimant, nil
             return true
         end
         if auto.refused and auto.log then
@@ -178,12 +178,9 @@ function AutoShell.vehicle(auto)
     return auto.vehicle
 end
 
---- Return the driving key or the latest refusal or exit key and optional player text for ten seconds.
+--- Share one driving key across drivers. Show the latest refusal or exit and optional text for ten seconds.
 function AutoShell.line(auto)
-    if auto.job then
-        local key = AUTO .. "driving"
-        return auto.name == "native" and key or key .. "_" .. auto.name
-    end
+    if auto.job then return AUTO .. "driving" end
     if auto.reason and auto.now < auto.expires - EPSILON then return auto.reason, auto.message end
     return nil
 end

@@ -186,7 +186,6 @@ LUA54_SPEC_CLASSES = (
     "RoadImportSpecTest",
 )
 LUA51_SPEC_CLASSES = (
-    "AutoDriveDriverSpecTest",
     "AutoShellSpecTest",
     "BoardEventsSpecTest",
     "DriveShellSpecTest",
