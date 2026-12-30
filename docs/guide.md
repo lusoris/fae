@@ -1,113 +1,313 @@
 # Use the FAE job board
 
-The board is a list you keep by hand while you play single player. It does not
-drive, does not check what you loaded and does not pay you.
+The board is a list of transport jobs you keep by hand in single player. For a
+claimed job, FAE displays route guidance and measures what you load and unload.
+You can also press a key to hand a guided job to AutoDrive or to the game's own
+helper. FAE never steers your vehicle in guidance, and the board does not pay
+you.
 
-See the [roadmap](roadmap.md) for the in-game test results.
+See the [roadmap](roadmap.md) for earlier test notes. Checked in FS25 1.26 on
+2026-12-29 in a single-player career: opening the dialog on foot and in a
+vehicle (`Esc` closes), the empty-board line, adding and cancelling an add,
+claiming, starting, finishing, handing back and removing finished jobs, a new
+career starting empty, reloading a saved board, two saves keeping the previous
+board, loading the previous board when the main file is missing, and refusing
+two damaged files while carrying them across a career save. Gamepad and
+steering wheel controls, multiplayer, and a save the game cannot write have not
+been checked.
 
-## Default keys
+In single-player run 5 on a normal map (FS25 1.26.0.0, 2026-12-30), the turn
+instructions followed the drive. The game's helper unloaded once and stopped
+with looping off. The job was delivered and the vehicle was free again.
+AutoDrive on a normal map and multiplayer have not been tried yet.
+Multiplayer is switched off in `modDesc.xml`, so players cannot use the shared
+board in a session yet.
 
-| Key | What it does |
+## Controls
+
+Press `Left Ctrl + J` to open the job board in the game's menu style; pressing
+`Left Ctrl + J` again does not close the dialog, and `Esc` (**Back**, menu
+back) closes it. Inside the open dialog, keyboard and mouse select rows in the
+list and trigger the five buttons along the bottom (gamepad and steering wheel
+menu buttons are expected to do the same, though not yet tried in the game):
+
+| Control | What it does |
 | --- | --- |
-| Left Ctrl + J | Open or close the board |
-| Left Ctrl + Up / Down | Choose a job |
-| Left Ctrl + N | Add a job: cargo, quantity, source, destination |
-| Left Ctrl + Enter | Next step for the chosen job: claim, start, finish |
-| Left Ctrl + Backspace | Hand the job back, so it is open again |
-| Left Ctrl + Delete | Remove all finished jobs |
+| `Left Ctrl + J` (`Job board`) | Open the board dialog when no menu is open (does not close it) |
+| List selection (mouse, arrows; gamepad or wheel D-pad / stick expected, not yet tried) | Choose a job across all rows |
+| **Claim** / **Start** / **Finish** / **Next step** (menu accept) | Advance the chosen job one step |
+| **Hand back** (menu cancel) | Return a `claimed` or `active` job to `open` |
+| **Add job** (menu activate) | Close the board, ask cargo, quantity, source and destination, then reopen |
+| **Remove finished** (`MENU_EXTRA_1`) | Remove all `finished` jobs |
+| **Back** (`Esc`, menu back) | Close the board dialog |
+| `Left Ctrl + K` (`Helper: hand over or take back the job`) | Hand your guided job in your vehicle to AutoDrive or the game's own helper, or take it back (when no menu is open) |
 
-You can change the keys, or put them on a gamepad or wheel, in the game's
-control settings. The in-game test covered adding a job and reloading the
-career. Key bindings in vehicles and on foot still need separate checks.
+For a gamepad or steering wheel, bind **Job board** once in the game's control
+settings to open the dialog; the game's own menu buttons (including menu back
+to close it) are then expected to work inside the dialog, though neither device
+has been tried in the game yet.
 
-Type quantities without a thousands separator: `18000`, not `18.000`, which is
-read as 18 (a decimal point or comma such as `12.5` or `12,5` is read as a
-decimal fraction). The first job step after adding is to claim it; all keys
-except `Left Ctrl + J` work only while the board is open.
+If the menu dialog cannot load or open in a game version, FAE logs the fallback
+in `log.txt` and uses the on-screen text board instead: there `Left Ctrl + J`
+toggles the text board open and closed (hiding any yellow on-screen notice and
+clearing any refusal message), with `Left Ctrl + Up / Down` to select,
+`Left Ctrl + N` to add, `Left Ctrl + Enter` for the next step,
+`Left Ctrl + Backspace` to hand back, and `Left Ctrl + Delete` to remove
+finished jobs.
+
+Type quantities without a thousands separator (`18000`, or a decimal fraction
+such as `12.5`, `12,5` or `0,125`). If the part before `.` or `,` is greater
+than zero, exactly three digits after it look like a thousands group. The
+board refuses these entries, including `5,000`, `05,000`, `1000,000` and
+`1.250`. Write `5000` for five thousand or `1.25` (or `1.2500`) for one and
+a quarter. The first job step after adding is to claim it.
 
 ## One job from add to clear
 
-Record a delivery of 18,000 litres of wheat from your farm silo to the bakery.
-You drive the load yourself. When you arrive, mark the job as finished on the
-board and clear the entry.
+Record a delivery of 5,000 litres of wheat from the silo to Grain Barge
+Terminal 02 on the base map Riverbend Springs. You drive the load yourself and
+clear the finished entry at the end. Station names are the names shown on the
+game map; the cargo is the name the game shows (`Wheat`) or its engine name
+(`WHEAT`).
 
 ### 1. Open the board
 
-Press `Left Ctrl + J`. The board appears on the left side of the screen:
-
-```text
-Job board - 0 jobs
-Ctrl+Up/Down select, Return next step, Backspace hand back, N add, Delete clear
-```
+Press `Left Ctrl + J` (or a bound gamepad or wheel button, expected to work
+though not yet tried in the game). The board dialog opens in the game's menu
+style with the title `Job board - 0 jobs`, columns `Cargo`, `Quantity`,
+`Source`, `Destination`, `State` and `Claimant`, and the line
+`No jobs on the board.`. While the list is empty, **Next step**, **Hand back**
+and **Remove finished** are disabled.
 
 ### 2. Add the job
 
-Press `Left Ctrl + N`. The game opens four text prompts one after another (up
+Activate **Add job** (or press `Left Ctrl + N` on the fallback text board). The
+board dialog closes and the game opens four text prompts one after another (up
 to 64 characters each):
 
-1. **Cargo**: type `Wheat` and confirm **OK**.
-2. **Quantity (no thousands separator)**: type `18000` and confirm **OK**.
-3. **Source**: type `Farm silo` and confirm **OK**.
-4. **Destination**: type `Bakery` and confirm **OK**.
+1. **Cargo**: type `WHEAT` and confirm **OK**. `Wheat`, the name the game
+   shows, works too.
+2. **Quantity (no thousands separator)**: type `5000` and confirm **OK**.
+3. **Source**: type `Silo` and confirm **OK**.
+4. **Destination**: type `Grain Barge Terminal 02` and confirm **OK**.
 
-If you cancel any prompt, the unfinished job is dropped. If you leave a field
-blank or enter an invalid quantity, the same prompt opens again with the reason
-in front of the label.
+If you cancel a prompt or the game raises an error opening it, the unfinished
+job is dropped. The board dialog reopens on the next frame with no other menu
+visible. If you leave a field blank or enter an invalid quantity, the same
+prompt opens again with the reason in front of the label.
 
-Once all four fields are confirmed, the new job sits on the board as `open`
-with `-` as its holder, selected by `>`:
+Once all four fields are confirmed, the board dialog reopens on the next frame
+with the new job listed as `open` and `-` as its claimant:
 
-```text
-Job board - 1 jobs
-> Wheat | 18000 | Farm silo -> Bakery | open | -
-Ctrl+Up/Down select, Return next step, Backspace hand back, N add, Delete clear
-```
+| Cargo | Quantity | Source | Destination | State | Claimant |
+| --- | --- | --- | --- | --- | --- |
+| `WHEAT` | `5000` | `Silo` | `Grain Barge Terminal 02` | `open` | `-` |
 
 ### 3. Claim the job
 
-With the job selected (use `Left Ctrl + Up` or `Left Ctrl + Down` when several
-jobs are on the board), press `Left Ctrl + Enter` once. Its state changes from
-`open` to `claimed`, and the holder column shows `you`:
+Select the job row and activate **Claim** (or `Left Ctrl + Enter` on the
+fallback text board). Its state changes from `open` to `claimed`, the claimant
+column shows `you`, and the action button caption changes to **Start**.
 
-```text
-> Wheat | 18000 | Farm silo -> Bakery | claimed | you
-```
+Close the board with **Back** (or `Left Ctrl + J` on the fallback text board).
+While the board is closed, FAE guides your first `claimed` or `active` job,
+without ever steering your vehicle:
 
-### 4. Start the job
+- When both stations and the cargo match on the map, FAE requests an exclamation
+  mark at the source station and draws two lines on the left of the screen, right of
+  the game's key help. The first line shows
+  `Pick up at Silo · <distance> · 5000 l left to load`.
+  The second line shows the next road turn (`Turn left in <distance>`,
+  `Turn right in <distance>`, `Turn around in <distance>`, or `Straight ahead`), or
+  `Direct · <degrees>°` off the road network. FAE can skip a short yard road
+  and guide you to a nearby main road. It tries up to eight road networks
+  near both you and the station, starting with the shortest combined access
+  distance. If no route starts within 25 m, FAE looks up to 250 m away.
+  `Direct` then points to where you can join the road. The map marker stays
+  on the station. FAE checks every 5 seconds and starts road directions
+  once you are within 25 m of a usable road.
+  `Direct` points to the station instead if no route works or if going
+  straight there takes no more driving than the two off-road stretches alone.
+  A third line, `No route`, means FAE found roads but could not connect them.
+  Drive the last stretch from the road to the station yourself.
+- When a station name or cargo does not match, FAE shows the station name you
+  typed and the reason, such as `Silo: Station not found`,
+  `Silo: Several stations match`, or
+  `Grain Barge Terminal 02: Wrong cargo for this station` (the source first
+  when both stations fail), instead of a route and map marker, and retries
+  every 5 seconds. Everything on the board
+  still works by hand: you can drive the load yourself and use **Start**,
+  **Finish** and **Hand back** on the board.
+- While a guided job is held, FAE checks the map's road splines every 10
+  seconds, and also checks before planning when you pick up a job again after
+  being idle (`lua/fae/DriveShell.lua`, `lua/fae/RoadImport.lua`; no road reads
+  run while no job is guided). If a road on your remaining route is removed,
+  moved, closed, split by a new junction or narrowed below your vehicle, FAE
+  replans at once on the updated roads (or falls back to `Direct · <degrees>°`
+  or `No route` until a passable road returns, without changing your job, phase
+  or counted litres, `lua/fae/JobDrive.lua`). Edits to roads off your remaining
+  route leave your current line and remaining distance steady and take effect
+  on the next leg or off-route replan; a failed road refresh logs the reason
+  once and keeps the current road network. The game exposes no confirmed report
+  for dynamic obstacles on a road: driving around one onto another road for 3
+  seconds replans on the newest road network (`lua/fae/Guidance.lua`,
+  `lua/fae/JobDrive.lua`), and a blocked hired helper returns the job to `open`
+  (`lua/fae/AutoShell.lua`). This road-edit handling has not been tried in the
+  game yet.
 
-When you begin loading or driving, press `Left Ctrl + Enter` a second time. Its
-state changes from `claimed` to `active`:
+### 4. Start the job and load
 
-```text
-> Wheat | 18000 | Farm silo -> Bakery | active | you
-```
+When you begin loading or driving, you can select the job on the board and
+activate **Start**. Its state changes from `claimed` to `active`, and the
+action button caption changes to **Finish**.
 
-If you need to put a `claimed` or `active` job aside, press
-`Left Ctrl + Backspace`. That hands the job back to `open` with `-` as its
-holder so you can claim it again later.
+Within 40 metres of the matched source station, the guidance line changes to
+`Load at Silo · <distance> · 5000 l left to load` with
+`Direct · <degrees>°` below it. While you sit in your vehicle within 60 metres
+of the source station, FAE reads the cargo in your vehicle and coupled trailers
+twice a second. When you load more than 1 litre and the reading stays steady
+for 2 seconds (or you drive past 60 metres), FAE records a load receipt. If the
+job was still `claimed`, that counted load (or a counted unload, after you
+claimed the job again with cargo still aboard) moves it to `active` by itself.
 
-### 5. Finish the job
+Once your load fills the trailer, covers what the job needs, or leaves 60
+metres from the source, the map marker moves to the destination and the
+guidance line switches to
+`Deliver to Grain Barge Terminal 02 · <distance> · <remaining> l left to load`.
+Here `<remaining>` is how much still needs to be picked up at the source (`0`
+once the full `5000` litres are on your trailer). Unloading cargo back into the
+source station reduces your counted load again.
 
-After you deliver the load yourself in the game, open the board if you closed
-it, select the job, and press `Left Ctrl + Enter` a third time. Its state
-changes from `active` to `finished` and keeps `you` as the claimant who
-finished it:
+If you need to put a `claimed` or `active` job aside, activate **Hand back**
+(or `Left Ctrl + Backspace` on the fallback text board). That returns the job
+to `open` with `-` as its claimant, clears guidance and the map marker, and
+keeps any receipts already recorded so you can claim the job again later.
+When you press **Start** again, you take over the recorded load, carrier and
+delivered amount without counting any litres twice.
+If a load or unload is still settling when you hand back (or press the next step),
+FAE first records it as a receipt at the litres aboard at that moment, so
+cargo that went on or off in those last seconds still counts. When that receipt
+already starts or finishes the job, the button takes no further step.
 
-```text
-> Wheat | 18000 | Farm silo -> Bakery | finished | you
-```
+### 5. Unload and finish the job
 
-Pressing `Left Ctrl + Enter` again on a `finished` job leaves it unchanged and
-shows `This job is already finished` above the hint line until your next valid
-board action.
+Within 40 metres of the matched destination station, the guidance line changes
+to `Unload at Grain Barge Terminal 02 · <distance> · <remaining> l left to load`.
+When you unload more than 1 litre within 60 metres of the destination and the
+reading settles for 2 seconds (or you leave 60 metres), FAE records an unload
+receipt:
+
+- If the job takes more than one trailer load, emptying the trailer switches
+  guidance and the map marker back to `Pick up at Silo` for the next trip.
+- When counted deliveries reach within 0.5 litres of the job quantity on an
+  `active` job, the job moves to `finished` by itself, guidance clears, and the
+  map marker disappears. If a guided job already has 0.5 litres or less left to
+  deliver before finishing, the line shows `Delivery complete`.
+- If you tip cargo on the ground instead of into the station, FAE shows
+  `Tipped on the ground: not counted`. If the station storage change and your
+  trailer change disagree by more than 1 litre, FAE shows
+  `Amounts disagree: not counted`. If a transfer is refused, such as unloading
+  cargo that was not loaded under the job, FAE shows `Transfer not counted`.
+
+When a station name or cargo did not match, or when you deliver without
+measured receipts, open the board, select the job, and activate **Finish** by
+hand. Its state changes from `active` to `finished`, keeping `you` as the
+claimant who finished it, and the button caption changes to **Next step**.
+
+Activating **Next step** again on a `finished` job leaves it unchanged and
+shows `This job is already finished` on the dialog's message line.
 
 ### 6. Save and clear
 
-When you save the game, FAE writes the current board to your savegame folder
-automatically. Return briefly from the pause menu after saving so you can see
-if any yellow warning notice appeared above the board; details are in
+Close the board dialog with `Esc` (**Back**) before opening the game's pause
+menu to save. When you save the game, FAE writes the current board to your savegame
+folder automatically. Return briefly from the pause menu after saving so you
+can see if any yellow warning notice appeared on screen (or in the dialog's
+message line the next time you open the board); details are in
 [Save and load](reference.md#save-and-load).
 
-When you want finished jobs off the list, press `Left Ctrl + Delete` while the
-board is open. All `finished` jobs are removed together; `open`, `claimed` and
-`active` jobs stay in the order they were added.
+When you want finished jobs off the list, open the board and activate
+**Remove finished** (or `Left Ctrl + Delete` on the fallback text board). All
+`finished` jobs are removed together; `open`, `claimed` and `active` jobs stay
+in the order they were added.
+
+## Let a helper drive
+
+Press `Left Ctrl + K` (**Helper: hand over or take back the job**) while no
+game menu is open. Close the job board dialog first.
+
+If [AutoDrive](https://github.com/Stephan-S/FS25_AutoDrive) by Stephan and
+contributors (MIT licence) supports your vehicle, FAE tries it first. Place a
+different AutoDrive destination marker within 40 m of each station. If a
+marker is missing or AutoDrive declines the route before starting, FAE tries
+the game's own load-and-deliver helper. If a helper fails to start after
+taking the job, FAE shows the failure and leaves the next attempt to you.
+Courseplay is not supported yet; FAE hands a job to AutoDrive or to the game's
+own helper. Follow-up is tracked in
+[Issue 261](https://github.com/lusoris/fae/issues/261).
+
+These four conditions let you hand over the job.
+
+1. You hold the currently guided `claimed` or `active` job (`you` in
+   `Claimant`); otherwise FAE shows `Claim a job on the board first`.
+2. You are sitting inside the vehicle you want the helper to drive; otherwise
+   FAE shows `Get into the vehicle first`.
+3. Guidance has matched both the source and destination stations with placeable
+   IDs and sampled positive capacity for the job's cargo on your vehicle or
+   trailer (checked twice a second); otherwise FAE shows
+   `Helper cannot take this vehicle or route`.
+4. The vehicle is idle. The game's own helper also needs a free AI slot
+   and a route the game accepts. If neither helper can take the job, FAE shows
+   `Helper cannot take this vehicle or route`. If the game supplies a validation
+   message, up to 80 characters follow on the same line. A failed start shows
+   `Helper could not start, try again on a clear road`.
+
+Once the helper starts, the `Claimant` column on the board shows `helper`, and
+the line below guidance says who drives while the board is closed.
+`AutoDrive is driving the job` identifies AutoDrive. `Helper is driving the job`
+identifies the game's own helper.
+Guidance, cargo measuring and the map marker follow the helper's vehicle even
+if you step out. If the helper unloads the full job quantity, FAE waits up to
+3 seconds for the final reading to settle and marks the job `finished` with
+`helper` as its claimant.
+
+In run 5, stopping the game's helper with `H` reopened the unfinished job.
+To take the job back at any time, press `Left Ctrl + K` again while no menu is
+open. You do not need to be inside the helper's vehicle. FAE returns the board
+claim to `you`, asks the helper to stop and shows `You have the job again`
+for 10 seconds. While `helper` holds a job, **Start**, **Finish** and
+**Hand back** on that row in the board dialog refuse with
+`Another player has this job now`.
+
+If the helper stops early or gets blocked before the full quantity is
+delivered, FAE returns the job to `open` (`-` in `Claimant`) and shows a
+10-second line such as `Helper stopped early, claim the job again` or
+`Helper is blocked, clear the way and claim the job again`. Clear the road and
+claim the job again on the board to continue.
+
+FAE never restarts a helper on load. When you load a savegame,
+every `claimed` or `active` job that was held by `helper` returns to `open`
+with its recorded loads and deliveries intact so you can claim it again.
+
+## What is saved
+
+When you save your career, FAE writes the job board, retired job numbers and
+all delivery receipts together under one checksum (format version 2). Removing
+`finished` jobs from the board keeps their receipts in the save. Version 1
+board files from release 0.1.0 still load with an empty receipt list and are
+written as version 2 on the next save.
+
+FAE keeps two files in your savegame folder:
+
+- `faeJobBoard.xml` stores the board and receipts from your latest save.
+- `faeJobBoardPrevious.xml` stores the board and receipts from the save before,
+  with its own matching delivery totals, so FAE can recover the earlier state
+  if the main file is missing or damaged.
+
+If you save in the middle of a delivery, FAE first closes any load or unload
+transfer already in progress using the latest cargo reading. Completed trips
+and the amounts recorded as loaded and delivered stay on the job across reload.
+Your own `claimed` or `active` job stays claimed by `you` and resumes guidance
+for the remaining quantity after loading, whereas a job held by `helper`
+returns to `open` so nothing drives off on its own. Full file and recovery
+rules are in [Save and load](reference.md#save-and-load).

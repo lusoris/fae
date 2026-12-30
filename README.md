@@ -14,30 +14,32 @@ FAE is a free Farming Simulator 25 mod that gives you a job board for your trans
 
 **[Player site](https://lusoris.github.io/fae/)** · [Installation](docs/install.md) · [Controls](docs/guide.md) · [Roadmap](docs/roadmap.md)
 
-Haul wheat from the silo to the mill, save halfway through the trip and pick up where you left off. You drive and mark each delivery complete. The board keeps the list with your save.
+Haul wheat from the silo to the mill. Follow turn directions yourself or hand the job to a helper. FAE measures what you load and unload. Your board and delivery receipts stay with your save.
 
 ## Play on PC
 
-You need [Farming Simulator 25 for PC](https://www.farming-simulator.com/about.php?platform=pc&game=fs25). Start with a new single-player career or back up your save.
+You need [Farming Simulator 25 for PC](https://www.farming-simulator.com/about.php?platform=pc&game=fs25). **Multiplayer is switched off in 0.2.0.** Start a new single-player career or back up your save.
 
-**[Download FAE 0.1.0 for single player](https://github.com/lusoris/fae/releases/download/v0.1.0/FS25_FAE.zip)** · [Release notes](docs/releases/0.1.0.md) · [Build from source](docs/install.md#build-from-source)
+**[Download FAE 0.2.0 for single player](https://github.com/lusoris/fae/releases/download/v0.2.0/FS25_FAE.zip)** · [Release notes](docs/releases/0.2.0.md) · [Build from source](docs/install.md#build-from-source)
 
 1. Put `FS25_FAE.zip` in your [mods folder](docs/install.md). Leave it zipped.
 2. Select **FAE Job Board** (**FAE Auftragstafel** in German) when you open the career.
-3. Press **Left Ctrl + J** to open the board. Press **Left Ctrl + N** to add cargo, quantity, pickup and destination.
+3. Press **Left Ctrl + J** to open the board. Choose **Add job** and enter the cargo, quantity, pickup and destination.
 
 ## Your first delivery
 
-Select a job with **Left Ctrl + ↑ / ↓**. Press **Left Ctrl + Enter** to claim it, again to start it and once more to finish. Use **Left Ctrl + Backspace** to hand it back.
+Select the job and choose **Claim**. Close the menu with **Esc**. Look for the next stop and distance on screen and the green sign on the map.
+
+To [let a helper drive](docs/guide.md#let-a-helper-drive), press **Left Ctrl + K** in your vehicle. Press it again to take over. If you stop the game's helper early with **H**, claim the job again on the board.
+
+Use **Start**, **Finish** or **Hand back** in the menu. If the menu cannot open, the text board uses the shortcuts below.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/figures/job-flow.dark.svg">
   <img src="docs/assets/figures/job-flow.light.svg" alt="A job moves from open to claimed to active to finished. Hand back a claimed or active job to reopen it. Left Ctrl plus Delete clears all finished jobs.">
 </picture>
 
-In a [single-player test on FS25 1.26.0.0](https://github.com/lusoris/fae/issues/237), the board restored a job after saving and reloading the career. [Issue 253](https://github.com/lusoris/fae/issues/253) tracks further controls and recovery checks.
-
-See the [reference](docs/reference.md) for save recovery and limits. FAE does not drive, verify loads or pay you.
+The game's helper can load more than the job asks for. FAE does not check the sale payment. See the [limits](docs/releases/0.2.0.md#limits) and [save recovery instructions](docs/reference.md#save-and-load).
 
 ## The name
 
