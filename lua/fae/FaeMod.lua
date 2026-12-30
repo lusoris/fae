@@ -17,6 +17,7 @@
 -- Hosts load and save the job board with the savegame. All players open it as a menu dialog through
 -- lua/fae/BoardDialog.lua (mod/gui/FaeProfiles.xml and mod/gui/FaeBoardDialog.xml) when the game's GUI classes are
 -- there. A step or hand back follows the displayed job id even when earlier rows disappear.
+-- there. A false result from loadProfiles stops setup before dialog creation. A nil or true result lets it proceed.
 -- If setup or opening fails (including onCreate or onOpen), one fallback line names the reason. The mod
 -- uses lua/fae/BoardView.lua for the text board, closing a possibly shown menu and opening the text board immediately
 -- on an opening failure. Missing engine names checked by present switch off the affected feature and log once per
@@ -45,6 +46,7 @@
 -- A board that was not read, cannot be saved or came from the second file is said in one line on screen while
 -- the board is closed (and above the fallback text board), and in the menu dialog's message line when opened, until
 -- the toggle key hides it; when no board view is loaded, the toggle key toggles the unread-board notice on and off.
+-- A successful save clears that notice if it is still there and refreshes an open menu under a separate guard.
 -- Hosts reopen saved player: and helper claims through SharedBoard and AutoShell. Without AutoShell or
 -- HelperDriver, or if setup fails, log once and keep the board and guidance. AutoDriveDriver is optional.
 -- With no menu open, FAE_HELPER refreshes live bindings and offers the guided job in the player's vehicle to
@@ -658,8 +660,8 @@ end
 -- board file stays whole). When `writeChecked` fails leaving a marked, readable wrong board file, `markRejected`
 -- records that file's checksum on the second file (or does nothing on a new career's first save). A passed write clears
 -- any matching `rejected` mark on an untouched second file after verifying `path`, updates `state.stored` to the board
--- `checkWritten` read back and clears `state.unread` and `state.notice`; a failed write keeps `state.stored` as it was
--- and sets `NOT_SAVED`.
+-- `checkWritten` read back and clears `state.unread`, `state.notice` and any notice still on the view from openDialog;
+-- a failed write keeps `state.stored` as it was and sets `NOT_SAVED`.
 local function save(missionInfo)
     local state = Mod.state
     if state == nil or state.client then
@@ -713,6 +715,10 @@ local function save(missionInfo)
     end
     state.stored = stored
     state.unread = false
+    if state.openNotice ~= nil and state.view.message == state.openNotice then
+        BoardView.say(state.view, nil)
+    end
+    state.openNotice = nil
     state.notice = nil
 end
 
@@ -827,9 +833,11 @@ local function fallback(state, part)
     log("FAE: menu board unavailable (" .. tostring(part) .. "), the text board is used")
 end
 
---- Pass `notice` to the board and try the menu. A raise, nil result or guarded onOpen failure opens text instead.
-local function openDialog(state, notice)
-    BoardView.say(state.view, notice)
+--- Remember only the notice, since reopening after Add can also carry a refusal. A raise, nil result or guarded
+-- onOpen failure opens text with the same message.
+local function openDialog(state, notice, refusal)
+    state.openNotice = notice
+    BoardView.say(state.view, notice or refusal)
     local ok, shown = pcall(function() return g_gui:showDialog(DIALOG_NAME) end)
     if state.dialog.faeFailure ~= nil then
         fallback(state, state.dialog.faeFailure)
@@ -1094,7 +1102,8 @@ local function guardDialog(controller)
     end
 end
 
---- Load profiles and keep the menu only if loading and onCreate succeed. Otherwise select the closed text board.
+--- Accept a void profile result. An explicit false stops setup before dialog creation. Keep the menu only if
+-- loading and onCreate succeed. Otherwise select the closed text board.
 setupDialog = function(state)
     local missingPart = dialogPart()
     if missingPart ~= nil then
@@ -1106,7 +1115,10 @@ setupDialog = function(state)
     local dialogPath = base .. DIALOG_XML
     local controller, failedPart
     local ok = guarded("loading the menu board", function()
-        g_gui:loadProfiles(base .. PROFILES_XML)
+        if g_gui:loadProfiles(base .. PROFILES_XML) == false then
+            failedPart = PROFILES_XML
+            return
+        end
         local created, why = BoardDialog.create({ Class = Class, DialogElement = DialogElement }, dialogHooks())
         if created == nil then
             failedPart = why or DIALOG_NAME
@@ -1648,9 +1660,9 @@ local function reopenDialog(state)
         return
     end
     state.reopen = false
-    local pending = state.notice or state.view.message
+    local pending = state.notice
     if pending ~= WAITING and pending ~= NO_ANSWER then state.notice = nil end
-    openDialog(state, pending)
+    openDialog(state, pending, state.view.message)
 end
 
 --- Draw the notice, closed-board guidance and helper status or the open fallback board, and open a pending dialog.
@@ -1746,10 +1758,12 @@ function Mod.onText(_, text, clickOk)
     guarded("adding a job", takeText, text, clickOk)
 end
 
---- Save hook, run after the game's own FSCareerMissionInfo.saveToXMLFile.
+--- After FSCareerMissionInfo.saveToXMLFile, guard the menu refresh separately so a GUI error cannot fail the save.
 local function onSave(missionInfo)
     if not guarded("saving the job board", save, missionInfo) and Mod.state ~= nil then
         Mod.state.notice = NOT_SAVED
+    elseif dialogOpen(Mod.state) and Mod.state.notice == nil then
+        guarded("refreshing the menu board", function() Mod.state.dialog:refresh() end)
     end
 end
 

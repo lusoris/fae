@@ -23,12 +23,15 @@ work without extra bindings, though neither device has been tried in the game
 yet. At start, `dialogPart()` in `lua/fae/FaeMod.lua` checks
 `g_currentModDirectory`, `Class`, `DialogElement` (`new`, `close`,
 `onClickBack`) and `g_gui` (`loadProfiles`, `loadGui`, `showDialog`,
-`getIsGuiVisible`, `closeDialogByName`); if any of those is missing or loading
-`gui/FaeProfiles.xml` or `gui/FaeBoardDialog.xml` fails, FAE logs the fallback
-line naming the part and uses the on-screen text board, where `Left Ctrl + J`
-toggles the text board open and closed and all eight `Left Ctrl` actions below
-remain active. List, button, text and class methods called inside `BoardDialog`
-callbacks (`setDataSource`, `reloadData`, `getSelectedIndexInSection`,
+`getIsGuiVisible`, `closeDialogByName`). If a required name is missing or
+loading either XML file fails, FAE logs the fallback and uses the on-screen
+text board. If `g_gui:loadProfiles` returns `false`, the fallback line names
+`gui/FaeProfiles.xml`. FAE skips dialog creation and `g_gui:loadGui`. A return
+of `true` or `nil` lets setup continue with `gui/FaeBoardDialog.xml`.
+
+In text mode, `Left Ctrl + J` toggles the board open and closed and all eight
+`Left Ctrl` actions below remain active. List, button, text and class methods
+called inside `BoardDialog` callbacks (`setDataSource`, `reloadData`, `getSelectedIndexInSection`,
 `setDisabled`, `setText`, `superClass`; `setDelegate`, `super.onOpen` and
 `super.onClose` are checked before calling) are not checked at start. An error
 in `onCreate` selects the text board before the first toggle. An error in
@@ -983,8 +986,9 @@ game’s key help:
    `> ` in bold yellow, other rows prefixed with two spaces in white:
    `<cargo> | <quantity> | <source> -> <destination> | <state> | <claimant>`
    (quantity formatted to 14 significant digits).
-3. **Refusal message (only after a refused action, cleared by the next valid
-   action):**
+3. **Message line.** If the menu fails to open, the text board keeps the
+   notice passed to the menu. A refused action displays a message until the
+   next valid action. Possible refusals include the following.
    - `There is no job`
    - `This job is already finished`
    - `Only a claimed or active job can be handed back`
@@ -1014,10 +1018,16 @@ dialog’s message line, and toggling the fallback text board hides it without
 copying it to the board’s message line. When no board view is loaded, the key
 toggles `fae_notice_not_loaded` off and back on. On a joined client,
 `fae_notice_waiting` and `fae_notice_no_answer` stay set across `Left Ctrl + J`
-until a complete host board arrives. A successful save also clears a save/load
-notice; a later failed or blocked save shows it again. When a board loads
-without a working save hook, the saving-disabled notice takes precedence over
-both the missing-directory warning and the recovery notice.
+until a complete host board arrives.
+
+A successful save clears the pending notice. It also clears the notice copied
+to the message line on opening, including on the fallback text board, if that
+line still shows the same notice. A refusal that replaced it stays visible.
+FAE refreshes the menu once if it is open. If the refresh fails, FAE logs the
+error and the board remains saved. A later failed or blocked save sets a new
+notice. When a board loads without a working save hook,
+the saving-disabled notice takes precedence over both the missing-directory
+warning and the recovery notice.
 
 | English text | When it appears |
 | --- | --- |
