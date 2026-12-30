@@ -8,6 +8,9 @@ order), ``MUTATED`` (the module the mutants change), ``MUTANTS`` and ``MUTANT_CA
 module as ``import lua_spec``, so unittest does not also collect the base class.
 Use ``Lua54SpecCase`` and set ``LUA54_MUTANTS`` for additional integer-subtype checks on Lua 5.4.
 
+Planted-defect runs go side by side in separate directories, with at most four workers
+and no more than the available processors. Results are checked in mutant table order.
+
 Only FAE_LUA_REQUIRED=1 turns missing-runtime skips into failures. It requires lua5.1 and luajit
 for every spec and lua5.4 for Lua54SpecCase. Unset or any other value keeps the skips and runs
 the installed runtimes.
@@ -15,6 +18,8 @@ the installed runtimes.
 
 from __future__ import annotations
 
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 import os
 import pathlib
 import re
@@ -26,8 +31,18 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RUN_SECONDS = 60
+MAX_MUTANT_WORKERS = 4
 RUNTIMES = ("lua5.1", "luajit")
 NO_RUNTIME = "no Lua 5.1 runtime (lua5.1 or luajit) is installed"
+
+
+def available_processors() -> int:
+    """Use process affinity where available, including on Python before 3.13, and one CPU if unknown."""
+    if hasattr(os, "process_cpu_count"):
+        return os.process_cpu_count() or 1
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0)) or 1
+    return os.cpu_count() or 1
 
 
 def lua_required() -> bool:
@@ -109,18 +124,38 @@ class LuaSpecCase(unittest.TestCase):
         self.check_mutants(self.first_runtime(), self.MUTANTS)
 
     def check_mutants(self, runtime: str, mutants: tuple[tuple[str, str, str], ...]) -> None:
-        """Plant each defect separately and require its named FAIL line on the selected runtime."""
+        """Submit isolated spec runs and keep at most one pending result per worker, in table order."""
         source = self.MUTATED.read_text(encoding="utf-8")
-        with tempfile.TemporaryDirectory() as folder:
-            mutant = pathlib.Path(folder) / self.MUTATED.name
-            for name, original, replacement in mutants:  # bound: defects in the selected table
+        workers = min(MAX_MUTANT_WORKERS, available_processors())
+        pending = deque()
+        with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(max_workers=workers) as pool:
+            for index, (name, original, replacement) in enumerate(mutants):  # bound: selected mutant table
+                if len(pending) == workers:
+                    self._check_mutant_result(*pending.popleft())
+                count = source.count(original)
+                if count != 1:
+                    pending.append((name, count, None))
+                    continue
                 with self.subTest(mutant=name):
-                    self.assertEqual(source.count(original), 1, f"mutant anchor drifted: {name}")
+                    mutant = pathlib.Path(folder) / str(index) / self.MUTATED.name
+                    mutant.parent.mkdir()
                     mutant.write_text(source.replace(original, replacement), encoding="utf-8")
-                    result = run_spec(runtime, self.SPEC, self.modules_with(mutant))
-                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                    case = re.escape(self.MUTANT_CASES[name])
-                    self.assertRegex(result.stdout, f"(?m)^FAIL {case}: ", f"{name} did not fail its case")
+                    future = pool.submit(run_spec, runtime, self.SPEC, self.modules_with(mutant))
+                    pending.append((name, count, future))
+            for _ in range(len(pending)):  # bound: MAX_MUTANT_WORKERS remaining results
+                self._check_mutant_result(*pending.popleft())
+
+    def _check_mutant_result(
+        self, name: str, count: int, future: Future[subprocess.CompletedProcess[str]] | None,
+    ) -> None:
+        """Report drift without a run, or surface the run's exception, exit code and named case under its mutant."""
+        with self.subTest(mutant=name):
+            self.assertEqual(count, 1, f"mutant anchor drifted: {name}")
+            assert future is not None
+            result = future.result()
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            case = re.escape(self.MUTANT_CASES[name])
+            self.assertRegex(result.stdout, f"(?m)^FAIL {case}: ", f"{name} did not fail its case")
 
     def test_each_mutant_names_a_case_of_the_spec(self) -> None:
         """Every mutant, and only a mutant, names the spec case it must fail, and that case is in the spec."""
