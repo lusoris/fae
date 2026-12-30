@@ -2106,21 +2106,40 @@ end
 
 local function stubHotspot(w)
     w.adds, w.moves, w.removes, w.deletes = 0, 0, 0, 0
-    w.hotspot = {
+    local methods = {
+        order = "",
         setWorldPosition = function(self, x, z)
             w.moves = w.moves + 1
             self.x, self.z = x, z
         end,
         setName = function(self, name) self.name = name end,
-        setPlaceableType = function(self, kind) self.kind = kind end,
-        delete = function() w.deletes = w.deletes + 1 end,
+        setPlaceable = function(self, placeable)
+            assert(self ~= w.onMap)
+            self.placeable, self.order = placeable, self.order .. "placeable "
+        end,
+        setPlaceableType = function(self, kind)
+            self.kind, self.order = kind, self.order .. "type "
+            if self.placeable and not w.noIcon then self.icon = {} end
+        end,
+        delete = function(self)
+            assert(self ~= w.onMap)
+            self.deleted, w.deletes = true, w.deletes + 1
+        end,
     }
-    PlaceableHotspot = { new = function() return w.hotspot end, TYPE = { UNLOADING = 7 } }
-    --- As in the game: a hotspot without a type breaks the map draw, here at once.
+    w.hotspot = copy(methods)
+    local first = w.hotspot
+    PlaceableHotspot = { TYPE = { UNLOADING = 7 } }
+    function PlaceableHotspot.new()
+        local marker = first or copy(methods)
+        first = nil
+        return marker
+    end
+    --- Fail at registration as the full map would at draw time.
     function g_currentMission:addMapHotspot(marker)
-        if marker.kind == nil then
+        if marker.kind == nil or marker.icon == nil then
             error("PlaceableHotspot.lua:225: attempt to index nil with 'width'", 0)
         end
+        marker.order = marker.order .. "add"
         w.adds, w.onMap = w.adds + 1, marker
     end
     function g_currentMission:removeMapHotspot(marker)
@@ -2168,13 +2187,16 @@ local function stubDrive(w)
     Dischargeable = { DISCHARGE_STATE_GROUND = 42 }
     g_fillTypeManager = { getFillTypeByIndex = function() return { name = "Wheat" } end,
         getFillTypeIndexByName = function(_, name) return name == "Wheat" and 1 or 0 end }
-    local function station(name, z)
+    local function station(name, z, id)
         return { supportedFillTypes = { true }, getName = function() return name end,
+            owningPlaceable = { getUniqueId = function() return id end },
             getAITargetPositionAndDirection = function() return 30, z end }
     end
+    w.northStation = station("North", -200, "north-id")
+    w.southStation = station("South", 250, "south-id")
     g_currentMission.storageSystem = {
-        getLoadingStations = function() return { station("North", -200) } end,
-        getUnloadingStations = function() return { station("South", 250) } end,
+        getLoadingStations = function() return { w.northStation } end,
+        getUnloadingStations = function() return { w.southStation } end,
     }
 end
 
@@ -2433,6 +2455,7 @@ end)
 
 case("guidance adds moves and releases one marker", function()
     local w = driveWorld()
+    w.southStation.owningPlaceable = w.northStation.owningPlaceable
     expectEqual(w.imports, 0, "lazy roads")
     w.mod:update(16)
     expectEqual(w.onMap, w.hotspot, "added")
@@ -2620,13 +2643,75 @@ case("the marker gets the unloading type before it goes on the map", function()
     expectEqual(printed(w, "guidance marker failed"), 0, "no marker error")
 end)
 
---- Remove one name the hotspot type needs; the marker stays off, the made marker is deleted, text guidance stays.
+case("the station owner precedes the type and map registration", function()
+    local w = driveWorld()
+    function g_currentMission.storageSystem:getLoadingStations() return { w.southStation, w.northStation } end
+    w.mod:update(16)
+    assert(w.onMap, table.concat(w.printed, " | "))
+    expectEqual(w.onMap.placeable, w.northStation.owningPlaceable, "loading station owner")
+    expectEqual(w.onMap.order, "placeable type add", "map icon setup")
+end)
+
+case("an unchanged target adds one marker", function()
+    local w = driveWorld()
+    for _ = 1, 3 do w.mod:update(16) end -- bound: three frames
+    expectEqual(w.adds, 1, "one add")
+    expectEqual(w.moves, 1, "one position")
+    expectEqual(w.deletes, 0, "still live")
+end)
+
+case("a new station owner replaces the marker", function()
+    local w = driveWorld()
+    sampleAt(w, -200, 0)
+    local source = assert(w.onMap)
+    sampleAt(w, -200, 50, true)
+    expectEqual(w.removes, 1, "source removed")
+    expectEqual(source.deleted, true, "source deleted")
+    expectEqual(w.adds, 2, "destination added")
+    assert(w.onMap ~= source)
+    expectEqual(w.onMap.placeable, w.southStation.owningPlaceable, "unloading station owner")
+end)
+
+case("marker cleanup leaves the station owner alive", function()
+    local w = driveWorld()
+    local owner = w.northStation.owningPlaceable
+    function owner:delete() self.deleted = true end
+    w.mod:update(16)
+    w.mod:deleteMap()
+    expectEqual(w.deletes, 1, "hotspot deleted")
+    expectEqual(owner.deleted, nil, "owner untouched")
+end)
+
+case("a missing placeable skips only this target", function()
+    for _, sold in ipairs({ false, true }) do -- bound: no id and sold after the snapshot
+        local w = driveWorld()
+        local reads = 0
+        function g_currentMission.storageSystem:getLoadingStations()
+            reads = reads + 1
+            if sold and reads > 1 then return {} end
+            return { w.northStation }
+        end
+        if not sold then w.northStation.owningPlaceable.getUniqueId = nil end
+        for _ = 1, 3 do w.mod:update(16) end -- bound: three frames
+        expectEqual(w.adds, 0, "no marker")
+        expectEqual(printed(w, "guidance marker"), 0, "no marker error")
+        assert(reads <= 2, "no repeated lookup")
+        assert(frame(w):find("<fae_drive_to_source>", 1, true))
+        sampleAt(w, -200, 0)
+        sampleAt(w, -200, 50, true)
+        expectEqual(w.onMap.placeable, w.southStation.owningPlaceable, "next target")
+    end
+end)
+
+--- Missing hotspot name or icon disables the marker and leaves text guidance available.
 local function untypedMarker(name, change)
     local w = driveWorld(change)
     w.mod:update(10)
     w.mod:update(10)
     expectEqual(printed(w, name .. " is missing"), 1, name)
+    expectEqual(printed(w, "the guidance marker"), 1, "one marker diagnostic")
     expectEqual(w.adds, 0, "marker off")
+    expectEqual(w.mod.state.markerOff, true, "marker disabled")
     expectEqual(w.deletes, 1, "made marker deleted as before")
     expectEqual(printed(w, "guidance marker failed"), 0, "no raise")
     assert(frame(w):find("<fae_drive_to_source>", 1, true))
@@ -2640,6 +2725,14 @@ end)
 
 case("a missing setPlaceableType leaves the marker off", function()
     untypedMarker("PlaceableHotspot.setPlaceableType", function(w) w.hotspot.setPlaceableType = nil end)
+end)
+
+case("a missing setPlaceable leaves the marker off", function()
+    untypedMarker("PlaceableHotspot.setPlaceable", function(w) w.hotspot.setPlaceable = nil end)
+end)
+
+case("a missing full map icon leaves the marker off", function()
+    untypedMarker("PlaceableHotspot.icon", function(w) w.noIcon = true end)
 end)
 
 case("text rows start right of the key help with the notice at 0.95", function()
@@ -2927,14 +3020,6 @@ local function attachHelperStationsAndVehicles(w)
         assert((node == 17 or node == 99) and x == 0 and y == 0 and z == 1)
         return 0, 0, -1
     end
-    w.northStation = { supportedFillTypes = { true }, getName = function() return "North" end,
-        getAITargetPositionAndDirection = function() return 30, -200 end,
-        owningPlaceable = { getUniqueId = function() return "north-id" end } }
-    w.southStation = { supportedFillTypes = { true }, getName = function() return "South" end,
-        getAITargetPositionAndDirection = function() return 30, 250 end,
-        owningPlaceable = { getUniqueId = function() return "south-id" end } }
-    g_currentMission.storageSystem.getLoadingStations = function() return { w.northStation } end
-    g_currentMission.storageSystem.getUnloadingStations = function() return { w.southStation } end
     g_fillTypeManager.getFillTypeIndexByName = function(self, name)
         assert(self == g_fillTypeManager)
         return name == "Wheat" and 1 or FillType.UNKNOWN

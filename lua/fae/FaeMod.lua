@@ -1305,10 +1305,11 @@ local ENGINE = {
 --- Release both resources even if the mission refuses to remove the hotspot.
 local function removeMarker(state)
     local marker = state.marker
+    state.target = nil
     if not marker then
         return
     end
-    state.marker, state.target = nil, nil
+    state.marker, state.markerPlaceable = nil, nil
     local mission = state.markerMission
     if mission then
         state.markerMission = nil
@@ -1321,7 +1322,7 @@ local function removeMarker(state)
     end
 end
 
-local function createMarker(state)
+local function newMarker(state, placeable)
     if not (present(PlaceableHotspot and PlaceableHotspot.new, "PlaceableHotspot.new", MARKER)
         and present(g_currentMission.addMapHotspot, "g_currentMission.addMapHotspot", MARKER)
         and present(g_currentMission.removeMapHotspot, "g_currentMission.removeMapHotspot", MARKER)) then
@@ -1334,19 +1335,38 @@ local function createMarker(state)
     state.marker = marker
     local types = PlaceableHotspot.TYPE
     local unloading = type(types) == "table" and types.UNLOADING or nil
-    -- Without a type the game's map draw fails every frame, so the type goes on before addMapHotspot.
     if not (present(marker.setWorldPosition, "PlaceableHotspot.setWorldPosition", MARKER)
         and present(marker.setName, "PlaceableHotspot.setName", MARKER)
+        and present(marker.setPlaceable, "PlaceableHotspot.setPlaceable", MARKER)
         and present(marker.setPlaceableType, "PlaceableHotspot.setPlaceableType", MARKER)
         and present(unloading, "PlaceableHotspot.TYPE.UNLOADING", MARKER, "number")) then
         return false
     end
+    -- Type alone supplies only the minimap icon. The full map needs the owner first.
+    marker:setPlaceable(placeable)
     marker:setPlaceableType(unloading)
+    if marker.icon == nil then
+        missing("PlaceableHotspot.icon", MARKER)
+        return false
+    end
+    state.markerPlaceable = placeable
     return true
 end
 
-local function moveMarker(state, target)
-    if not state.marker and not createMarker(state) then
+local function createMarker(state, target)
+    -- DriveShell selects trip.place when it builds this target.
+    local trip = state.drive.trip
+    local kind = trip.place == trip.places.source and "loading" or "unloading"
+    local station = GameCargo.find(ENGINE.cargo(), kind, trip.place.id)
+    local placeable = station and station.owningPlaceable
+    if state.marker and state.markerPlaceable ~= placeable then
+        removeMarker(state)
+        if state.markerOff then return end
+    end
+    -- Remember a miss for this target only. A different target gets its own lookup.
+    state.target = target
+    if not placeable then return end
+    if not state.marker and not newMarker(state, placeable) then
         state.markerOff = true
         removeMarker(state)
         return
@@ -1357,7 +1377,6 @@ local function moveMarker(state, target)
         state.markerMission = g_currentMission
         g_currentMission:addMapHotspot(state.marker)
     end
-    state.target = target
 end
 
 --- Wait five seconds after each hello, including the last. Count down in the game's milliseconds.
@@ -1413,7 +1432,7 @@ local function update(dt)
     local target = DriveShell.target(state.drive)
     if not target then
         removeMarker(state)
-    elseif not state.markerOff and target ~= state.target and not guarded(MARKER, moveMarker, state, target) then
+    elseif not state.markerOff and target ~= state.target and not guarded(MARKER, createMarker, state, target) then
         state.markerOff = true
         removeMarker(state)
     end

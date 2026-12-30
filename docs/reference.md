@@ -135,12 +135,19 @@ foot (`lua/fae/FaeMod.lua`). `DriveShell` converts coordinates through
 `metresPerUnit = 1`. While a station target is active, `lua/fae/FaeMod.lua`
 places one `PlaceableHotspot` with the station’s name on `source` (`to_source`,
 `loading`) or `destination` (`to_destination`, `unloading`, `done`) and removes
-it when idle, during a shell retry, or on hotspot failure. The hotspot gets the
-type `PlaceableHotspot.TYPE.UNLOADING` through `setPlaceableType` before
-`addMapHotspot`; the game cannot draw a hotspot without a type. If
-`setPlaceableType` or `PlaceableHotspot.TYPE.UNLOADING` (a number) is missing,
-FAE logs the missing name once, deletes the new hotspot and keeps the marker off
-while text guidance stays.
+it when idle, during a shell retry, or on hotspot failure. FAE reuses the marker
+for the same placeable. When the owner changes, FAE removes and deletes the old
+hotspot before creating another. The station keeps its placeable.
+
+FAE looks up the station by placeable ID with `GameCargo.find`. If the ID or
+owner is missing, FAE silently skips that target and tries again on the next
+target. Otherwise it calls `setPlaceable` with the station’s owner, then
+`setPlaceableType(PlaceableHotspot.TYPE.UNLOADING)`, then checks `icon` before
+`addMapHotspot`. The full map page needs the full-size icon. Setting the type
+alone can leave only the minimap icon and cause a draw error every frame.
+If either setter, the numeric unloading type or the full-size icon is missing,
+FAE logs the missing name once, deletes the new hotspot and disables markers
+for the rest of the map session. Text guidance stays visible in either case.
 
 Guidance, notice and fallback-board rows are drawn from x `0.2` (`TEXT_X`),
 right of the game’s key help list, with the top row (the notice) at y `0.95`
@@ -979,6 +986,8 @@ cannot start a forged log line.
 | `FAE: using direct guidance: <reason>` | Road spline import failed with no road network loaded yet; guidance uses direct bearings on an empty road graph (logged once per distinct reason, `lua/fae/DriveShell.lua`). |
 | `FAE: road import failed, keeping current roads: <reason>` | A `10` s or post-idle road spline refresh failed while a road network was already loaded; guidance keeps the current road network (logged once per distinct reason, `lua/fae/DriveShell.lua`). |
 | `FAE: guidance <phase> <place>, <metres> m` | Guidance entered a new phase for `<place>` (`lua/fae/DriveShell.lua`). |
+| `FAE: PlaceableHotspot.setPlaceable is missing in this game version, the guidance marker is off` | No owner setter. |
+| `FAE: PlaceableHotspot.icon is missing in this game version, the guidance marker is off` | No full-size icon. |
 | `FAE: guidance position read failed` | Reading or converting the guided vehicle or player position failed (logged once per map, `lua/fae/DriveShell.lua`). |
 | `FAE: cargo read failed, keeping the last reading` | Reading vehicle cargo failed during a `0.5` s sample (logged once per map, `lua/fae/DriveShell.lua`). |
 | `FAE: receipt <id> <kind> <quantity> l at <place>, <state>` | `Haul` recorded a `verified` or `observed` transfer receipt (`lua/fae/Haul.lua`). |
