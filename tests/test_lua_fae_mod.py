@@ -115,6 +115,18 @@ MOD_MUTANTS = (
     ("refused write unsaid", "tostring(reason))\n        state.notice = NOT_SAVED\n", "tostring(reason))\n"),
     ("raising save unsaid", "        Mod.state.notice = NOT_SAVED\n", ""),
     ("good save keeps the notice", "    state.notice = nil\nend", "end"),
+    ("good save clears every message", "if state.openNotice ~= nil and state.view.message == state.openNotice then",
+     "if true then"),
+    ("refresh inside save",
+     '    if not guarded("saving the job board", save, missionInfo) and Mod.state ~= nil then\n'
+     "        Mod.state.notice = NOT_SAVED\n"
+     "    elseif dialogOpen(Mod.state) and Mod.state.notice == nil then\n"
+     '        guarded("refreshing the menu board", function() Mod.state.dialog:refresh() end)\n',
+     '    if not guarded("saving the job board", function()\n'
+     "        save(missionInfo)\n"
+     "        if dialogOpen(Mod.state) and Mod.state.notice == nil then Mod.state.dialog:refresh() end\n"
+     "    end) and Mod.state ~= nil then\n"
+     "        Mod.state.notice = NOT_SAVED\n"),
     ("toggle keeps the notice", "            Mod.state.notice = nil\n", ""),
     ("toggle without a board keeps the notice", 'if name == "FAE_BOARD_TOGGLE" and Mod.state ~= nil then',
      'if name == "FAE_BOARD_TOGGLE" and Mod.state ~= nil and Mod.state.view ~= nil then'),
@@ -134,6 +146,8 @@ MOD_MUTANTS = (
     ("missing name hides save off", "if nameMissing and Mod.state.notice == nil then", "if nameMissing then"),
     ("fallback log line removed",
      '    log("FAE: menu board unavailable (" .. tostring(part) .. "), the text board is used")\n', ""),
+    ("profile failure ignored", "if g_gui:loadProfiles(base .. PROFILES_XML) == false then",
+     "g_gui:loadProfiles(base .. PROFILES_XML)\n        if false then"),
     ("showDialog raise escapes", "pcall(function() return g_gui:showDialog(DIALOG_NAME) end)",
      "true, g_gui:showDialog(DIALOG_NAME)"),
     ("nil dialog accepted", "elseif shown == nil then", "elseif false then"),
@@ -270,6 +284,8 @@ MOD_CASES = {
     "refused write unsaid": "a save that leaves the board out says so while the board is closed",
     "raising save unsaid": "a save that leaves the board out says so while the board is closed",
     "good save keeps the notice": "a good save clears the notice and a later failed one sets it again",
+    "good save clears every message": "a good save keeps the refusal that replaced the warning",
+    "refresh inside save": "a refresh error cannot turn a good save into a failed save",
     "toggle keeps the notice": "the toggle hides a notice and still toggles the board",
     "toggle without a board keeps the notice": "a refused read says so without a board until the toggle",
     "unsavable session unsaid": "a session without the file calls says from load that it cannot save",
@@ -283,6 +299,7 @@ MOD_CASES = {
     "new savegame noticed as unread": "a new savegame without a folder starts empty and reports no missing name",
     "missing name hides save off": "a session that cannot save says that before a missing savegame name",
     "fallback log line removed": "loadGui nil -> text board plus log line",
+    "profile failure ignored": "loadProfiles false stops setup before creating or loading the dialog",
     "showDialog raise escapes": "showDialog raises or returns nil after opening: text board takes over once",
     "nil dialog accepted": "showDialog raises or returns nil after opening: text board takes over once",
     "failed creation accepted": "onCreate failure selects the text board before registration",
