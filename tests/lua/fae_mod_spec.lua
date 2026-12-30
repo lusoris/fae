@@ -2129,7 +2129,10 @@ case("loadProfiles false stops setup before creating or loading the dialog", fun
     local path = "gui/FaeProfiles.xml"
     expectEqual(world.gui.profiles[1], MOD_DIRECTORY .. path, "profile load path")
     expectEqual(printed(world, "menu board unavailable (" .. path .. "), the text board is used"), 1, "profile path")
-    expectEqual(#world.printed, 2, "board ready and one fallback line")
+    expectEqual(printed(world, "job board ready"), 1, "board ready")
+    expectEqual(printed(world, "menu board"), 1, "one fallback line")
+    expectEqual(printed(world, "the hired helper is off"), 1, "no helper modules in this world")
+    expectEqual(#world.printed, 3, "no other line")
     press(world, "FAE_BOARD_TOGGLE")
     expectEqual(frame(world):find("<fae_title>", 1, true) ~= nil, true, "text board opens")
 end)
