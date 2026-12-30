@@ -30,9 +30,11 @@ toggles the text board open and closed and all seven `Left Ctrl` actions below
 remain active. List, button, text and class methods called inside `BoardDialog`
 callbacks (`setDataSource`, `reloadData`, `getSelectedIndexInSection`,
 `setDisabled`, `setText`, `superClass`; `setDelegate`, `super.onOpen` and
-`super.onClose` are checked before calling) are not checked at start: a missing
-one logs `FAE: menu board <callback> failed: <problem>` without switching to
-the text board.
+`super.onClose` are checked before calling) are not checked at start. An error
+in `onCreate` selects the text board before the first toggle. An error in
+`onOpen` closes the menu and opens the text board. Errors in other guarded
+callbacks log `FAE: menu board <callback> failed: <problem>` and leave the
+menu available.
 
 Checked in FS25 1.26 on 2026-12-29 in a single-player career: opening the
 dialog on foot and in a vehicle (`Esc` closes), the empty-board line, adding
@@ -50,14 +52,13 @@ is in use (`Mod.state.dialog ~= nil`) or no board view is loaded
 (`Mod.state == nil` or `Mod.state.view == nil`),
 `setActionEventTextVisibility` keeps only `FAE_BOARD_TOGGLE` visible in the
 game’s key help, while text-board fallback mode already active at registration
-with a loaded view leaves all seven actions visible (if `g_gui:showDialog`
-returns `nil` in `openDialog()`, the text board opens and the other six keys
-work while staying hidden in the key help until the game registers the actions
-again).
+with a loaded view leaves all seven actions visible. If the menu fails to open,
+FAE restores the hidden keys from each input component’s last registration
+when the game’s key help method is available.
 
 | Default key / menu action | Action ID / button | Control settings or button label | Behaviour |
 | --- | --- | --- | --- |
-| Left Ctrl + J | `FAE_BOARD_TOGGLE` | Job board | With the menu board ready, opens `FaeBoardDialog` when no game GUI is visible (`g_gui:getIsGuiVisible()`) and does not close an open dialog (use `Esc` / menu back); opening or closing shows no notice of its own, while opening dismisses any pending yellow HUD notice (`fae_notice_not_saved`, `fae_notice_save_off`, `fae_notice_not_loaded`, `fae_notice_previous`) and moves it into the dialog’s message line, or clears the message line if none is pending (if `g_gui:showDialog` returns `nil`, logs the fallback and opens the text board with that pending notice). In text-board fallback mode (`state.dialog == nil`), toggles the text board open and closed (`BoardView.toggle`), hides any pending yellow HUD notice, and clears any refusal message without showing a notice. When no board could be loaded (`state.view == nil`), keeps the board off and toggles `fae_notice_not_loaded` (`FAE: saved board not read. Back up any board files; see log.txt.`) off and back on. |
+| Left Ctrl + J | `FAE_BOARD_TOGGLE` | Job board | With the menu board ready, opens `FaeBoardDialog` when no game GUI is visible (`g_gui:getIsGuiVisible()`) and does not close an open dialog (use `Esc` / menu back). Opening or closing shows no notice of its own. Opening dismisses any pending yellow HUD notice (`fae_notice_not_saved`, `fae_notice_save_off`, `fae_notice_not_loaded`, `fae_notice_previous`) and moves it into the dialog’s message line, or clears the message line if none is pending. If opening fails, FAE logs the fallback and opens the text board with that pending notice. In text-board fallback mode (`state.dialog == nil`), toggles the text board open and closed (`BoardView.toggle`), hides any pending yellow HUD notice, and clears any refusal message without showing a notice. When no board could be loaded (`state.view == nil`), keeps the board off and toggles `fae_notice_not_loaded` (`FAE: saved board not read. Back up any board files; see log.txt.`) off and back on. |
 | Menu accept (`buttonOK`) / fallback Left Ctrl + Enter | `actButton` / `FAE_BOARD_ACT` | Claim, Start, Finish, or Next step / Job board: next step of the job | Steps the selected job from `open` to `claimed`, `claimed` to `active`, or `active` to `finished`. In the menu dialog the button caption names the next step (`Claim`, `Start`, `Finish`, else `Next step`) and is disabled when the list is empty; refuses on a `finished` job. |
 | Menu cancel (`buttonCancel`) / fallback Left Ctrl + Backspace | `releaseButton` / `FAE_BOARD_RELEASE` | Hand back / Job board: hand the job back | Returns a selected `claimed` or `active` job to `open`. Disabled in the menu dialog when the list is empty; refuses when the selected job is `open` or `finished`. |
 | Menu activate (`buttonActivate`) / fallback Left Ctrl + N | `addButton` / `FAE_BOARD_ADD` | Add job / Job board: add a job | Closes the menu dialog first (when open), opens the four `TextInputDialog` prompts in order (`Cargo`, `Quantity (no thousands separator)`, `Source`, `Destination`), and reopens the menu dialog from `draw` once the form ends (accepted, refused or cancelled). Refuses immediately if the board already holds 256 jobs. |
@@ -139,6 +140,7 @@ out of numbers closes the form.
 | `FS25_FAE.zip` | Game `mods` folder (`Documents\My Games\FarmingSimulator2025\mods` on Windows; inside the Proton prefix on Linux) | Installable mod zip holding `modDesc.xml`, `icon_fae.dds`, `gui/FaeBoardDialog.xml`, `gui/FaeProfiles.xml`, `LICENSE.txt` (EUPL-1.2) and `lua/fae/*.lua`. Keep zipped and keep this exact file name. |
 | `faeJobBoard.xml` | Savegame folder (`savegame1`, `savegame2`, ...) | Current saved job board (`formatVersion`, `jobCount`, `retiredCount`, `checksum`, jobs and retired IDs). |
 | `faeJobBoardPrevious.xml` | Same savegame folder | Backup copy holding the board from the save before. |
+| Copies of unread board files | User profile under `modSettings/FS25_FAE/unread/<savegame folder>/` | FAE uses the original filename or adds a suffix from `.2` to `.1000` to leave earlier copies untouched. If all names are taken, FAE logs the failure and continues without a new copy. |
 | `log.txt` | Parent folder of `mods` (`Documents\My Games\FarmingSimulator2025\log.txt`) | Game log file where FAE writes `FAE:` status and diagnostic lines. |
 
 ## Save and load
@@ -160,11 +162,13 @@ of the save before.
 - A different format version in the main file rules out that fallback.
   If the format differs or no existing board can be read, the board and saving
   are disabled for the session: `Left Ctrl + J` only toggles the warning notice
-  and FAE writes no new board. At a career save, FAE carries each unread board
-  file from the loaded folder into the new save folder unchanged with
-  `copyFile` (logging `was not carried to` if `copyFile` is missing or fails),
-  and the game keeps the older folder in `savegameBackup`; back the files up
-  before you repair or remove them.
+  and FAE writes no new board. At load, FAE tries to keep a copy of each
+  unread file in the user profile. A career save copies missing files from
+  the loaded folder into the new save folder unchanged. If a failed copy
+  and a folder swap leave a file missing, the next save can use the profile
+  copy made during this session. FAE never loads these copies as boards.
+  Check `log.txt` for `was not carried to` and the game’s `savegameBackup`
+  for the old folder. Back up the files before you repair or remove them.
 
 ### Saving a loaded board
 
@@ -191,7 +195,7 @@ failed, keep the game open while you check the log and back up your files.
 
 ### Menu board dialog (default)
 
-When `FAE: menu board ready` is logged, `Left Ctrl + J` opens `FaeBoardDialog`
+When `FAE: menu board ready` is logged, `Left Ctrl + J` tries to open `FaeBoardDialog`
 (pressing `Left Ctrl + J` again does not close it; `Esc` / `MENU_BACK` closes
 it) and `draw()` renders no HUD text rows while the dialog is open:
 
@@ -266,7 +270,7 @@ cannot start a forged log line.
 | --- | --- |
 | `FAE: job board ready, <N> jobs` | The mod loaded and the board holds `<N>` jobs. |
 | `FAE: menu board ready` | `gui/FaeProfiles.xml` and `gui/FaeBoardDialog.xml` loaded and the menu dialog is active. |
-| `FAE: menu board unavailable (<part>), the text board is used` | A startup GUI check in `dialogPart()` failed, loading the profiles or dialog XML failed, or `g_gui:showDialog` returned `nil` (`<part>` is `FaeBoardDialog`); the fallback text board is used for the rest of the session. |
+| `FAE: menu board unavailable (<part>), the text board is used` | A startup GUI check, profile or XML load, `onCreate` or `onOpen` failed, or `g_gui:showDialog` raised an error or returned `nil`. FAE uses the text board for the rest of the session. |
 | `FAE: this savegame has no folder yet, starting an empty board` | A newly started career slot has not been saved to disk yet. |
 | `FAE: the key for <ACTION> was not registered; another action may use its key` | The game reported a key binding collision for `<ACTION>`; rebind it in the control settings (logged once per action). |
 | `FAE: <path> was not read: <reason>; the board of the save before was loaded from <previous>` | Primary board file was missing or damaged; backup file loaded instead. |

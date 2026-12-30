@@ -75,10 +75,12 @@ local function copy(values)
     return result
 end
 
---- Install XML and file stubs over `world.files`, keeping the open documents in `world.open`. `world.failSave` and
+--- Install XML and file stubs over `world.files`, leaving profile storage absent unless a case supplies it.
+-- Keep open documents in `world.open`. `world.failSave` and
 -- `world.damage` act on every path, or on `world.only` alone when a case sets it; `copyFile` copies inside
 -- `world.files` without returning a value.
 local function stubXml(world)
+    getUserProfileAppPath, createFolder = nil, nil
     local nextId = 0
     --- Open a document over `values` for `path` and return its id.
     local function openDocument(path, values)
@@ -294,6 +296,7 @@ local function stubDialogClasses(world)
 end
 
 --- Install Class, DialogElement, g_currentModDirectory and g_gui stubs, recording into `world.gui`.
+-- A case can remove setDataSource before onCreate by setting `world.brokenList`.
 local function stubGui(world)
     world.gui = {
         profiles = {}, loaded = {}, dialogs = {}, current = nil, currentName = nil,
@@ -311,6 +314,9 @@ local function stubGui(world)
             world.gui.dialogs[name] = controller
             controller.name = name
             bindControls(controller)
+            if world.brokenList then
+                controller.jobList.setDataSource = nil
+            end
             if controller.onCreate then
                 controller:onCreate()
             end
@@ -1993,6 +1999,110 @@ case("DialogElement missing -> text board plus log line", function()
     expectEqual(string.find(frame(world), "<fae_title>", 1, true) ~= nil, true, "text board opens")
 end)
 
+--- Check one opening failure, the reason, the visible board and the next toggle.
+local function expectOpenFallback(world, reason)
+    local before = #world.printed
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(world.mod.state.dialog, nil, "controller cleared")
+    expectEqual(world.gui.current, nil, "no menu left open")
+    expectEqual(world.mod.state.view.open, true, "text board open")
+    expectEqual(string.find(frame(world), "<fae_title>", 1, true) ~= nil, true, "text drawn")
+    expectEqual(printed(world, "the text board is used"), 1, "fallback logged")
+    expectEqual(printed(world, reason), 1, "reason logged")
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(frame(world), "", "second toggle closes text board")
+    expectEqual(#world.printed, before + 1, "one line across both toggles")
+end
+
+case("showDialog raises or returns nil after opening: text board takes over once", function()
+    for _, raises in ipairs({ true, false }) do -- bound: raise and nil
+        local world = newWorld()
+        start(world)
+        local show = g_gui.showDialog
+        g_gui.showDialog = function(...)
+            show(...)
+            if raises then
+                error("show broke")
+            end
+            return nil
+        end
+        expectOpenFallback(world, raises and "show broke" or DIALOG_NAME)
+    end
+end)
+
+case("onCreate failure selects the text board before registration", function()
+    local world = newWorld(nil, function(w) w.brokenList = true end)
+    start(world)
+    expectEqual(printed(world, "menu board ready"), 0, "no ready line")
+    expectEqual(printed(world, "setDataSource"), 1, "creation error once")
+    expectEqual(printed(world, "the text board is used"), 1, "fallback logged")
+    expectEqual(world.mod.state.dialog, nil, "no dialog")
+    expectEqual(#world.visibility, 0, "no hidden keys")
+    expectEqual(frame(world), "", "starts closed")
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(string.find(frame(world), "<fae_title>", 1, true) ~= nil, true, "text drawn")
+end)
+
+case("onOpen failure closes the shown menu before and after the opened hook", function()
+    for _, method in ipairs({ "setDataSource", "reloadData" }) do -- bound: bind and refresh
+        local world = newWorld()
+        start(world)
+        world.mod.state.dialog.jobList[method] = nil
+        expectOpenFallback(world, method)
+        expectEqual(world.gui.superClosed, 1, "dialog closed once")
+    end
+end)
+
+case("fallback restores the latest hidden keys of each component", function()
+    local world = newWorld()
+    start(world)
+    removeByTarget(world, world.component)
+    world.gameRegister(world.component)
+    local other = newComponent()
+    g_inputBinding:beginActionEventsModification("VEHICLE")
+    other:registerGlobalPlayerActionEvents()
+    g_inputBinding:endActionEventsModification()
+    local hidden = {}
+    for index = 8, 21 do -- bound: last two sets of seven registrations
+        local event = world.visibility[index]
+        if not event.visible then
+            hidden[event.id] = true
+        end
+    end
+    world.visibility = {}
+    g_gui.showDialog = function() return nil end
+    expectOpenFallback(world, DIALOG_NAME)
+    expectEqual(#world.visibility, 12, "six per component")
+    for _, event in ipairs(world.visibility) do -- bound: twelve hidden actions
+        expectEqual(hidden[event.id], true, "current hidden id " .. event.id)
+        expectEqual(event.visible, true, "restored " .. event.id)
+        hidden[event.id] = nil
+    end
+    expectEqual(next(hidden), nil, "all restored")
+end)
+
+case("missing or raising key help cannot interrupt fallback", function()
+    for _, raises in ipairs({ false, true }) do -- bound: missing and raising method
+        local world = newWorld()
+        start(world)
+        local change = g_inputBinding.setActionEventTextVisibility
+        world.visibility = {}
+        g_inputBinding.setActionEventTextVisibility = raises and function(self, id, visible)
+            if id == "event-2" then
+                error("one bad event")
+            end
+            change(self, id, visible)
+        end or nil
+        g_gui.showDialog = function() return nil end
+        press(world, "FAE_BOARD_TOGGLE")
+        expectEqual(world.mod.state.view.open, true, "fallback open")
+        expectEqual(printed(world, "FAE_BOARD_TOGGLE failed"), 0, "failure contained")
+        expectEqual(printed(world, raises and "one bad event" or "setActionEventTextVisibility is missing"),
+            1, "key help error reported")
+        expectEqual(#world.visibility, raises and 5 or 0, "other keys still restored")
+    end
+end)
+
 case("second loadMap", function()
     local world = newWorld()
     start(world)
@@ -2513,6 +2623,133 @@ case("unread board, swap save: both files carried byte for byte; next load refus
             noLeak(again)
         end
     end)
+
+local UNREAD = "/profile/modSettings/FS25_FAE/unread/save/"
+local KEPT = UNREAD .. "faeJobBoard.xml"
+local KEPT_PREVIOUS = UNREAD .. "faeJobBoardPrevious.xml"
+
+--- Supply a profile path and record the folders requested from the game.
+local function profile(world)
+    world.folders = {}
+    getUserProfileAppPath = function() return "/profile/" end
+    createFolder = function(path)
+        world.folders[#world.folders + 1] = string.gsub(path, "/$", "")
+    end
+end
+
+case("two unread files survive a failed carry and the next folder swap", function()
+    local main, earlier = { raw = "bad\000main" }, { raw = "bad\000previous" }
+    local world = newWorld({ [PATH] = copy(main), [PREVIOUS] = copy(earlier) }, profile)
+    start(world)
+    local working = copyFile
+    copyFile = function() error("first save failed") end
+    swapSave(world)
+    expectEqual(world.files[PATH], nil, "first swap lost main")
+    expectEqual(world.files[PREVIOUS], nil, "first swap lost previous")
+    expectEqual(sameTable(world.files[BACKUP_DIRECTORY .. "/faeJobBoard.xml"], main), true, "original intact")
+    copyFile = working
+    swapSave(world)
+    expectEqual(sameTable(world.files[PATH], main), true, "second swap restored main bytes")
+    expectEqual(sameTable(world.files[PREVIOUS], earlier), true, "second swap restored previous bytes")
+    expectEqual(sameTable(world.files[KEPT], main), true, "main copy intact")
+    expectEqual(sameTable(world.files[KEPT_PREVIOUS], earlier), true, "previous copy intact")
+    expectEqual(frame(world), NOT_LOADED, "never loaded as a board")
+    expectEqual(printed(world, "was not carried"), 2, "one failure per file")
+    expectEqual(table.concat(world.folders, " "), "/profile/modSettings /profile/modSettings/FS25_FAE "
+        .. "/profile/modSettings/FS25_FAE/unread /profile/modSettings/FS25_FAE/unread/save", "all levels once")
+    world.files[PATH].raw = "changed"
+    swapSave(world)
+    expectEqual(world.files[PATH].raw, "changed", "loaded file takes priority")
+    expectEqual(world.files[KEPT].raw, main.raw, "kept copy unchanged")
+end)
+
+case("failed carry from the kept copy names that copy", function()
+    local world = newWorld({ [PATH] = { raw = "unread" } }, profile)
+    start(world)
+    copyFile = function() return false end
+    swapSave(world)
+    swapSave(world)
+    expectEqual(printed(world, KEPT .. " was not carried"), 1, "second failure names kept file")
+    expectEqual(world.files[KEPT].raw, "unread", "named source still present")
+    expectEqual(printed(world, "savegameBackup still has it"), 1, "only true for first swap")
+end)
+
+case("missing profile logs once and the loaded folder still supplies the carry", function()
+    local world = newWorld({ [PATH] = { raw = "one" }, [PREVIOUS] = { raw = "two" } })
+    start(world)
+    expectEqual(printed(world, "getUserProfileAppPath is missing"), 1, "missing profile reported")
+    swapSave(world)
+    expectEqual(world.files[PATH].raw, "one", "main carried")
+    expectEqual(world.files[PREVIOUS].raw, "two", "second carried")
+    expectEqual(frame(world), NOT_LOADED, "refusal unchanged")
+end)
+
+case("a stale profile file cannot supply a new session after a failed copy", function()
+    local world = newWorld({ [PATH] = { raw = "stale" } }, profile)
+    start(world)
+    world.mod:deleteMap()
+    world.files[PATH] = { raw = "new" }
+    world.printed = {}
+    local working = copyFile
+    copyFile = function() end
+    start(world)
+    local atLoad = #world.printed
+    swapSave(world)
+    copyFile = working
+    swapSave(world)
+    expectEqual(world.files[PATH], nil, "stale bytes not carried")
+    expectEqual(world.files[KEPT].raw, "stale", "old copy left alone")
+    expectEqual(frame(world), NOT_LOADED, "no board loaded")
+    expectEqual(atLoad, 2, "one copy error plus refusal")
+end)
+
+case("a fresh copy beside an old one supplies only the new bytes", function()
+    local world = newWorld({ [PATH] = { raw = "new" }, [KEPT] = { raw = "old" } }, profile)
+    start(world)
+    world.files[PATH] = nil
+    swapSave(world)
+    expectEqual(world.files[PATH].raw, "new", "current bytes restored")
+    expectEqual(world.files[KEPT].raw, "old", "old copy unchanged")
+    expectEqual(world.files[KEPT .. ".2"].raw, "new", "new copy unchanged")
+end)
+
+case("missing or failed folder creation leaves normal carry available", function()
+    local faults = {
+        function() createFolder = nil end,
+        function() createFolder = function() return false end end,
+        function() createFolder = function() error("folder denied") end end,
+    }
+    for _, fault in ipairs(faults) do -- bound: three folder faults
+        local world = newWorld({ [PATH] = { raw = "one" } }, profile)
+        fault()
+        start(world)
+        expectEqual(#world.printed, 2, "one folder error plus refusal")
+        expectEqual(world.files[KEPT], nil, "no profile copy")
+        swapSave(world)
+        expectEqual(world.files[PATH].raw, "one", "original carried")
+        expectEqual(frame(world), NOT_LOADED, "refusal unchanged")
+    end
+end)
+
+case("profile failure on one file leaves the other available for the next save", function()
+    local world = newWorld({ [PATH] = { raw = "a" }, [PREVIOUS] = { raw = "b" } }, profile)
+    local working = copyFile
+    copyFile = function(source, target, overwrite)
+        if source == PATH then
+            error("main copy denied")
+        end
+        working(source, target, overwrite)
+    end
+    start(world)
+    expectEqual(printed(world, "main copy denied"), 1, "one error")
+    expectEqual(printed(world, LEAVE_HINT), 1, "normal refusal")
+    copyFile = function() end
+    swapSave(world)
+    copyFile = working
+    swapSave(world)
+    expectEqual(world.files[PATH], nil, "main unavailable")
+    expectEqual(world.files[PREVIOUS].raw, "b", "second kept independently")
+end)
 
 case("copyFile missing, raising, doing nothing: one line each, nothing raised", function()
     local faults = {
