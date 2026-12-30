@@ -204,7 +204,7 @@ case("half second samples move the target and walking preserves cargo", function
     equal(mill.z, -400, "destination")
     w.vehicle = nil
     equal(tick(w, 1), mill, "on foot")
-    equal(lines(w)[1], "fae_drive_to_destination Mill 380 m 20", "cargo retained")
+    equal(lines(w)[1], "fae_drive_to_destination Mill 380 m 80", "cargo retained")
     equal(w.reads, 2, "no read on foot")
     assert(Board.cancel(w.board, "a", "player", w.epoch))
     assert(Board.claim(w.board, "a", "player"))

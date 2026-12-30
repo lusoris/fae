@@ -119,7 +119,12 @@ without ever steering your vehicle:
   `Pick up at Silo · <distance> · 5000 l left to load`.
   The second line shows the next road turn (`Turn left in <distance>`,
   `Turn right in <distance>`, `Turn around in <distance>`, or `Straight ahead`), or
-  `Direct · <degrees>°` off the road network. FAE can skip a short yard road
+  `Direct · <degrees>°` off the road network.
+  If you face more than 120° away from the route with over 30 m of road left,
+  the second line says `Turn around` without a distance. The usual instruction
+  returns below 90°, when the heading is unknown or in the last 30 m.
+  This warning leaves the route unchanged. It has not been tried in the game yet.
+  FAE can skip a short yard road
   and guide you to a nearby main road. It tries up to eight road networks
   near both you and the station, starting with the shortest combined access
   distance. If no route starts within 25 m, FAE looks up to 250 m away.
@@ -175,9 +180,9 @@ claimed the job again with cargo still aboard) moves it to `active` by itself.
 Once your load fills the trailer, covers what the job needs, or leaves 60
 metres from the source, the map marker moves to the destination and the
 guidance line switches to
-`Deliver to Grain Barge Terminal 02 · <distance> · <remaining> l left to load`.
-Here `<remaining>` is how much still needs to be picked up at the source (`0`
-once the full `5000` litres are on your trailer). Unloading cargo back into the
+`Deliver to Grain Barge Terminal 02 · <distance> · <amount> l aboard`.
+The amount shows how many litres of the job's recorded cargo you still carry.
+For a full load in this example, it reads `5000 l aboard`. Returning cargo to the
 source station reduces your counted load again.
 
 If you need to put a `claimed` or `active` job aside, activate **Hand back**
@@ -194,7 +199,8 @@ already starts or finishes the job, the button takes no further step.
 ### 5. Unload and finish the job
 
 Within 40 metres of the matched destination station, the guidance line changes
-to `Unload at Grain Barge Terminal 02 · <distance> · <remaining> l left to load`.
+to `Unload at Grain Barge Terminal 02 · <distance> · <amount> l aboard`.
+The amount falls as you unload.
 When you unload more than 1 litre within 60 metres of the destination and the
 reading settles for 2 seconds (or you leave 60 metres), FAE records an unload
 receipt:
@@ -247,6 +253,13 @@ taking the job, FAE shows the failure and leaves the next attempt to you.
 Courseplay is not supported yet; FAE hands a job to AutoDrive or to the game's
 own helper. Follow-up is tracked in
 [Issue 261](https://github.com/lusoris/fae/issues/261).
+
+If the game rejects the load-and-deliver job during validation, for example
+because the source is empty, FAE checks whether you already carry recorded
+cargo for this job. If so, it tries one delivery straight to the destination.
+If that check also fails, you see the original refusal. A successful start
+writes `FAE: native helper delivers the cargo aboard, the source gave: <message>`
+to the log. This delivery through FAE has not been tried in the game yet.
 
 These four conditions let you hand over the job.
 

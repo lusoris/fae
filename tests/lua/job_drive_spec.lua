@@ -480,7 +480,7 @@ case("refused samples leave the leg and retry timer unchanged", function()
     local bad = seen(0 / 0, 0)
     refused("", Drive.update(drive, bad, 5))
     bad = seen(20, 0)
-    bad.heading = at(0, math.huge)
+    bad.heading = at(0, "north")
     refused("", Drive.update(drive, bad, 5))
     for _, value in ipairs({ 0 / 0, math.huge, -1, "3", false }) do -- bound: five invalid values
         bad = seen(20, 0)
@@ -519,12 +519,86 @@ end)
 local function translate(key)
     local formats = {
         fae_drive_to_source = "From %s %s %s l", fae_drive_to_destination = "To %s %s %s l",
+        fae_drive_loading = "Load at %s %s %s l left", fae_drive_unloading = "Unload at %s %s %s l aboard",
+        fae_drive_turn_around = "Turn around",
         fae_drive_turn_left = "Left in %s", fae_drive_turn_right = "Right in %s",
         fae_drive_direct = "Direct %d", fae_drive_straight = "Straight", fae_drive_no_route = "No route",
         fae_drive_done = "Done",
     }
     return formats[key]
 end
+
+case("pickup shows litres left and delivery shows litres aboard", function()
+    local drive = start()
+    local function first(sample)
+        return assert(Drive.lines(step(drive, sample), translate))[1]
+    end
+    equal(first(seen(20, 0)), "From Farm 190 m 100 l", "pickup")
+    equal(first(seen(200, 10, 25)), "Load at Farm 0 m 75 l left", "loading")
+    equal(first(seen(200, 100, 25)), "To Mill 300 m 25 l", "delivery")
+    equal(first(seen(400, 200, 12, 88, 13)), "Unload at Mill 0 m 12 l aboard", "unloading")
+end)
+
+case("the report carries valid litres aboard even at pickup", function()
+    local report = step(start(), seen(20, 0))
+    equal(report.aboard, 0, "empty")
+    report.turnAround = "yes"
+    refused("fae_reason_view", Drive.lines(report, translate))
+    report.turnAround = false
+    report.aboard = nil
+    refused("fae_reason_view", Drive.lines(report, translate))
+    for _, value in ipairs({ -1, "1", false, math.huge, 0 / 0 }) do -- bound: five invalid amounts
+        report.aboard = value
+        refused("fae_reason_view", Drive.lines(report, translate))
+    end
+end)
+
+local function facing(drive, sample, heading)
+    sample.heading = heading
+    local report = step(drive, sample)
+    equal(report.status, "driving", "still driving")
+    return assert(Drive.lines(report, translate))[2]
+end
+
+case("turn around overrides the next turn above 120 degrees until below 90", function()
+    local sample = seen(80, 0, 10)
+    local drive = start(sample)
+    local route = drive.guidance.route
+    local function line(degrees)
+        local angle = math.rad(degrees)
+        return facing(drive, sample, at(math.cos(angle), math.sin(angle)))
+    end
+    equal(line(119), "Left in 120 m", "119 degrees")
+    equal(line(120), "Left in 120 m", "120 degrees")
+    equal(line(121), "Turn around", "121 degrees")
+    equal(line(91), "Turn around", "91 degrees")
+    equal(facing(drive, sample, at(0, 1)), "Turn around", "90 degrees")
+    equal(line(89), "Left in 120 m", "89 degrees")
+    equal(drive.guidance.route, route, "same route")
+    equal(drive.leg.replans, 0, "no replan")
+    equal(drive.guidance.offSeconds, 0, "no off-route delay")
+    equal(facing(drive, seen(200, 80, 10), at(0, -1)), "Turn around", "northbound segment")
+end)
+
+case("unknown headings and direct guidance keep their usual line", function()
+    local sample = seen(80, 0, 10)
+    local drive = start(sample)
+    for _, heading in ipairs({ false, at(0, 0), at(math.huge, 1), at(1, 0 / 0) }) do -- bound: four unknowns
+        equal(facing(drive, sample, at(-2, 0)), "Turn around", "reverse")
+        equal(facing(drive, sample, heading or nil), "Left in 120 m", "unknown")
+    end
+    sample.heading = at(-1, 0)
+    local direct = step(start(sample, emptyMap()), sample)
+    equal(direct.status, "direct", "no road")
+    equal(assert(Drive.lines(direct, translate))[2], "Direct 58", "direct bearing")
+end)
+
+case("turn around stops at thirty route metres even with a long station approach", function()
+    local world = lanes({ { "main", 0, 0, 400 } })
+    local drive = pickup(world, seen(100, 0), 70)
+    equal(facing(drive, seen(369, 0), at(-1, 0)), "Turn around", "31 m")
+    equal(facing(drive, seen(370, 0), at(-1, 0)), "Straight", "30 m")
+end)
 
 local function siloTrip(load)
     local world = lanes({ { "silo", 0, 0, 19 }, { "main", 43, 0, 400 }, { "terminal", 15, 312, 400 } })
@@ -742,7 +816,7 @@ case("lines round metres and kilometres and show the next turn", function()
     local drive = start(seen(20, 0, 10))
     local report = step(drive, seen(25, 0, 10))
     local lines = assert(Drive.lines(report, translate))
-    equal(lines[1], "To Mill 580 m 90 l", "nearest ten")
+    equal(lines[1], "To Mill 580 m 10 l", "nearest ten")
     equal(lines[2], "Left in 180 m", "next turn")
     report.turn.turn, report.turn.distance = "right", 1000
     equal(assert(Drive.lines(report, translate))[2], "Right in 1.0 km", "kilometre threshold")

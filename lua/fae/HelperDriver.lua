@@ -1,8 +1,11 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Native LOAD_AND_DELIVER adapter for Handover. GIANTS script documentation v1.20.0.0.
--- Plan fields are vehicle, source and destination station ids, cargo name and trips. engine.now() counts seconds.
+--- Native helper adapter for Handover. GIANTS script documentation v1.20.0.0.
+-- Plans give the vehicle, station ids, cargo name, trips and optional counted litres aboard.
+-- Only after LOAD_AND_DELIVER fails validation with cargo aboard, try DELIVER once without looping.
+-- Keep the original refusal if that fails. Starting DELIVER through this mod is untried in the game.
+-- engine.now() counts seconds. engine.log receives the loading refusal when a delivery starts.
 -- Run 5 (FS25 1.26.0.0, 2026-12-30, normal map, single player): with looping off, the helper made
 -- one trip, unloaded and stopped. The job was delivered and the vehicle was free. The helper stayed
 -- active the frame after startJob, within the two-second allowance. H stopped the helper and reopened
@@ -25,14 +28,28 @@ local function available(engine, vehicle)
     assert(vehicle:getCanStartAIVehicle() == true, "vehicle cannot start AI")
 end
 
+local function create(types, name, vehicle)
+    local index = assert(types:getJobTypeIndexByName(name), "missing job type")
+    local job = assert(types:createJob(index), "unknown job type")
+    assert(job:getIsAvailableForVehicle(vehicle), "job unavailable for vehicle")
+    return job
+end
+
+local function deliver(engine, vehicle, farm, destination)
+    local job = create(engine.types, "DELIVER", vehicle)
+    job:applyCurrentState(vehicle, engine.mission, farm, false)
+    job.vehicleParameter:setVehicle(vehicle)
+    job.unloadingStationParameter:setUnloadingStation(destination)
+    if job.loopingParameter then job.loopingParameter:setIsLooping(false) end
+    job:setValues()
+    if job:validate(farm) == true then return job end
+end
+
 local function prepare(engine, plan)
     local vehicle = plan.vehicle
     available(engine, vehicle)
     assert(type(plan.trips) == "number" and plan.trips >= 1 and plan.trips % 1 == 0, "invalid trip count")
-    local types = engine.types
-    local index = assert(types:getJobTypeIndexByName("LOAD_AND_DELIVER"), "missing job type")
-    local job = assert(types:createJob(index), "unknown job type")
-    assert(job:getIsAvailableForVehicle(vehicle), "job unavailable for vehicle")
+    local job = create(engine.types, "LOAD_AND_DELIVER", vehicle)
     local farm = assert(engine.farmId(), "missing farm")
     job:applyCurrentState(vehicle, engine.mission, farm, false)
     local source = assert(engine.station("loading", plan.source), "missing loading station")
@@ -45,13 +62,20 @@ local function prepare(engine, plan)
     job.fillTypeParameter:setFillTypeIndex(cargo)
     job.loopingParameter:setIsLooping(plan.trips > 1)
     job:setValues()
+    local trip = { job = job, farm = farm, vehicle = vehicle, source = plan.source, destination = plan.destination,
+        cargo = plan.cargo, trips = plan.trips }
     local valid, message = job:validate(farm)
     if valid ~= true then
-        if type(message) == "string" then return nil, message, message end
-        return nil, "invalid helper job"
+        local aboard, delivery = plan.aboard
+        if type(aboard) == "number" and aboard > 0 and aboard < math.huge then
+            delivery = guarded(nil, deliver, engine, vehicle, farm, destination)
+        end
+        local reason = type(message) == "string" and message or "invalid helper job"
+        if not delivery then return nil, reason, type(message) == "string" and message or nil end
+        trip.job, trip.aboard = delivery, aboard
+        trip.logLine = "FAE: native helper delivers the cargo aboard, the source gave: " .. reason
     end
-    return { job = job, farm = farm, vehicle = vehicle, source = plan.source, destination = plan.destination,
-        cargo = plan.cargo, trips = plan.trips }
+    return trip
 end
 
 local function active(engine, trip)
@@ -89,7 +113,7 @@ function HelperDriver.new(engine)
         checked = nil
         assert(trip and trip.vehicle == plan.vehicle and trip.source == plan.source
             and trip.destination == plan.destination and trip.cargo == plan.cargo
-            and trip.trips == plan.trips, "plan needs a check")
+            and trip.trips == plan.trips and (not trip.aboard or trip.aboard == plan.aboard), "plan needs a check")
         available(engine, trip.vehicle)
         assert(trip.farm == engine.farmId(), "farm changed")
         trip.id, trip.claimant, trip.epoch = token.job, token.claimant, token.epoch
@@ -98,6 +122,7 @@ function HelperDriver.new(engine)
         assert(type(trip.started) == "number" and trip.started < math.huge, "invalid start time")
         running = trip
         if engine.system:startJob(trip.job, trip.farm) == false then return nil, "start refused" end
+        if trip.logLine then pcall(rawget(engine, "log") or print, trip.logLine) end
         return true
     end
 

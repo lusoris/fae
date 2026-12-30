@@ -3,6 +3,7 @@
 
 --- Follow the guided job across manual and helper claims. Load JobBoard, DriveShell and Handover first.
 -- Keep sampling for up to three seconds after the helper ends so a final transfer can settle.
+-- Pass the counted cargo aboard after the player's final sample to the driver, or nil if unknown.
 -- Driving text uses fae_auto_driving for native and fae_auto_driving_<name> for other drivers.
 -- source() defines FaeAutoShell and dofile also returns it.
 
@@ -11,7 +12,7 @@ local AutoShell = {}
 local AUTO, EPSILON = "fae_auto_", 1e-9
 
 local function flush(auto, shell)
-    if shell then DriveShell.flush(shell, auto.board) end
+    if shell then return DriveShell.flush(shell, auto.board) end
 end
 
 --- Forward driver calls. Retain the vehicle through failed stops, including cleanup after a failed start.
@@ -129,13 +130,13 @@ function AutoShell.toggle(auto, shell, claimant, vehicle)
     if not claimant or (trip and trip.claimant or pending) ~= claimant then return notice(auto, AUTO .. "job") end
     if not vehicle then return notice(auto, AUTO .. "vehicle") end
     if not trip or trip.capacity <= 0 then return notice(auto, AUTO .. "check") end
-    flush(auto, shell)
+    local aboard = flush(auto, shell)
     local job = Board.get(auto.board, trip.job)
     if not held(job, trip) then
         return notice(auto, AUTO .. "job", job)
     end
     local plan = { vehicle = vehicle, source = trip.source, destination = trip.destination, cargo = trip.cargo,
-        trips = math.max(1, math.ceil((job.quantity - job.delivered) / trip.capacity)) }
+        aboard = aboard, trips = math.max(1, math.ceil((job.quantity - job.delivered) / trip.capacity)) }
     for i, name in ipairs(auto.names) do -- bound: registered driver count
         auto.refused, auto.detail, auto.validation = false, nil, nil
         local token, reason, returned = Handover.begin(auto.handover, job.id, claimant, trip.epoch, name, plan)

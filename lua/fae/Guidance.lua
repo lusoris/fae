@@ -21,6 +21,7 @@
 -- when a non-zero `heading = { east = <m>, north = <m> }` is given, an edge
 -- pointing against the heading (dot product below zero) loses to one that does
 -- not, distinguishing two opposite edges over one road and wrong-way driving.
+-- For JobDrive, track also reports the heading cosine at the matched route segment when known.
 --
 -- Map positions put east to the right and north up (`lua/fae/Units.lua`). With
 -- east to the right and north up, a counter-clockwise turn is `"left"` and a
@@ -618,7 +619,8 @@ local function locate(graph, index, position, near, goalNode, grouped)
     if best == nil then
         return nil, "no road within " .. string.format("%g", spec.within) .. " m"
     end
-    return hits or { edge = best.edge, metres = best.metres, off = best.off }
+    return hits or { edge = best.edge, metres = best.metres, off = best.off,
+        cosAngle = goalNode and spec.heading.active and best.cosAngle or nil }
 end
 
 --- Find the nearest open edge to `position` within `near` (`within` metres or `{ within, route, heading, visited }`).
@@ -1038,7 +1040,7 @@ local function activeStep(state, pos, heading, seconds, world)
     if edgeIndex then
         state.offSeconds = 0.0
         local report, reason = drivingReport(state, routeHit, false, edgeIndex)
-        if world and report then report.routeIndex = edgeIndex end
+        if world and report then report.routeIndex, report.cosAngle = edgeIndex, routeHit.cosAngle end
         return report, reason
     end
     return offRouteStep(state, pos, heading, seconds, world)

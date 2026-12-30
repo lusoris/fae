@@ -379,9 +379,20 @@ because the ledger holds one cargo name per job (`lua/fae/Receipts.lua`).
   announced, `30`° to `150`° announce `left` or `right`, and angles above
   `150`° (`Guidance.UTURN_MIN_DEGREES`) announce `u_turn` (rendered on line 2
   as `Turn around in <distance>` in `lua/fae/JobDrive.lua`). Distances below `1,000` m round
-  to the nearest `10` m (`<N> m`); `1,000` m and above print as `<N.N> km`. On
-  line 1, `%s l left to load` shows `max(0, quantity - delivered - carried)`
-  formatted to whole litres (`%.0f`, `lua/fae/JobDrive.lua`).
+  to the nearest `10` m (`<N> m`); `1,000` m and above print as `<N.N> km`.
+- **Heading warning.** While the status is `driving`, `Guidance.track` supplies
+  the cosine of the angle between the heading and the matched road segment.
+  With more than 30 m left on the road route, an angle over 120° replaces
+  the usual second line with `Turn around` until the angle drops below 90°.
+  The warning clears on a new plan, outside road guidance, at 30 m or less,
+  or when the heading is missing, zero or non-finite. The station approach
+  does not count towards the 30 m. The warning leaves the route, status,
+  replan count and timers unchanged. This line has not been tried in the game yet.
+- **Cargo on line 1.** At pickup, `%s l left to load` shows
+  `max(0, quantity - delivered - carried)`. During delivery and unloading,
+  `%s l aboard` shows the smaller of the recorded balance and the measured
+  cargo on the vehicle. Both amounts round to whole litres
+  (`lua/fae/Haul.lua`, `lua/fae/JobDrive.lua`).
 - **Timers:** `10` s road-spline fingerprint check (`shell.roads = shell.now + 10`,
   plus a check before planning after an idle period), `10` s station list
   refresh (`trip.refresh = trip.now + 10`), `5` s shell retry after a station,
@@ -412,12 +423,13 @@ cargo" below is the resolved engine name:
 | `fae_drive_no_route` | `No route` | No shared component or no usable route in the first eight candidates. |
 | `fae_drive_to_source` | `Pick up at %s · %s · %s l left to load` | Line 1 while guiding to `source` outside `40.0` m (`NEAR`), or outside `60.0` m (`LEAVE`) after loading began. |
 | `fae_drive_loading` | `Load at %s · %s · %s l left to load` | Line 1 at `source` (entered within `40.0` m, held up to `60.0` m). |
-| `fae_drive_to_destination` | `Deliver to %s · %s · %s l left to load` | Line 1 while guiding to `destination` with counted cargo (`> 0.5` l) outside `40.0` m (or outside `60.0` m after unloading began). |
-| `fae_drive_unloading` | `Unload at %s · %s · %s l left to load` | Line 1 at `destination` with counted cargo (entered within `40.0` m, held up to `60.0` m). |
+| `fae_drive_to_destination` | `Deliver to %s · %s · %s l aboard` | You are taking cargo to the destination. |
+| `fae_drive_unloading` | `Unload at %s · %s · %s l aboard` | You have reached the destination with cargo. |
 | `fae_drive_done` | `Delivery complete` | Line 1 when `quantity - delivered <= 0.5` l while the job is still `claimed` or `active`. |
 | `fae_drive_turn_left` | `Turn left in %s` | Line 2 while `driving` on a road route when the next multi-branch junction turns counter-clockwise by `30`° to `150`°. |
 | `fae_drive_turn_right` | `Turn right in %s` | Line 2 while `driving` on a road route when the next multi-branch junction turns clockwise by `30`° to `150`°. |
 | `fae_drive_u_turn` | `Turn around in %s` | Line 2 for a U-turn. |
+| `fae_drive_turn_around` | `Turn around` | The heading warning overrides the next turn or straight instruction. |
 | `fae_drive_straight` | `Straight ahead` | Line 2 while `driving` on a road route when no turn of `30`° or more remains before the goal node. |
 | `fae_drive_direct` | `Direct · %d°` | Line 2 compass bearing (`0`° north, `90`° east) at a station (`loading`, `unloading`), within `15` m of the road goal node (`arrived`), off road (`no_road`, `direct`), during the `3` s `off_route` window, or when `no_route` applies. |
 
@@ -536,7 +548,7 @@ until the next counted receipt on that trip or a trip reset
 ## Hired helper
 
 `FAE_HELPER` (`Left Ctrl + K`) offers the guided job to AutoDrive first and the
-game’s `LOAD_AND_DELIVER` helper second. Press it again to take the job back.
+game’s native helper second. Press it again to take the job back.
 FAE tries the next driver only after a refused check, while the handover is
 idle and the player still holds the unfinished job at the same epoch.
 A failed start triggers cleanup and rollback.
@@ -636,7 +648,7 @@ dialog refuses with `fae_shared_taken` (`lua/fae/SharedBoard.lua`);
   (a missing function adds nothing), so a fuel tank never counts
   (`lua/fae/GameCargo.lua`). `AutoShell`
   sets `trips = max(1, ceil((quantity - delivered) / totalCapacity))`. The
-  native helper enables `loopingParameter` when `trips > 1` (`lua/fae/AutoShell.lua`,
+  native `LOAD_AND_DELIVER` job loops when `trips > 1` (`lua/fae/AutoShell.lua`,
   `lua/fae/HelperDriver.lua`).
 - For the native helper, the AI and cargo names checked by `fillNative` and
   `fillHelper` (`lua/fae/FaeMod.lua`) must be present.
@@ -644,8 +656,22 @@ dialog refuses with `fae_shared_taken` (`lua/fae/SharedBoard.lua`);
   `aiSystem:getAILimitedReached()` is `false`, `vehicle:getIsAIActive()` is
   `false`, `vehicle:getCanStartAIVehicle()` is `true`, `LOAD_AND_DELIVER`
   exists and `getIsAvailableForVehicle(vehicle)` is `true`, `farmId`, both
-  stations and `fillType` resolve, and `job:validate(farm)` returns `true`
+  stations and `fillType` resolve. FAE validates this job first
   (`lua/fae/HelperDriver.lua`).
+
+If `LOAD_AND_DELIVER` fails validation, for example because the source is
+empty, FAE tries `DELIVER` once if the handover sample shows a positive
+amount of recorded job cargo aboard. A failed reading, an empty vehicle
+or a failure before validation leaves the original check unchanged.
+The delivery uses the same vehicle, farm and destination. It runs once,
+with looping off when the parameter exists. If the second job is unavailable,
+raises an error or fails validation, FAE keeps the original refusal.
+FAE has not started this delivery job in the game yet.
+
+The earlier load stays in the ledger. A delivery trip adds an unload
+receipt when the transfer counts. It needs no new load receipt. A full
+delivery finishes the job. If the helper stops with work outstanding,
+the claim reopens after the final readings settle or the wait expires.
 
 ### Helper texts
 
@@ -1055,6 +1081,7 @@ cannot start a forged log line.
 | `FAE: AutoDriveDriver is not loaded, using the native helper only` | `AutoDriveDriver` was absent when setting up the board; only `HelperDriver` is registered (`lua/fae/FaeMod.lua`). |
 | `FAE: the hired helper is off: <reason>` | `AutoShell.new` refused setup or `Handover.restore` failed at load (`lua/fae/FaeMod.lua`). |
 | `FAE: <driver> refused: <reason>` | Once per refused check, including the last driver. See AutoDrive above. |
+| `FAE: native helper delivers the cargo aboard, the source gave: <message>` | FAE started a single delivery. |
 | `FAE: helper stop failed, retrying` | The active helper driver’s `stop` failed; `Handover` entered `stopping` and retries on each tick (`lua/fae/Handover.lua`). |
 | `FAE: the board network: <reason>` | Network event setup, transport or validation diagnostic (logged once per distinct line, `lua/fae/FaeMod.lua`, `lua/fae/BoardEvents.lua`). |
 | `FAE: the host sent no job board` | A joined client exhausted all `24` `"hello"` attempts without receiving a board (`lua/fae/FaeMod.lua`). |

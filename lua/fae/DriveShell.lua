@@ -11,6 +11,7 @@
 -- Sample vehicle clearance, cargo and reachable station stock every half second. Log size fallback,
 -- refused routes and JobDrive's arrival distances for the player or helper. Haul records transfers in the
 -- ledger and updates the board. The caller supplies plain engine functions, including the log.
+-- A handover flush reports counted cargo aboard only when the fresh sample succeeds.
 -- The typed cargo resolves to an engine name (GameCargo.resolve) at each station scan; stations, readings, the plan
 -- and new receipts use that name, the board keeps the typed text. A station refusal names the typed station.
 -- Load Units, RoadGraph, RoadImport, Guidance, GameCargo, JobBoard, Receipts, Haul and JobDrive first.
@@ -287,6 +288,7 @@ local function sample(shell, trip, board, position, scheduled)
         }, trip.now - (trip.lastSample or trip.now))
         trip.lastSample, trip.litres = trip.now, litres
         trip.carried, trip.capacity = Haul.carried(shell.haul, trip.job, litres), cargo.free[name] or 0
+        return true
     else
         warn(shell, "cargo", "cargo read failed, keeping the last reading")
     end
@@ -381,14 +383,13 @@ function DriveShell.flush(shell, board)
     if trip and trip.litres and sameClaim(trip, board, trip.claimant) then
         local ok, place = pcall(shell.engine.place)
         local position = ok and Units.toMap(FRAME, place)
-        if position and trip.places then
-            sample(shell, trip, board, position)
-        end
+        local sampled = position and trip.places and sample(shell, trip, board, position)
         Haul.flush(shell.haul, board, trip.receiptJob)
         if trip.job.state == "finished" then
             delivered(shell, trip.job)
         else
             trip.carried = Haul.carried(shell.haul, trip.job, trip.litres)
+            if sampled then return trip.carried end
         end
     end
 end

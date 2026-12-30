@@ -11,6 +11,10 @@ AUTO = SOURCE / "AutoShell.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("stale custody instead of fresh cargo", "aboard = aboard", "aboard = job.loaded",
+     "the handover uses freshly measured job cargo only"),
+    ("missing cargo in driver plan", "aboard = aboard, ", "",
+     "native delivery after a player load adds only an unload and settles before release"),
     ("last refusal silent", "if auto.refused and auto.log then",
      "if i < #auto.names and auto.refused and auto.log then",
      "all refuse once per toggle and only the last reason shows"),
@@ -71,6 +75,7 @@ class AutoShellSpecTest(lua_spec.LuaSpecCase):
         SOURCE / "Units.lua", SOURCE / "RoadGraph.lua", SOURCE / "RoadImport.lua", SOURCE / "Guidance.lua",
         SOURCE / "GameCargo.lua", SOURCE / "JobLifecycle.lua", SOURCE / "JobBoard.lua", SOURCE / "JobDrive.lua",
         SOURCE / "Receipts.lua", SOURCE / "Haul.lua", SOURCE / "DriveShell.lua", SOURCE / "Handover.lua", AUTO,
+        SOURCE / "HelperDriver.lua",
     )
     MUTATED = AUTO
     MUTANTS = tuple((name, old, new) for name, old, new, _ in DEFECTS)  # bound: declared defects

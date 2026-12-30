@@ -48,6 +48,7 @@
 -- HelperDriver, or if setup fails, log once and keep the board and guidance. AutoDriveDriver is optional.
 -- With no menu open, FAE_HELPER refreshes live bindings and offers the guided job in the player's vehicle to
 -- AutoDrive first, then the native helper on check refusal, or takes a running job back.
+-- Native delivery of cargo already aboard uses the same single-line logger as helper refusals.
 -- Mod.update advances helper time, ticks AutoShell (or DriveShell without AutoShell),
 -- keeps polling a running helper even when guidance is unavailable or raises, and
 -- tracks the helper's vehicle before the player's for cargo, position and the map marker. Drawing shows guidance and
@@ -1194,7 +1195,7 @@ setupAuto = function(state, board)
         log("FAE: AutoShell or HelperDriver is not loaded, the hired helper is off")
         return
     end
-    local helper = { now = function() return state.now end }
+    local helper = { now = function() return state.now end, log = log }
     local drivers = {}
     if AutoDriveDriver then
         drivers[1] = AutoDriveDriver.new(helper)

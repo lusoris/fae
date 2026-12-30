@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import unittest
+import xml.etree.ElementTree as ET
 
 import lua_spec
 
@@ -13,6 +14,36 @@ DRIVE = LUA / "JobDrive.lua"
 
 # Each row names the defect, its anchor, its replacement and the case that must fail.
 DEFECTS = (
+    (
+        "delivery and pickup amounts swapped",
+        "delivery and report.aboard or report.left",
+        "delivery and report.left or report.aboard",
+        "pickup shows litres left and delivery shows litres aboard",
+    ),
+    (
+        "invalid cargo accepted",
+        "not amount(report.aboard)",
+        "false",
+        "the report carries valid litres aboard even at pickup",
+    ),
+    (
+        "heading comparison reversed",
+        "road.cosAngle < -0.5",
+        "road.cosAngle > -0.5",
+        "turn around overrides the next turn above 120 degrees until below 90",
+    ),
+    (
+        "hysteresis removed",
+        "drive.turnAround == true and road.cosAngle <= 0",
+        "false",
+        "turn around overrides the next turn above 120 degrees until below 90",
+    ),
+    (
+        "station approach counts as route",
+        "road.remaining <= 30",
+        "road.remaining + drive.off <= 30",
+        "turn around stops at thirty route metres even with a long station approach",
+    ),
     (
         "teleport counted",
         "step and step <= MAX_STEP",
@@ -417,6 +448,19 @@ class JobDriveSpecTest(lua_spec.Lua54SpecCase):
     MUTATED = DRIVE
     MUTANTS = tuple((name, old, new) for name, old, new, _ in DEFECTS)  # bound: DEFECTS
     MUTANT_CASES = {name: case for name, _, _, case in DEFECTS}  # bound: DEFECTS
+
+    def test_delivery_and_turn_texts(self) -> None:
+        root = ET.parse(lua_spec.ROOT / "mod" / "modDesc.xml")
+        texts = (
+            ("to_destination", "Deliver to %s · %s · %s l aboard", "Liefern an %s · %s · %s l geladen"),
+            ("unloading", "Unload at %s · %s · %s l aboard", "Entladen bei %s · %s · %s l geladen"),
+            ("turn_around", "Turn around", "Wenden"),
+        )
+        for key, english, german in texts:  # bound: three guidance lines
+            with self.subTest(key=key):
+                path = f"l10n/text[@name='fae_drive_{key}']"
+                self.assertEqual(root.findtext(f"{path}/en"), english)
+                self.assertEqual(root.findtext(f"{path}/de"), german)
 
 
 if __name__ == "__main__":
