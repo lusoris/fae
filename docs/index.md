@@ -18,28 +18,22 @@ Haul wheat from the silo to the mill, save halfway through the trip and pick up 
 
 Play in a single-player career on [Farming Simulator 25 for PC](https://www.farming-simulator.com/about.php?platform=pc&game=fs25).
 
-[Install](install.md){ .md-button .md-button--primary }
+[Download FS25_FAE.zip](https://github.com/lusoris/fae/releases/download/v0.1.0/FS25_FAE.zip){ .md-button .md-button--primary }
+[Install](install.md){ .md-button }
 [How it works](guide.md){ .md-button }
 
 </div>
 
-<div class="vx-hero__command" markdown>
-
-Optional build from source
-
-```bash
-git clone --depth 1 https://github.com/lusoris/fae.git
-cd fae
-python3 tools/release_pack/pack.py --out dist
-```
-
-</div>
+<picture class="fae-tractor">
+  <source media="(max-width: 600px)" srcset="assets/readme-phone.svg">
+  <img src="assets/readme.svg" width="100%" alt="fae — work in the field, game first. A red tractor crosses from pixel art into a wheat field.">
+</picture>
 
 </div>
 
 <div class="fae-status" markdown>
 
-**Try it in a new single-player career.** [Download `FS25_FAE.zip`](https://github.com/lusoris/fae/releases/download/v0.1.0/FS25_FAE.zip) or build it with the commands above. On PC, Farming Simulator 25 version 1.26.0.0 loaded the ZIP and restored a job after saving and reloading the career. Back up an existing save before testing. [Issue 237](https://github.com/lusoris/fae/issues/237) records the test results.
+**Try it in a new single-player career.** Keep the downloaded ZIP intact or [build it from source](install.md#build-from-source). On PC, Farming Simulator 25 version 1.26.0.0 loaded the ZIP and restored a job after saving and reloading the career. Back up an existing save before testing. [Issue 237](https://github.com/lusoris/fae/issues/237) records the test results.
 
 </div>
 
