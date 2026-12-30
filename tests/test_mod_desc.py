@@ -186,6 +186,26 @@ class ModDescTest(unittest.TestCase):
             for language in LANGUAGES:  # bound: two languages
                 self.assertTrue((node.findtext(language) or "").strip(), f"{name} {language}")
 
+    def test_u_turn_instructions(self) -> None:
+        turn = l10n_texts(parse())["fae_drive_u_turn"]
+        self.assertEqual(turn.findtext("en"), "Turn around in %s")
+        self.assertEqual(turn.findtext("de"), "In %s wenden")
+
+    def test_game_font_covers_translations_and_lua_literals(self) -> None:
+        """Check each displayed line, including literals outside the translation table."""
+        unsupported = re.compile(r"[^ -~\xa0-\xff]")
+        self.assertRegex("↶ 20 m", unsupported)
+        root = parse()
+        for language in LANGUAGES:  # bound: two languages
+            for node in root.iter(language):  # bound: modDesc elements
+                text = node.text or ""
+                if node is root.find(f"description/{language}"):
+                    text = text.replace("\n", "")  # Paragraph breaks in the multiline mod description.
+                self.assertNotRegex(text, unsupported, language)
+        for path in SOURCE.glob("*.lua"):  # bound: shipped Lua files
+            for line in code_of(path).split("\n"):  # bound: source lines
+                self.assertNotRegex(line, unsupported, path.name)
+
     def test_every_key_the_lua_asks_for_exists(self) -> None:
         """Each literal or concatenated fae_ key of the Lua files is an l10n entry, without duplicates or unused."""
         asked: set[str] = set()

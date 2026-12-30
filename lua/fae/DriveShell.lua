@@ -19,7 +19,7 @@ local Board, Cargo, Drive = FaeJobBoard, FaeGameCargo, FaeJobDrive
 local Receipts, Haul = FaeReceipts, FaeHaul
 local DriveShell = {}
 local FRAME = assert(Units.frame({
-    east = "x", north = "-z", metresPerUnit = 1, source = "GIANTS world axes, metres; not yet confirmed in the game",
+    east = "x", north = "-z", metresPerUnit = 1, source = "FS25 1.26.0.0 run 5, turn lines followed the drive",
 }))
 local CELL, EPSILON = 50, 1e-9
 

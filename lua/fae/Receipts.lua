@@ -11,7 +11,8 @@
 -- including the amount left on the carrier, are evidence and never adjusted to match the totals.
 --
 -- The game uses litres. Keep the unit as supplied, never equate volume and mass, and keep one cargo
--- and unit per job. Game quantisation and hence the right tolerance are unknown until a game probe.
+-- and unit per job. The 8000 l load and unload receipts matched within the default tolerance in
+-- FS25 1.26.0.0 run 5. Exact game quantisation remains unmeasured.
 -- Arithmetic uses floats to avoid integer wrap. Caller fields stay as given for exact duplicate checks.
 -- The caller supplies the claim and measurements. This module neither authorises claims nor changes stock.
 --

@@ -14,6 +14,12 @@ DRIVE = LUA / "JobDrive.lua"
 # Each row names the defect, its anchor, its replacement and the case that must fail.
 DEFECTS = (
     (
+        "U-turn called a right turn",
+        'u_turn = "fae_drive_u_turn"',
+        'u_turn = "fae_drive_turn_right"',
+        "a U-turn spells out the manoeuvre and distance in both languages",
+    ),
+    (
         "start guidance with the wide radius",
         "local options = { within = Guidance.DEFAULT_WITHIN }",
         "local options = { within = REACH }",

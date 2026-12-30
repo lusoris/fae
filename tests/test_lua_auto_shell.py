@@ -11,6 +11,11 @@ AUTO = SOURCE / "AutoShell.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("last refusal silent", "if auto.refused and auto.log then",
+     "if i < #auto.names and auto.refused and auto.log then",
+     "all refuse once per toggle and only the last reason shows"),
+    ("one extra character", "if #chars == 80 then", "if #chars == 81 then",
+     "native refusal keeps the key and bounds the engine message to one line"),
     ("retry finished job", "and held(job, trip)", "",
      "a finished job retaining its claimant and epoch gets no second check"),
     ("board refusal treated as check", "auto.refused and returned == nil", "returned == nil",

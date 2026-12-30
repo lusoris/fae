@@ -3,16 +3,18 @@
 
 --- Native LOAD_AND_DELIVER adapter for Handover. GIANTS script documentation v1.20.0.0.
 -- Plan fields are vehicle, source and destination station ids, cargo name and trips. engine.now() counts seconds.
--- Open until a game run: does looping false stop after one unload, does the vehicle stay claimed in the
--- frame after startJob, and how does player input appear? Allow two seconds for initial activation.
+-- Run 5 (FS25 1.26.0.0, 2026-12-30, normal map, single player): with looping off, the helper made
+-- one trip, unloaded and stopped. The job was delivered and the vehicle was free. The helper stayed
+-- active the frame after startJob, within the two-second allowance. H stopped the helper and reopened
+-- the job. Ctrl+K returned the job to the player.
 -- source() defines FaeHelperDriver and dofile also returns it.
 
 local HelperDriver = {}
 
 --- Protect field lookups as well as calls. Keep text, never stringify a game error object.
 local function guarded(failure, call, ...)
-    local ok, value, message = pcall(call, ...)
-    if ok then return value, message end
+    local ok, value, detail, message = pcall(call, ...)
+    if ok then return value, detail, message end
     return failure, type(value) == "string" and value or "helper call failed"
 end
 
@@ -45,7 +47,8 @@ local function prepare(engine, plan)
     job:setValues()
     local valid, message = job:validate(farm)
     if valid ~= true then
-        return nil, type(message) == "string" and message or "invalid helper job"
+        if type(message) == "string" then return nil, message, message end
+        return nil, "invalid helper job"
     end
     return { job = job, farm = farm, vehicle = vehicle, source = plan.source, destination = plan.destination,
         cargo = plan.cargo, trips = plan.trips }
@@ -74,9 +77,10 @@ function HelperDriver.new(engine)
 
     function driver.check(plan)
         if running then return nil, "helper already running" end
-        local problem
-        checked, problem = guarded(nil, prepare, engine, plan)
-        if not checked then return nil, problem end
+        -- Only validation supplies player text. Other diagnostics belong in the log.
+        local problem, message
+        checked, problem, message = guarded(nil, prepare, engine, plan)
+        if not checked then return nil, problem, message end
         return true
     end
 

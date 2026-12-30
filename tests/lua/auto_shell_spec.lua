@@ -59,7 +59,7 @@ local function fixture(quantity)
         name = "native",
         check = function(plan)
             w.checks, w.checked = w.checks + 1, plan
-            return not w.reject, w.reject
+            return not w.reject, w.reject, w.message
         end,
         start = function(plan, token)
             w.starts, w.plan, w.token = w.starts + 1, plan, token
@@ -479,9 +479,33 @@ case("all refuse once per toggle and only the last reason shows", function()
     w.reject, other.reject = "fae_auto_limit", "fae_auto_vehicle"
     for i = 1, 2 do -- bound: two toggles
         refusal(w, other.reject, w.shell, "player", w.rig)
-        equal(w.logs, i, "one warning per toggle")
+        equal(w.logs, 2 * i, "one warning per driver per toggle")
+        equal(w.warning, "FAE: autodrive refused: " .. other.reject, "last detail")
         equal(other.checks, i, "last driver checked")
     end
+end)
+
+case("native refusal keeps the key and bounds the engine message to one line", function()
+    local w = fixture()
+    tick(w)
+    local prefix = string.rep("ä", 79)
+    w.reject, w.message = "diagnostic", "\0\r\n\t" .. prefix .. "\127\194\133\226\128\168üX"
+    refusal(w, "fae_auto_check", w.shell, "player", w.rig)
+    equal(w.logs, 1, "sole driver logged once")
+    local key, message = Auto.line(w.auto)
+    equal(key, "fae_auto_check", "generic key")
+    equal(message, prefix .. "ü", "80 whole characters")
+    refusal(w, "fae_auto_vehicle", w.shell, "player", nil)
+    equal(select(2, Auto.line(w.auto)), nil, "no stale text")
+    w.message = "\r\n"
+    refusal(w, "fae_auto_check", w.shell, "player", w.rig)
+    equal(select(2, Auto.line(w.auto)), nil, "nothing printable")
+    w.message = "incomplete \226\128"
+    refusal(w, "fae_auto_check", w.shell, "player", w.rig)
+    equal(select(2, Auto.line(w.auto)), nil, "no truncated character")
+    w.reject, w.message = "fae_auto_manual", "fae_auto_manual"
+    refusal(w, "fae_auto_check", w.shell, "player", w.rig)
+    equal(select(2, Auto.line(w.auto)), w.message, "engine text is never a key")
 end)
 
 case("a changed claim on refusal prevents fallback", function()

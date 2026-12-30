@@ -156,6 +156,10 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
             <en>Turn right in %s</en>
             <de>In %s rechts abbiegen</de>
         </text>
+        <text name="fae_drive_u_turn">
+            <en>Turn around in %s</en>
+            <de>In %s wenden</de>
+        </text>
         <text name="fae_drive_straight">
             <en>Straight ahead</en>
             <de>Geradeaus</de>

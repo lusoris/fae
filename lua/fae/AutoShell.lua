@@ -25,9 +25,13 @@ local function wrap(auto, driver)
 
     function entry.check(plan)
         auto.refused = true
-        local accepted, detail = check(plan)
+        local accepted, detail, message = check(plan)
         auto.refused = accepted ~= true
         if type(detail) == "string" then auto.detail = detail end
+        if auto.refused and type(message) == "string" then
+            auto.validation = message
+            return accepted -- Never let Handover interpret validation text as a reason key.
+        end
         return accepted, detail
     end
 
@@ -73,9 +77,29 @@ function AutoShell.new(board, drivers, options)
     return auto
 end
 
+--- Lua 5.1 strings are bytes. Keep whole UTF-8 characters, skipping controls and line separators.
+local function displayMessage(message)
+    if type(message) ~= "string" then return nil end
+    local chars = {}
+    for char in message:gmatch("[ -~\194-\244][\128-\191]*") do -- bound: input bytes, at most 80 kept
+        local first, second = char:byte(1, 2)
+        local width = first < 128 and 1 or first < 224 and 2 or first < 240 and 3 or 4
+        if #char ~= width or (first == 224 and second < 160) or (first == 237 and second >= 160)
+            or (first == 240 and second < 144) or (first == 244 and second >= 144) then
+            return nil
+        end
+        if not (first == 194 and second < 160) and char ~= "\226\128\168" and char ~= "\226\128\169" then
+            chars[#chars + 1] = char
+            if #chars == 80 then break end
+        end
+    end
+    return #chars > 0 and table.concat(chars) or nil
+end
+
 --- A flush can finish the job before a handoff or stop. Suppress the resulting refusal on the display.
-local function notice(auto, reason, job)
+local function notice(auto, reason, job, message)
     auto.reason, auto.expires = reason, auto.now + 10
+    auto.message = displayMessage(message)
     if job and job.state == "finished" then auto.reason = nil end
     return nil, reason
 end
@@ -113,16 +137,16 @@ function AutoShell.toggle(auto, shell, claimant, vehicle)
     local plan = { vehicle = vehicle, source = trip.source, destination = trip.destination, cargo = trip.cargo,
         trips = math.max(1, math.ceil((job.quantity - job.delivered) / trip.capacity)) }
     for i, name in ipairs(auto.names) do -- bound: registered driver count
-        auto.refused, auto.detail = false, nil
+        auto.refused, auto.detail, auto.validation = false, nil, nil
         local token, reason, returned = Handover.begin(auto.handover, job.id, claimant, trip.epoch, name, plan)
         if token then
             auto.job, auto.claimant, auto.name, auto.reason = job, token.claimant, name, nil
             return true
         end
-        if i == #auto.names then return notice(auto, reason, job) end
         if auto.refused and auto.log then
             pcall(auto.log, "FAE: " .. name .. " refused: " .. (auto.detail or reason), name, vehicle)
         end
+        if i == #auto.names then return notice(auto, reason, job, auto.validation) end
         local retry = auto.refused and returned == nil and auto.handover.state == "idle"
             and Board.get(auto.board, job.id) == job and held(job, trip)
         if not retry then return notice(auto, reason, job) end
@@ -148,13 +172,13 @@ function AutoShell.vehicle(auto)
     return auto.vehicle
 end
 
---- Return the driving key or the latest refusal or exit key for ten seconds of tick time.
+--- Return the driving key or the latest refusal or exit key and optional player text for ten seconds.
 function AutoShell.line(auto)
     if auto.job then
         local key = AUTO .. "driving"
         return auto.name == "native" and key or key .. "_" .. auto.name
     end
-    if auto.reason and auto.now < auto.expires - EPSILON then return auto.reason end
+    if auto.reason and auto.now < auto.expires - EPSILON then return auto.reason, auto.message end
     return nil
 end
 

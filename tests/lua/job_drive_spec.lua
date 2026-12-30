@@ -659,6 +659,21 @@ case("a live plan at 25 m wins without a wider search", function()
     close(report.ahead[2].north, 25)
 end)
 
+case("a U-turn spells out the manoeuvre and distance in both languages", function()
+    local report = step(start(seen(20, 0, 10)), seen(25, 0, 10))
+    report.turn.turn, report.turn.distance = "u_turn", 20
+    local function instruction(format)
+        local lines = assert(Drive.lines(report, function(key)
+            if key == "fae_drive_u_turn" then return format end
+            return translate(key)
+        end))
+        return lines[2]
+    end
+    equal(instruction("Turn around in %s"), "Turn around in 20 m", "English")
+    equal(instruction("In %s wenden"), "In 20 m wenden", "German")
+    refused("fae_reason_translate", Drive.lines(report, translate))
+end)
+
 case("lines round metres and kilometres and show the next turn", function()
     local drive = start(seen(20, 0, 10))
     local report = step(drive, seen(25, 0, 10))

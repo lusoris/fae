@@ -40,7 +40,7 @@
 -- written.
 -- The shell guards network updates separately from guidance, drawing and saving. When the menu dialog
 -- is in use, only the open key and the helper key stay visible in the game's key help; when no board view is
--- loaded, only the open key does. Opening failures restore the hidden keys of each component's latest registration.
+-- loaded, only the open key does. Opening failures restore hidden keys across components and input contexts.
 -- A board that was not read, cannot be saved or came from the second file is said in one line on screen while
 -- the board is closed (and above the fallback text board), and in the menu dialog's message line when opened, until
 -- the toggle key hides it; when no board view is loaded, the toggle key toggles the unread-board notice on and off.
@@ -796,7 +796,7 @@ local function guiBlocksToggle()
         and type(g_gui.getIsGuiVisible) == "function" and g_gui:getIsGuiVisible() == true
 end
 
---- Restore each component's last hidden keys when the binding supports it. One bad event cannot block the others.
+--- Restore hidden keys in every retained context. One bad event cannot block the others.
 local function restoreKeyHelp(state)
     local binding = g_inputBinding
     if state.hiddenKeys == nil or binding == nil or not present(
@@ -804,9 +804,11 @@ local function restoreKeyHelp(state)
     ) then
         return
     end
-    for _, ids in pairs(state.hiddenKeys) do -- bound: live input components registered for this map
-        for _, id in ipairs(ids) do -- bound: the actions hidden at registration
-            guarded("restoring key help", binding.setActionEventTextVisibility, binding, id, true)
+    for _, contexts in pairs(state.hiddenKeys) do -- bound: live input components registered for this map
+        for _, ids in pairs(contexts) do -- bound: registered context names and two unnamed registrations
+            for _, id in ipairs(ids) do -- bound: six hidden actions
+                guarded("restoring key help", binding.setActionEventTextVisibility, binding, id, true)
+            end
         end
     end
 end
@@ -1285,13 +1287,32 @@ local function refused(name)
     end
 end
 
+--- Replace only the named context. Without a name, retain the last two sets for on-foot and vehicle input.
+local function rememberHidden(component, context, hidden)
+    Mod.state.hiddenKeys = Mod.state.hiddenKeys or setmetatable({}, { __mode = "k" })
+    local contexts = Mod.state.hiddenKeys[component] or {}
+    Mod.state.hiddenKeys[component] = contexts
+    if type(context) == "string" and context ~= "" then
+        contexts[context] = hidden
+    else
+        contexts[1], contexts[2] = hidden, contexts[1]
+    end
+end
+
+local function prioritize(binding, eventId)
+    local what = "key help priority"
+    if present(binding.setActionEventTextPriority, "g_inputBinding.setActionEventTextPriority", what)
+        and present(GS_PRIO_VERY_HIGH, "GS_PRIO_VERY_HIGH", what, "number") then
+        binding:setActionEventTextPriority(eventId, GS_PRIO_VERY_HIGH)
+    end
+end
+
 --- Register the board's input actions in whatever context the game has open; opening or closing one here would
 -- move the game's later registrations. `component` is the target, so the game's removal of the component's events
 -- takes these too. When the menu dialog is in use, only `FAE_BOARD_TOGGLE` and `FAE_HELPER` stay visible in the
 -- game's key help; with no board view loaded, only `FAE_BOARD_TOGGLE` does. Text-board fallback with a loaded view
 -- leaves all eight actions visible.
--- Keep the latest hidden ids per live component for a later menu failure.
-local function registerActions(component)
+local function registerActions(component, context)
     local binding = g_inputBinding
     local what = "the key controls"
     if binding == nil then
@@ -1308,8 +1329,7 @@ local function registerActions(component)
     )
     local hidden = {}
     if Mod.state ~= nil and Mod.state.dialog ~= nil then
-        Mod.state.hiddenKeys = Mod.state.hiddenKeys or setmetatable({}, { __mode = "k" })
-        Mod.state.hiddenKeys[component] = hidden
+        rememberHidden(component, context, hidden)
     end
     for _, action in ipairs(ACTIONS) do -- bound: eight actions
         local name, run = action[1], action[2]
@@ -1323,7 +1343,13 @@ local function registerActions(component)
             end
             if registered == false then
                 refused(name)
-            elseif canHide and eventId ~= nil then
+                return
+            end
+            if eventId == nil then return end
+            if name == "FAE_BOARD_TOGGLE" or name == "FAE_HELPER" then
+                guarded("setting key help priority", prioritize, binding, eventId)
+            end
+            if canHide then
                 local visible = name == "FAE_BOARD_TOGGLE" or (helperUsable and name == "FAE_HELPER")
                 binding:setActionEventTextVisibility(eventId, visible)
                 if not visible then
@@ -1452,17 +1478,17 @@ local function newMarker(state, placeable)
     end
     state.marker = marker
     local types = PlaceableHotspot.TYPE
-    local unloading = type(types) == "table" and types.UNLOADING or nil
+    local iconType = type(types) == "table" and types.EXCLAMATION_MARK or nil
     if not (present(marker.setWorldPosition, "PlaceableHotspot.setWorldPosition", MARKER)
         and present(marker.setName, "PlaceableHotspot.setName", MARKER)
         and present(marker.setPlaceable, "PlaceableHotspot.setPlaceable", MARKER)
         and present(marker.setPlaceableType, "PlaceableHotspot.setPlaceableType", MARKER)
-        and present(unloading, "PlaceableHotspot.TYPE.UNLOADING", MARKER, "number")) then
+        and present(iconType, "PlaceableHotspot.TYPE.EXCLAMATION_MARK", MARKER, "number")) then
         return false
     end
     -- Type alone supplies only the minimap icon. The full map needs the owner first.
     marker:setPlaceable(placeable)
-    marker:setPlaceableType(unloading)
+    marker:setPlaceableType(iconType)
     if marker.icon == nil then
         missing("PlaceableHotspot.icon", MARKER)
         return false
@@ -1635,9 +1661,11 @@ local function draw()
             for i, line in ipairs(lines) do -- bound: three guidance lines and one haul notice
                 rows[#rows + 1] = { y = TEXT_Y - (i - 1) * TEXT_STEP, selected = false, text = line }
             end
-            local helper = state.auto and AutoShell.line(state.auto)
+            local helper, message
+            if state.auto then helper, message = AutoShell.line(state.auto) end
             if helper then
                 local text = BoardView.text(helper, translate)
+                if message then text = text .. " - " .. message end
                 rows[#rows + 1] = { y = TEXT_Y - #lines * TEXT_STEP, selected = false, text = text }
             end
         end
@@ -1709,8 +1737,8 @@ local function onSave(missionInfo)
 end
 
 --- Input hook, run after the game registers its player actions.
-local function onRegisterActions(component)
-    guarded("registering the key controls", registerActions, component)
+local function onRegisterActions(component, context)
+    guarded("registering the key controls", registerActions, component, context)
 end
 
 --- Append the save hook and the input hook to the game's functions.

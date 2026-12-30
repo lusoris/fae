@@ -2,7 +2,8 @@
 -- SPDX-License-Identifier: EUPL-1.2
 
 --- Guide a human driver through one claimed job, including repeat trips and road edits (issues 149, 155, 157, 159).
--- Turns depend on the Guidance report. Station names, road edits and the map frame have not been tried in the game yet.
+-- FS25 1.26.0.0, run 5: guidance and the marker label used engine station names. Turn lines followed
+-- the drive in this map frame. Road edits during a session have not been tried in the game yet.
 -- The caller supplies map metres and litres. No steering, job writes or game globals.
 -- Copy job, station, vehicle and last-seen data. Keep the graph and its index as read-only handles so
 -- Guidance can see road closures. `rebase` checks what remains of an active route on its graph, keeping an
@@ -497,7 +498,9 @@ local PHASE_KEYS = {
     to_source = "fae_drive_to_source", loading = "fae_drive_loading",
     to_destination = "fae_drive_to_destination", unloading = "fae_drive_unloading", done = "fae_drive_done",
 }
-local TURN_KEYS = { left = "fae_drive_turn_left", right = "fae_drive_turn_right" }
+local TURN_KEYS = {
+    left = "fae_drive_turn_left", right = "fae_drive_turn_right", u_turn = "fae_drive_u_turn",
+}
 
 local function distanceText(metres)
     if metres < 1000 then
@@ -522,9 +525,7 @@ local function display(report, translate)
     local remaining = string.format("%.0f", report.left)
     local lines = { line(key, report.place, distanceText(report.metres), remaining) }
     local turn = report.turn
-    if turn and turn.turn == "u_turn" then
-        lines[2] = "↶ " .. distanceText(turn.distance)
-    elseif turn then
+    if turn then
         lines[2] = line(TURN_KEYS[turn.turn], distanceText(turn.distance))
     elseif report.status == "driving" then
         lines[2] = line("fae_drive_straight")
@@ -547,7 +548,7 @@ function JobDrive.lines(report, translate)
     end
     local turn = report.turn
     if turn ~= nil and (not plain(turn) or not amount(turn.distance) or not position(turn.point)
-        or (turn.turn ~= "u_turn" and not TURN_KEYS[turn.turn])) then
+        or not TURN_KEYS[turn.turn]) then
         return nil, "fae_reason_view"
     end
     local ok, lines = pcall(display, report, translate)

@@ -214,6 +214,18 @@ case("preflight refusals cannot start even after an earlier valid check", functi
     equal(w.converted, nil, "no message conversion")
 end)
 
+case("only validation text is a player message", function()
+    local w = fixture()
+    w.valid, w.message = false, "No route"
+    local ok, detail, message = w.driver.check(w.plan)
+    refused("No route", ok, detail)
+    equal(message, "No route", "engine message")
+    w.message = w.problem
+    equal(select(3, w.driver.check(w.plan)), nil, "opaque message")
+    w.limit = true
+    equal(select(3, w.driver.check(w.plan)), nil, "internal diagnostic")
+end)
+
 case("client cannot check or start even if server status changed", function()
     local w = fixture()
     w.engine.isServer = false

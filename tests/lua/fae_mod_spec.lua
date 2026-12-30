@@ -150,11 +150,17 @@ local function stubInput(world)
     local function setVisibility(_, eventId, visible)
         world.visibility[#world.visibility + 1] = { id = eventId, visible = visible }
     end
+    GS_PRIO_VERY_HIGH = 42
+    world.priorities = {}
     g_inputBinding = {
         beginActionEventsModification = begin,
         endActionEventsModification = finish,
         registerActionEvent = register,
         setActionEventTextVisibility = setVisibility,
+        setActionEventTextPriority = function(self, id, priority)
+            assert(self == g_inputBinding and priority == GS_PRIO_VERY_HIGH)
+            world.priorities[#world.priorities + 1] = id
+        end,
     }
     PlayerInputComponent = { registerGlobalPlayerActionEvents = function() end }
     --- The game's registration, in the documented order, calling the component's method without an argument.
@@ -2138,32 +2144,53 @@ case("onOpen failure closes the shown menu before and after the opened hook", fu
     end
 end)
 
-case("fallback restores the latest hidden keys of each component", function()
-    local world = newWorld()
-    start(world)
-    removeByTarget(world, world.component)
-    world.gameRegister(world.component)
-    local other = newComponent()
-    g_inputBinding:beginActionEventsModification("VEHICLE")
-    other:registerGlobalPlayerActionEvents()
-    g_inputBinding:endActionEventsModification()
+local function expectLatestKeys(world, stale)
     local hidden = {}
-    for index = 9, 24 do -- bound: last two sets of eight registrations
+    for index = 1, 24 do -- bound: three sets of eight registrations
         local event = world.visibility[index]
-        if not event.visible then
+        if math.ceil(index / 8) ~= stale and not event.visible then
             hidden[event.id] = true
         end
     end
     world.visibility = {}
     g_gui.showDialog = function() return nil end
     expectOpenFallback(world, DIALOG_NAME)
-    expectEqual(#world.visibility, 12, "six per component")
+    expectEqual(#world.visibility, 12, "six per registration")
     for _, event in ipairs(world.visibility) do -- bound: twelve hidden actions
         expectEqual(hidden[event.id], true, "current hidden id " .. event.id)
         expectEqual(event.visible, true, "restored " .. event.id)
         hidden[event.id] = nil
     end
     expectEqual(next(hidden), nil, "all restored")
+end
+
+local function registerContext(component, context, named)
+    g_inputBinding:beginActionEventsModification(context)
+    component:registerGlobalPlayerActionEvents(named and context or nil)
+    g_inputBinding:endActionEventsModification()
+end
+
+case("fallback restores the latest hidden keys of each component", function()
+    local world = newWorld()
+    world.mod:loadMap("map")
+    local player, other = newComponent(), newComponent()
+    registerContext(player, "PLAYER", true)
+    removeByTarget(world, player)
+    registerContext(player, "PLAYER", true)
+    registerContext(other, "VEHICLE", false)
+    expectLatestKeys(world, 1)
+end)
+
+case("fallback restores both contexts of the same component", function()
+    for _, named in ipairs({ true, false }) do -- bound: with and without context names
+        local world = newWorld()
+        world.mod:loadMap("map")
+        local component = newComponent()
+        registerContext(component, "PLAYER", named)
+        registerContext(component, "VEHICLE", named)
+        registerContext(component, named and "VEHICLE" or "PLAYER", named)
+        expectLatestKeys(world, named and 2 or 1)
+    end
 end)
 
 case("missing or raising key help cannot interrupt fallback", function()
@@ -2263,7 +2290,7 @@ local function stubHotspot(w)
     }
     w.hotspot = copy(methods)
     local first = w.hotspot
-    PlaceableHotspot = { TYPE = { UNLOADING = 7 } }
+    PlaceableHotspot = { TYPE = { UNLOADING = 7, EXCLAMATION_MARK = 11 } }
     function PlaceableHotspot.new()
         local marker = first or copy(methods)
         first = nil
@@ -2770,11 +2797,11 @@ case("a failed marker logs once and leaves guidance visible", function()
     end
 end)
 
-case("the marker gets the unloading type before it goes on the map", function()
+case("the marker gets the exclamation mark before it goes on the map", function()
     local w = driveWorld()
     w.mod:update(16)
     expectEqual(w.adds, 1, "on the map")
-    expectEqual(w.hotspot.kind, PlaceableHotspot.TYPE.UNLOADING, "unloading type")
+    expectEqual(w.hotspot.kind, PlaceableHotspot.TYPE.EXCLAMATION_MARK, "job marker")
     expectEqual(printed(w, "guidance marker failed"), 0, "no marker error")
 end)
 
@@ -2853,9 +2880,11 @@ local function untypedMarker(name, change)
     boardStillWorks(w)
 end
 
-case("a missing hotspot type table or unloading type leaves the marker off", function()
-    untypedMarker("PlaceableHotspot.TYPE.UNLOADING", function() PlaceableHotspot.TYPE = nil end)
-    untypedMarker("PlaceableHotspot.TYPE.UNLOADING", function() PlaceableHotspot.TYPE = {} end)
+case("a missing hotspot type table or exclamation mark leaves the marker off", function()
+    local name = "PlaceableHotspot.TYPE.EXCLAMATION_MARK"
+    untypedMarker(name, function() PlaceableHotspot.TYPE = nil end)
+    untypedMarker(name, function() PlaceableHotspot.TYPE = {} end)
+    untypedMarker(name, function() PlaceableHotspot.TYPE.EXCLAMATION_MARK = "11" end)
 end)
 
 case("a missing setPlaceableType leaves the marker off", function()
@@ -2986,6 +3015,43 @@ local ACTION_ORDER = {
     "FAE_BOARD_TOGGLE", "FAE_BOARD_UP", "FAE_BOARD_DOWN",
     "FAE_BOARD_ACT", "FAE_BOARD_RELEASE", "FAE_BOARD_ADD", "FAE_BOARD_CLEAR", "FAE_HELPER",
 }
+
+case("only toggle and helper get very high priority even without visibility control", function()
+    for _, mode in ipairs({ "menu", "text", "no visibility" }) do -- bound: three key help modes
+        local w = newWorld(nil, mode == "text" and noGui or nil)
+        if mode == "no visibility" then g_inputBinding.setActionEventTextVisibility = nil end
+        start(w)
+        expectEqual(table.concat(w.priorities, ","), "event-1,event-8", mode)
+    end
+    local w = newWorld()
+    w.registered.FAE_HELPER, w.eventIds.FAE_BOARD_TOGGLE = false, false
+    start(w)
+    expectEqual(#w.priorities, 0, "skip refusal and absent id")
+end)
+
+case("missing or raising priority leaves the keys registered", function()
+    for _, name in ipairs({ "setActionEventTextPriority", "GS_PRIO_VERY_HIGH", "raise" }) do -- bound: three faults
+        local w = newWorld()
+        if name == "raise" then
+            g_inputBinding.setActionEventTextPriority = function() error("priority failed") end
+        elseif name == "GS_PRIO_VERY_HIGH" then
+            GS_PRIO_VERY_HIGH = nil
+        else
+            g_inputBinding.setActionEventTextPriority = nil
+        end
+        start(w)
+        w.gameRegister(w.component)
+        if name == "raise" then
+            assert(printed(w, "priority failed") > 0)
+        else
+            expectEqual(printed(w, name .. " is missing"), 1, name)
+        end
+        expectEqual(#w.visibility, 16, "visibility independent")
+        assert(w.actions.FAE_HELPER)
+        press(w, "FAE_BOARD_TOGGLE")
+        assert(w.gui.current)
+    end
+end)
 
 case("key help shows only the open key when the menu dialog is in use", function()
     local ids, allTrue = {}, {}
@@ -3123,6 +3189,7 @@ local function makeAiJob(w, vehicle)
     function job:validate(f)
         assert(self == job and w.startedPlan.valuesSet)
         w.startedPlan.validatedFarm = f
+        if w.validation then return false, w.validation end
         return true
     end
     return job
@@ -3443,6 +3510,16 @@ local HELPER_MISSING = {
         function() g_fillTypeManager.getFillTypeIndexByName = nil end },
 }
 
+case("native check refusal logs detail and displays safe text after the translation", function()
+    local w = helperWorld()
+    w.validation = "Hof\n gesperrt %s"
+    w.mod:update(500)
+    press(w, "FAE_HELPER")
+    expectEqual(printed(w, "FAE: native refused: Hof\\010 gesperrt %s"), 1, "escaped log")
+    assert(frame(w):find("<fae_auto_check> - Hof gesperrt %s", 1, true))
+    expectEqual(w.helperStarts, 0, "no start")
+end)
+
 case("helper limit reached; not the server; each engine name missing", function()
     for _, flag in ipairs({ "limitReached", "clientOnly" }) do -- bound: two refusal flags
         local w = helperWorld()
@@ -3463,11 +3540,16 @@ case("helper limit reached; not the server; each engine name missing", function(
         entry[2]()
         local before = #w.printed
         press(w, "FAE_HELPER")
+        -- Without the lookup, the first flush loses empty-unit capacity. The next press reaches no driver.
+        local checks = name == "g_fillTypeManager.getFillTypeIndexByName" and 1 or 2
+        local plan = assert(FaeDriveShell.plan(w.mod.state.drive))
+        expectEqual(plan.capacity, checks == 1 and 0 or 100, name .. " capacity after flush")
         press(w, "FAE_HELPER")
         expectEqual(w.helperStarts, 0, name .. " refused")
         expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "player", name .. " claimant")
         expectEqual(printed(w, "FAE: " .. name .. " is missing in this game version, "), 1, name .. " line")
-        expectEqual(#w.printed, before + 1, name .. " once")
+        expectEqual(printed(w, "FAE: native refused: "), checks, name .. " once per check")
+        expectEqual(#w.printed, before + 1 + checks, name .. " one missing name plus refusals")
         w.mod:update(16)
         local drawn = frame(w)
         assert(drawn:find("<fae_drive_to_source>", 1, true), name .. " guidance")

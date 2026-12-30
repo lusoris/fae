@@ -11,6 +11,8 @@ DRIVER = SOURCE / "HelperDriver.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("diagnostic shown as validation", "return nil, problem, message", "return nil, problem, problem",
+     "only validation text is a player message"),
     ("bad list accepted", '    assert(type(jobs) == "table", "invalid active job list")\n', "",
      "a malformed active list cannot acknowledge a stop"),
     ("wrong type", '"LOAD_AND_DELIVER"', '"DELIVER"',

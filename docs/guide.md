@@ -16,8 +16,10 @@ two damaged files while carrying them across a career save. Gamepad and
 steering wheel controls, multiplayer, and a save the game cannot write have not
 been checked.
 
-Guidance, measured delivery, the hired helper and the shared board have not run
-in the game yet. Tests run outside the game against stubbed game calls.
+In single-player run 5 on a normal map (FS25 1.26.0.0, 2026-12-30), the turn
+instructions followed the drive. The game's helper unloaded once and stopped
+with looping off. The job was delivered and the vehicle was free again.
+AutoDrive on a normal map and multiplayer have not been tried yet.
 Multiplayer is switched off in `modDesc.xml`, so players cannot use the shared
 board in a session yet.
 
@@ -111,12 +113,12 @@ Close the board with **Back** (or `Left Ctrl + J` on the fallback text board).
 While the board is closed, FAE guides your first `claimed` or `active` job,
 without ever steering your vehicle:
 
-- When both stations and the cargo match on the map, FAE places a map marker on
-  the source station and draws two lines on the left of the screen, right of
+- When both stations and the cargo match on the map, FAE requests an exclamation
+  mark at the source station and draws two lines on the left of the screen, right of
   the game's key help. The first line shows
   `Pick up at Silo · <distance> · 5000 l left to load`.
   The second line shows the next road turn (`Turn left in <distance>`,
-  `Turn right in <distance>`, `↶ <distance>`, or `Straight ahead`), or
+  `Turn right in <distance>`, `Turn around in <distance>`, or `Straight ahead`), or
   `Direct · <degrees>°` off the road network. FAE can skip a short yard road
   and guide you to a nearby main road. It tries up to eight road networks
   near both you and the station, starting with the shortest combined access
@@ -254,7 +256,8 @@ These four conditions let you hand over the job.
    `Helper cannot take this vehicle or route`.
 4. The vehicle is idle. The game's own helper also needs a free AI slot
    and a route the game accepts. If neither helper can take the job, FAE shows
-   `Helper cannot take this vehicle or route`. A failed start shows
+   `Helper cannot take this vehicle or route`. If the game supplies a validation
+   message, up to 80 characters follow on the same line. A failed start shows
    `Helper could not start, try again on a clear road`.
 
 Once the helper starts, the `Claimant` column on the board shows `helper`, and
@@ -266,6 +269,7 @@ if you step out. If the helper unloads the full job quantity, FAE waits up to
 3 seconds for the final reading to settle and marks the job `finished` with
 `helper` as its claimant.
 
+In run 5, stopping the game's helper with `H` reopened the unfinished job.
 To take the job back at any time, press `Left Ctrl + K` again while no menu is
 open. You do not need to be inside the helper's vehicle. FAE returns the board
 claim to `you`, asks the helper to stop and shows `You have the job again`

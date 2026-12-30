@@ -7,7 +7,8 @@
 -- Ground tipping leaves no receipt. Disputes stay in the ledger without changing custody. Counted
 -- receipts retain full readings even if custody is capped or the board refuses an update. A counted
 -- load or unload starts a claimed job; a giveBack does not.
--- Game quantisation is unknown until a game run. Defaults are one litre and two seconds.
+-- Defaults are one litre and two seconds. In FS25 1.26.0.0 run 5, the 8000 l load and unload
+-- matched within the default tolerance. Exact game quantisation remains unmeasured.
 -- Load JobBoard and Receipts first. source() defines FaeHaul and dofile also returns it.
 
 local Board, Receipts = FaeJobBoard, FaeReceipts

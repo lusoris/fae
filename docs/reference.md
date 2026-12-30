@@ -52,9 +52,12 @@ is in use (`Mod.state.dialog ~= nil`), `setActionEventTextVisibility` keeps
 only `FAE_BOARD_TOGGLE` and `FAE_HELPER` visible in the game’s key help; when
 no board view is loaded (`Mod.state == nil` or `Mod.state.view == nil`), only
 `FAE_BOARD_TOGGLE` stays visible. Text-board fallback mode already active at
-registration with a loaded view leaves all eight actions visible. If
-the menu fails to open, FAE restores the hidden keys from each input
-component’s last registration when the game’s key help method is available.
+registration with a loaded view leaves all eight actions visible. If the menu
+fails to open, FAE restores hidden keys per input component and named context.
+Without context names it keeps the last two sets for on-foot and vehicle input.
+When available, `setActionEventTextPriority` requests `GS_PRIO_VERY_HIGH` for
+the board toggle and helper keys, independently of visibility. A missing method
+or priority logs once per name and leaves the keys registered.
 
 | Default key / menu action | Action ID / button | Control settings or button label | Behaviour |
 | --- | --- | --- | --- |
@@ -109,15 +112,20 @@ because no text key for another player's claim exists. `Handover`
 or reloaded `"player:*"` clients, and `Haul` (`lua/fae/Haul.lua`) calls
 `recordCustody`, `start` and `finish` from measured cargo transfers.
 
-Cancelling an add prompt clears the refusal message (`lua/fae/FaeMod.lua`). The
-board checks the job count before opening the form and checks for a free job
+Cancelling an add prompt clears the refusal message (`lua/fae/FaeMod.lua`).
+If a prompt fails to open, FAE drops the form. When the form came from the
+menu board, `draw` reopens it once no other GUI is visible.
+The board checks the job count before opening the form and checks for a free job
 number after the fourth answer (`lua/fae/BoardView.lua`,
 `lua/fae/SharedBoard.lua`). Running out of numbers closes the form.
 
 ## Guidance
 
-Guidance, measured delivery, the hired helper and the shared board have not run
-in the game yet. Tests run outside the game against stubbed game calls.
+In run 5 (FS25 1.26.0.0, 2026-12-30, normal map, single player), the turn
+lines followed the drive. Guidance and the marker label used the game's
+station names. Load and unload receipts for 8000 l matched within the default
+tolerance. Exact game quantisation remains unmeasured. Multiplayer has not
+been tried yet.
 
 Guidance informs a driver where the next station lies and never steers,
 accelerates or brakes any vehicle (`lua/fae/Guidance.lua`,
@@ -143,10 +151,12 @@ hotspot before creating another. The station keeps its placeable.
 FAE looks up the station by placeable ID with `GameCargo.find`. If the ID or
 owner is missing, FAE silently skips that target and tries again on the next
 target. Otherwise it calls `setPlaceable` with the station’s owner, then
-`setPlaceableType(PlaceableHotspot.TYPE.UNLOADING)`, then checks `icon` before
+`setPlaceableType(PlaceableHotspot.TYPE.EXCLAMATION_MARK)`, then checks `icon` before
 `addMapHotspot`. The full map page needs the full-size icon. Setting the type
 alone can leave only the minimap icon and cause a draw error every frame.
-If either setter, the numeric unloading type or the full-size icon is missing,
+FAE requests an exclamation mark to distinguish the job from the unloading icon.
+Whether the job marker appears in the game still needs checking.
+If either setter, the numeric exclamation mark type or the full-size icon is missing,
 FAE logs the missing name once, deletes the new hotspot and disables markers
 for the rest of the map session. Text guidance stays visible in either case.
 
@@ -339,7 +349,7 @@ because the ledger holds one cargo name per job (`lua/fae/Receipts.lua`).
   angles below `30`° (`Guidance.STRAIGHT_MAX_DEGREES`) are straight and not
   announced, `30`° to `150`° announce `left` or `right`, and angles above
   `150`° (`Guidance.UTURN_MIN_DEGREES`) announce `u_turn` (rendered on line 2
-  as `↶ <distance>` in `lua/fae/JobDrive.lua`). Distances below `1,000` m round
+  as `Turn around in <distance>` in `lua/fae/JobDrive.lua`). Distances below `1,000` m round
   to the nearest `10` m (`<N> m`); `1,000` m and above print as `<N.N> km`. On
   line 1, `%s l left to load` shows `max(0, quantity - delivered - carried)`
   formatted to whole litres (`%.0f`, `lua/fae/JobDrive.lua`).
@@ -378,6 +388,7 @@ cargo" below is the resolved engine name:
 | `fae_drive_done` | `Delivery complete` | Line 1 when `quantity - delivered <= 0.5` l while the job is still `claimed` or `active`. |
 | `fae_drive_turn_left` | `Turn left in %s` | Line 2 while `driving` on a road route when the next multi-branch junction turns counter-clockwise by `30`° to `150`°. |
 | `fae_drive_turn_right` | `Turn right in %s` | Line 2 while `driving` on a road route when the next multi-branch junction turns clockwise by `30`° to `150`°. |
+| `fae_drive_u_turn` | `Turn around in %s` | Line 2 for a U-turn. |
 | `fae_drive_straight` | `Straight ahead` | Line 2 while `driving` on a road route when no turn of `30`° or more remains before the goal node. |
 | `fae_drive_direct` | `Direct · %d°` | Line 2 compass bearing (`0`° north, `90`° east) at a station (`loading`, `unloading`), within `15` m of the road goal node (`arrived`), off road (`no_road`, `direct`), during the `3` s `off_route` window, or when `no_route` applies. |
 
@@ -495,7 +506,9 @@ game’s `LOAD_AND_DELIVER` helper second. Press it again to take the job back.
 FAE tries the next driver only after a refused check, while the handover is
 idle and the player still holds the unfinished job at the same epoch.
 A failed start triggers cleanup and rollback.
-The last refusal or the start failure appears on screen. The board displays
+The last refusal or the start failure appears on screen. On a native check
+refusal, FAE appends up to 80 characters of the game's validation text to the
+translated message, stripping controls and line breaks. The board displays
 both `"helper:autodrive"` and `"helper:native"` as `helper` / `Helfer`
 (`lua/fae/FaeMod.lua`, `lua/fae/AutoShell.lua`, `lua/fae/BoardView.lua`).
 Courseplay is not supported yet: `setupAuto` in `lua/fae/FaeMod.lua` builds
@@ -508,8 +521,8 @@ own helper ([Issue 261](https://github.com/lusoris/fae/issues/261)).
 `lua/fae/AutoDriveDriver.lua` uses the vehicle interface of
 [AutoDrive](https://github.com/Stephan-S/FS25_AutoDrive) by Stephan and
 contributors (MIT licence, version 3.0.1.4, commit `8fc6741a4e5c`).
-Vehicles without AutoDrive go straight to the native helper without a refusal
-log. Other AutoDrive check refusals log once per offer. If the adapter script
+Vehicles without AutoDrive go straight to the native helper without an AutoDrive
+refusal log. Other AutoDrive check refusals log once per offer. If the adapter script
 is missing, FAE logs that at setup and registers only the native driver.
 
 The adapter requires the server, an idle vehicle, the AutoDrive methods,
@@ -993,6 +1006,7 @@ cannot start a forged log line.
 | `FAE: road import failed, keeping current roads: <reason>` | A `10` s or post-idle road spline refresh failed while a road network was already loaded; guidance keeps the current road network (logged once per distinct reason, `lua/fae/DriveShell.lua`). |
 | `FAE: guidance <phase> <place>, <metres> m` | Guidance entered a new phase for `<place>` (`lua/fae/DriveShell.lua`). |
 | `FAE: PlaceableHotspot.setPlaceable is missing in this game version, the guidance marker is off` | No owner setter. |
+| `FAE: PlaceableHotspot.TYPE.EXCLAMATION_MARK is missing in this game version, the guidance marker is off` | No type. |
 | `FAE: PlaceableHotspot.icon is missing in this game version, the guidance marker is off` | No full-size icon. |
 | `FAE: guidance position read failed` | Reading or converting the guided vehicle or player position failed (logged once per map, `lua/fae/DriveShell.lua`). |
 | `FAE: cargo read failed, keeping the last reading` | Reading vehicle cargo failed during a `0.5` s sample (logged once per map, `lua/fae/DriveShell.lua`). |
@@ -1003,7 +1017,7 @@ cannot start a forged log line.
 | `FAE: AutoShell or HelperDriver is not loaded, the hired helper is off` | Required helper scripts were absent when setting up the board (`lua/fae/FaeMod.lua`). |
 | `FAE: AutoDriveDriver is not loaded, using the native helper only` | `AutoDriveDriver` was absent when setting up the board; only `HelperDriver` is registered (`lua/fae/FaeMod.lua`). |
 | `FAE: the hired helper is off: <reason>` | `AutoShell.new` refused setup or `Handover.restore` failed at load (`lua/fae/FaeMod.lua`). |
-| `FAE: <driver> refused: <reason>` | A non-final helper driver’s `check` failed or refused (suppressed for `"autodrive"` on vehicles without `spec_autodrive`, `lua/fae/AutoShell.lua`, `lua/fae/FaeMod.lua`). |
+| `FAE: <driver> refused: <reason>` | Once per refused check, including the last driver. See AutoDrive above. |
 | `FAE: helper stop failed, retrying` | The active helper driver’s `stop` failed; `Handover` entered `stopping` and retries on each tick (`lua/fae/Handover.lua`). |
 | `FAE: the board network: <reason>` | Network event setup, transport or validation diagnostic (logged once per distinct line, `lua/fae/FaeMod.lua`, `lua/fae/BoardEvents.lua`). |
 | `FAE: the host sent no job board` | A joined client exhausted all `24` `"hello"` attempts without receiving a board (`lua/fae/FaeMod.lua`). |
