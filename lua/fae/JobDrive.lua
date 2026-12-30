@@ -5,15 +5,20 @@
 -- FS25 1.26.0.0, run 5: guidance and the marker label used engine station names. Turn lines followed
 -- the drive in this map frame. Road edits during a session have not been tried in the game yet.
 -- Show litres left to load at pickup and counted litres aboard on delivery. The heading warning
--- changes only the turn line. It has not been tried in the game yet.
+-- changes only the turn line. It has not been tried in the game yet. On a two-way road the first plan
+-- follows the driver's heading. Turning back on that road keeps the plan. Passing the start of the route
+-- onto another segment or taking a separate opposite lane can trigger a replan.
 -- The caller supplies map metres and litres. No steering, job writes or game globals.
 -- Copy job, station, vehicle and last-seen data. Keep the graph and its index as read-only handles so
 -- Guidance can see road closures. `rebase` checks what remains of an active route on its graph, keeping an
 -- unaffected route without a jump until the next leg or off-route replan (which uses the newest network) and
--- planning at once on the new network when the remaining route fails or no route was active, leaving phase,
--- cargo readings, job and places unchanged. Without a nearby road, show a direct bearing.
--- A clearance change of at least 5 cm invalidates the plan. Track the first distance, actual steps and
--- successful replans on this drive. Return one legLine on arrival for the caller to log.
+-- planning at once during a drive when the remaining route fails or no route was active. At a station it
+-- waits for departure. Phase, cargo readings, job and places stay unchanged. Without a nearby road, show
+-- a direct bearing.
+-- Leaving a station after a road refresh uses the leg-change search without heading. A clearance change
+-- of at least 5 cm on the way invalidates the plan and keeps the heading preference for its replacement.
+-- Track the first distance and actual steps. Count only successful replacements after the first road plan
+-- on each leg, even when that first plan takes a retry. Return one legLine on arrival for the caller to log.
 -- Load Units, RoadGraph, Guidance and GameCargo first. source() defines FaeJobDrive, dofile also returns it.
 
 local Units = FaeUnits or error("load lua/fae/Units.lua before lua/fae/JobDrive.lua")
@@ -276,7 +281,8 @@ local function planLeg(drive, target, seen, replan)
     end
     if guidance then
         if drive.leg and target == drive.target then
-            drive.leg.replans = drive.leg.replans + 1
+            if drive.leg.hadPlan then drive.leg.replans = drive.leg.replans + 1 end
+            drive.leg.hadPlan = true
         end
         drive.guidance, drive.off, drive.retry, drive.routeIndex = guidance, goal.off, nil, 1
         drive.hadLeg = true
@@ -316,7 +322,7 @@ local function roadStep(drive, target, phase, seen, seconds, previousSeen)
     local moved = rebased and drive.retry and previousSeen
         and (seen.position.east ~= previousSeen.position.east or seen.position.north ~= previousSeen.position.north)
     if target ~= drive.target or drive.phase == "done" or needPlan then
-        planLeg(drive, target, seen, needPlan and target == drive.target)
+        planLeg(drive, target, seen, needPlan and target == drive.target and drive.leg ~= nil)
     elseif moved then
         planLeg(drive, drive.target, seen, true)
     elseif drive.retry and not rebased and seconds >= drive.retry - CLOCK_EPSILON then
@@ -374,7 +380,7 @@ local function measure(drive, seen, target, phase, metres, source, destination)
     end
     if not drive.leg and (phase == "to_source" or phase == "to_destination") then
         local planned = (not drive.retry or drive.entry) and metres or nil
-        drive.leg = { planned = planned, driven = 0, replans = 0 }
+        drive.leg = { planned = planned, driven = 0, replans = 0, hadPlan = drive.guidance ~= nil and not drive.retry }
     end
     return line
 end
@@ -521,7 +527,7 @@ local function remainingRouteHolds(drive)
         return false
     end
     if not Roads.checkRoute(g.graph, route) then
-        g.route, drive.routeIndex = tail, 1
+        g.route, g.routeIndex, drive.routeIndex = tail, 1, 1
     end
     return true
 end
@@ -545,7 +551,8 @@ function JobDrive.rebase(drive, world)
         return true
     end
     if drive.phase == "done" or drive.phase == "loading" or drive.phase == "unloading" then
-        drive.hadLeg = drive.hadLeg or drive.guidance ~= nil
+        -- Departure is a leg change even if the previous network had no road at this station.
+        if drive.phase ~= "done" then drive.hadLeg = true end
         drive.guidance, drive.retry, drive.routeIndex, drive.rebased = nil, nil, nil, nil
         return true
     end

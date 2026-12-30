@@ -21,7 +21,10 @@
 -- when a non-zero `heading = { east = <m>, north = <m> }` is given, an edge
 -- pointing against the heading (dot product below zero) loses to one that does
 -- not, distinguishing two opposite edges over one road and wrong-way driving.
--- For JobDrive, track also reports the heading cosine at the matched route segment when known.
+-- On a two-way road the initial snap follows the heading, even when that means turning back at the road end.
+-- Only `track` keeps the planned direction when the winning edge is its off-route reverse at the same point.
+-- It reports the cosine against the route segment and resets the off-route timer. A separate opposite lane
+-- or a road before the first retained edge can still trigger a replan after patience expires.
 --
 -- Map positions put east to the right and north up (`lua/fae/Units.lua`). With
 -- east to the right and north up, a counter-clockwise turn is `"left"` and a
@@ -92,6 +95,7 @@ local INDEX = {}
 local STATE = {}
 local ORIGIN = { east = 0.0, north = 0.0 }
 local MAX_WINDOW_CELLS = 4096
+local TWIN_TOLERANCE_METRES = 1e-6 -- Allow rounding when the same segment is projected in reverse.
 local NEAR_KEYS = { within = true, route = true, heading = true, visited = true }
 local OPTION_KEYS = { within = true, leave = true, patience = true, arrive = true, view = true, heading = true }
 local POSITIVE_OPTIONS = { "within", "leave", "arrive", "view" }
@@ -583,8 +587,35 @@ local function scoreCandidate(id, edge, shape, pos, spec)
     }
 end
 
+--- Opposite lanes can share both junctions without sharing the driver's projection.
+local function reverseTwin(graph, best, hit)
+    local edge, other = graph.edges[best.edge], graph.edges[hit.edge]
+    return edge.from == other.to and edge.to == other.from
+        and math.abs(best.off - hit.off) <= TWIN_TOLERANCE_METRES
+        and (Units.distance(best, hit) or math.huge) <= TWIN_TOLERANCE_METRES
+end
+
+--- Keep the heading winner on a planned U-turn. For repeated matches prefer the next traversal.
+local function trackedHit(graph, route, best, routeHits, current)
+    local first
+    for i = 1, #route.edges do -- bound: validated route edges, using only hits already scored in the window
+        local hit = routeHits[route.edges[i]]
+        local tied = hit and best.cosAngle == 0 and hit.cosAngle == 0
+        if hit and (hit == best or ((not best.onRoute or tied) and reverseTwin(graph, best, hit))) then
+            hit.firstIndex = hit.firstIndex or i
+            if i >= current then
+                hit.routeIndex = i
+                return hit
+            end
+            first = first or hit
+        end
+    end
+    if first then first.routeIndex = first.firstIndex end
+    return first
+end
+
 --- Share projection and ranking between a single snap, a fixed goal and the per-component plan search.
-local function locate(graph, index, position, near, goalNode, grouped)
+local function locate(graph, index, position, near, goalNode, grouped, trackFrom)
     local problem = graphProblem(graph) or indexProblem(index, graph) or positionProblem(position, "map position")
     if problem ~= nil then
         return nil, problem
@@ -600,6 +631,7 @@ local function locate(graph, index, position, near, goalNode, grouped)
         spec.visited.edges = #candidates
     end
     local best, hits = nil, grouped and {} or nil
+    local routeHits = trackFrom and spec.heading.active and {} or nil
     local labels = (grouped or goalNode) and index.componentOf
     local wanted = labels and labels[goalNode]
     for i = 1, #candidates do -- bound: unique candidate edges in the search window
@@ -608,6 +640,7 @@ local function locate(graph, index, position, near, goalNode, grouped)
         local component = labels and edge and labels[edge.from] or 1
         if not wanted or component == wanted then
             local entry = scoreCandidate(id, edge, index.shapes[id], pos, spec)
+            if routeHits and entry and entry.onRoute then routeHits[id] = entry end
             local previous = best
             if hits then previous = hits[component] end
             if entry and (not previous or betterCandidate(entry, previous)) then
@@ -619,6 +652,7 @@ local function locate(graph, index, position, near, goalNode, grouped)
     if best == nil then
         return nil, "no road within " .. string.format("%g", spec.within) .. " m"
     end
+    if routeHits then return trackedHit(graph, near.route, best, routeHits, trackFrom) end
     return hits or { edge = best.edge, metres = best.metres, off = best.off,
         cosAngle = goalNode and spec.heading.active and best.cosAngle or nil }
 end
@@ -944,6 +978,10 @@ local function drivingReport(state, hit, replanned, edgeIndex)
     end
     edgeIndex = edgeIndex or routeEdgeIndex(state.route, hit.edge)
     local remaining = math.max(0.0, prog.remaining)
+    -- RoadGraph.progress measures from the first occurrence of an edge in a walk.
+    for i = hit.firstIndex or edgeIndex, edgeIndex - 1 do -- bound: edges before the selected occurrence
+        remaining = math.max(0.0, remaining - state.graph.edges[state.route.edges[i]].length)
+    end
     return {
         status = "driving",
         remaining = remaining,
@@ -979,7 +1017,7 @@ local function replanBrokenRoute(state, pos, heading)
         return { status = "no_route", remaining = rem, next = nil, ahead = {},
             replanned = false, reason = replanReason }
     end
-    state.route = fresh
+    state.route, state.routeIndex = fresh, nil
     return drivingReport(state, hit, true)
 end
 
@@ -1009,7 +1047,7 @@ local function offRouteStep(state, pos, heading, seconds, world)
         return { status = "no_route", remaining = rem, next = nil, ahead = {},
             replanned = false, reason = replanReason }
     end
-    state.route = fresh
+    state.route, state.routeIndex = fresh, nil
     return drivingReport(state, hit, true)
 end
 
@@ -1035,12 +1073,16 @@ local function activeStep(state, pos, heading, seconds, world)
             ahead = { { east = goal.east, north = goal.north } }, replanned = false }
     end
     local routeHit = locate(state.graph, state.index, pos,
-        { route = state.route, within = state.options.leave, heading = heading }, state.goalNode)
-    local edgeIndex = routeHit and routeEdgeIndex(state.route, routeHit.edge)
+        { route = state.route, within = state.options.leave, heading = heading }, state.goalNode,
+        false, world and (state.routeIndex or 1))
+    local edgeIndex = routeHit and (routeHit.routeIndex or routeEdgeIndex(state.route, routeHit.edge))
     if edgeIndex then
         state.offSeconds = 0.0
         local report, reason = drivingReport(state, routeHit, false, edgeIndex)
-        if world and report then report.routeIndex, report.cosAngle = edgeIndex, routeHit.cosAngle end
+        if world and report then
+            state.routeIndex = edgeIndex
+            report.routeIndex, report.cosAngle = edgeIndex, routeHit.cosAngle
+        end
         return report, reason
     end
     return offRouteStep(state, pos, heading, seconds, world)
@@ -1111,6 +1153,7 @@ function Guidance.retarget(state, position, goalNode)
     end
     state.goalNode = goalNode
     state.route = route
+    state.routeIndex = nil
     state.offSeconds = 0.0
     state.arrived = false
     return state

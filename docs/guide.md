@@ -127,7 +127,12 @@ without ever steering your vehicle:
   If you face more than 120° away from the route with over 30 m of road left,
   the second line says `Turn around` without a distance. The usual instruction
   returns below 90°, when the heading is unknown or in the last 30 m.
-  This warning leaves the route unchanged. It has not been tried in the game yet.
+  Turning back on the same two-way road leaves the route unchanged.
+  If you drive past the start of the route onto another road segment or
+  take a separate opposite lane, FAE looks for a new route after three
+  seconds off route. If you already face the other way when FAE first
+  plans on a two-way road, the route starts in the direction you face
+  and may turn back later. The warning has not been tried in the game yet.
   FAE can skip a short yard road
   and guide you to a nearby main road. It tries up to eight road networks
   near both you and the station, starting with the shortest combined access

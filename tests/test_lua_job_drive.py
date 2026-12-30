@@ -15,6 +15,36 @@ DRIVE = LUA / "JobDrive.lua"
 # Each row names the defect, its anchor, its replacement and the case that must fail.
 DEFECTS = (
     (
+        "count the first plan as a replan",
+        "if drive.leg.hadPlan then",
+        "if true then",
+        "the first road plan on retry does not count as a replan",
+    ),
+    (
+        "forget a plan found on retry",
+        "drive.leg.hadPlan = true",
+        "",
+        "a resize replaces a plan first found on retry",
+    ),
+    (
+        "use heading on departure after a road refresh",
+        "needPlan and target == drive.target and drive.leg ~= nil",
+        "needPlan and target == drive.target",
+        "leaving a rebased station ignores heading but a resize on the road uses it",
+    ),
+    (
+        "ignore heading on resize",
+        "needPlan and target == drive.target and drive.leg ~= nil",
+        "false",
+        "leaving a rebased station ignores heading but a resize on the road uses it",
+    ),
+    (
+        "forget a station without prior road guidance on refresh",
+        'if drive.phase ~= "done" then drive.hadLeg = true end',
+        "",
+        "leaving a rebased station uses wide access without a heading",
+    ),
+    (
         "count failed searches",
         "    if guidance then\n",
         "    if replan and not guidance and drive.leg then drive.leg.replans = drive.leg.replans + 1 end\n"

@@ -14,13 +14,38 @@ GUIDANCE = lua_spec.ROOT / "lua" / "fae" / "Guidance.lua"
 
 # Each mutant plants one defect in Guidance.lua the spec must catch: (name, original text, replacement).
 GUIDANCE_MUTANTS = (
+    (
+        "ignore reverse twins",
+        "(not best.onRoute or tied) and reverseTwin(graph, best, hit)",
+        "false",
+    ),
+    (
+        "keep any nearby route edge",
+        "(not best.onRoute or tied) and reverseTwin(graph, best, hit)",
+        "not best.onRoute",
+    ),
+    (
+        "treat swapped junctions as identical projections",
+        "and (Units.distance(best, hit) or math.huge) <= TWIN_TOLERANCE_METRES",
+        "",
+    ),
+    (
+        "ignore the reverse edge endpoints",
+        "edge.from == other.to and edge.to == other.from",
+        "true",
+    ),
+    (
+        "always use the first traversal",
+        "if i >= current then",
+        "if true then",
+    ),
     ("extra shape point", "#raw > Guidance.MAX_SHAPE_POINTS", "#raw > Guidance.MAX_SHAPE_POINTS + 1"),
     (
         "allow an unrelated heading to displace the active route",
         "local routeHit = locate(state.graph, state.index, pos,\n"
-        "        { route = state.route, within = state.options.leave, heading = heading }, state.goalNode)",
+        "        { route = state.route, within = state.options.leave, heading = heading }, state.goalNode,",
         "local routeHit = locate(state.graph, state.index, pos,\n"
-        "        { route = state.route, within = state.options.leave, heading = heading })",
+        "        { route = state.route, within = state.options.leave, heading = heading }, nil,",
     ),
     (
         "snap back to the nearest component on start",
@@ -169,6 +194,11 @@ GUIDANCE_LUA54_MUTANTS = (
 
 # The spec case each planted defect must fail.
 GUIDANCE_CASES = {
+    "ignore reverse twins": "only track keeps the route when the reverse edge wins the snap",
+    "keep any nearby route edge": "swapped endpoints alone do not join separate opposite lanes",
+    "treat swapped junctions as identical projections": "swapped endpoints alone do not join separate opposite lanes",
+    "ignore the reverse edge endpoints": "coincident projections need reversed graph endpoints",
+    "always use the first traversal": "tracking selects the next matching traversal after a loop",
     "extra shape point": "guidance indexes a full spline with both endpoints merged",
     "allow an unrelated heading to displace the active route":
         "a disconnected lane facing the driver cannot pull tracking off the chosen road",

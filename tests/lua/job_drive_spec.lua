@@ -312,6 +312,29 @@ case("a roadless leg logs only driven metres even after a failed retry", functio
     equal(step(start(seen(180, 10)), seen(185, 10)).legLine, nil, "already at station")
 end)
 
+case("the first road plan on retry does not count as a replan", function()
+    local world = lanes({ { "road", 0, 0, 400 } })
+    assert(Roads.closeEdge(world.graph, "road"))
+    local drive = pickup(world, seen(280, 0))
+    equal(drive.leg.planned, nil, "no initial route")
+    assert(Roads.reopenEdge(world.graph, "road"))
+    equal(step(drive, seen(320, 0), 5).status, "driving", "retry found a road")
+    equal(step(drive, seen(360, 0)).legLine, "leg to Silo: no road route, driven 80 m", "first plan")
+end)
+
+case("a resize replaces a plan first found on retry", function()
+    local world = lanes({ { "road", 0, 0, 400 } })
+    assert(Roads.closeEdge(world.graph, "road"))
+    local drive = pickup(world, seen(240, 0))
+    assert(Roads.reopenEdge(world.graph, "road"))
+    equal(step(drive, seen(280, 0), 5).status, "driving", "retry")
+    equal(drive.leg.replans, 0, "first success")
+    assert(Drive.resize(drive, { width = 3, height = 3 }))
+    step(drive, seen(320, 0))
+    equal(step(drive, seen(360, 0)).legLine,
+        "leg to Silo: no road route, driven 120 m, replanned 1 time", "one replacement")
+end)
+
 case("road edits count replans without replacing the first planned distance", function()
     local world = lanes({ { "road", 0, 0, 400 } })
     local drive = pickup(world, seen(260, 0))
@@ -603,6 +626,114 @@ case("turn around overrides the next turn above 120 degrees until below 90", fun
     equal(drive.leg.replans, 0, "no replan")
     equal(drive.guidance.offSeconds, 0, "no off-route delay")
     equal(facing(drive, seen(200, 80, 10), at(0, -1)), "Turn around", "northbound segment")
+end)
+
+--- The two one-way lanes share endpoints but run 8 m apart between them.
+local function importedRoads()
+    local frame = assert(Units.frame({ east = "x", north = "z", metresPerUnit = 1, source = "fixture" }))
+    local function point(x, z)
+        return { x = x, y = 0, z = z or 0 }
+    end
+    local graph, stats = assert(Import.build("trip", {
+        { id = "exit", width = 6, height = 5, points = { point(400), point(500) } },
+        { id = "end", width = 6, height = 5, points = { point(-200), point(0) } },
+        { id = "main", width = 6, height = 5, points = { point(0), point(200) } },
+        { id = "east", width = 6, height = 5, points = { point(200), point(400) } },
+        { id = "west", width = 6, height = 5, points = { point(400), point(380, 8), point(220, 8), point(200) } },
+    }, { frame = frame, direction = "both" }))
+    assert(Roads.closeEdge(graph, "east/back"))
+    assert(Roads.closeEdge(graph, "west/back"))
+    return { graph = graph, index = assert(Guidance.index(graph, stats.shapes, 50)) }
+end
+
+local function headed(x, z, degrees)
+    local sample, angle = seen(x, z), math.rad(degrees)
+    sample.heading = degrees == 90 and at(0, 1) or at(math.cos(angle), math.sin(angle))
+    return sample
+end
+
+case("turning against an imported two-way road keeps the route and warns", function()
+    local drive = pickup(importedRoads(), headed(60, 0, 0))
+    local route = drive.guidance.route
+    equal(step(drive, headed(100, 0, 0)).turnAround, false, "along the road")
+    local x = 100
+    for _, degrees in ipairs({ 180, 150, 121, 95, 90, 89 }) do -- bound: six headings
+        for frame = 1, 50 do -- bound: five seconds per heading, stationary then moving
+            if frame > 25 then x = x - 0.4 end
+            local sample = headed(x, 0, degrees)
+            local report = step(drive, sample)
+            equal(assert(Drive.lines(report, translate))[2], degrees >= 90 and "Turn around" or "Straight",
+                degrees .. " degrees")
+            equal(report.status, "driving", "still driving")
+            equal(drive.guidance.route, route, "same plan")
+            equal(table.concat(route.edges, ","), "main,east", "same edges")
+            equal(drive.leg.replans, 0, "no replan")
+            equal(drive.guidance.offSeconds, 0, "no delay")
+        end
+    end
+end)
+
+case("the opposite lane and the road before the start both trigger a replan", function()
+    for _, row in ipairs({ { 300, 8, "west" }, { -10, 0, "end/back" } }) do -- bound: two departures
+        local drive = pickup(importedRoads(), headed(80, 0, 0))
+        local sample = headed(row[1], row[2], 180)
+        local first = step(drive, sample, 2)
+        equal(first.status, "off_route", row[3])
+        equal(first.turnAround, false, "no warning off route")
+        equal(drive.leg.replans, 0, "wait for patience")
+        local nextRoad = step(drive, sample, 1)
+        equal(nextRoad.status, "driving", "new plan")
+        equal(nextRoad.turnAround, false, "no warning after replan")
+        equal(drive.guidance.route.edges[1], row[3], "new first edge")
+        equal(drive.leg.replans, 1, "one replan")
+    end
+end)
+
+case("a first plan facing away follows the heading then turns at the road end", function()
+    local drive = pickup(importedRoads(), headed(-100, 0, 180))
+    local route = drive.guidance.route
+    equal(table.concat(route.edges, ","), "end/back,end,main,east", "planned U-turn")
+    equal(step(drive, headed(-200, 0, 180)).turnAround, false, "at the end")
+    equal(drive.routeIndex, 1, "outbound")
+    step(drive, headed(-200, 0, 90))
+    equal(drive.routeIndex, 1, "perpendicular heading keeps the current traversal")
+    local returning = step(drive, headed(-160, 0, 0), 4)
+    equal(drive.routeIndex, 2, "return edge")
+    equal(returning.turnAround, false, "heading along return")
+    close(returning.metres, 560)
+    step(drive, headed(-160, 0, 90))
+    equal(drive.routeIndex, 2, "perpendicular heading stays on the return edge")
+    equal(drive.guidance.route, route, "same plan")
+    equal(drive.leg.replans, 0, "no replan")
+end)
+
+case("leaving a rebased station ignores heading but a resize on the road uses it", function()
+    for _, load in ipairs({ 0, 100 }) do -- bound: loading and unloading
+        local pair = places()
+        pair.source, pair.destination = station("s", "Farm", 400, 0), station("d", "Mill", 400, 0)
+        local drive = assert(Drive.start(importedRoads(), JOB, pair, seen(100, 0, load), CAR))
+        equal(step(drive, seen(400, 0, load)).phase, load == 0 and "loading" or "unloading", "at station")
+        assert(Drive.rebase(drive, importedRoads()))
+        local away = headed(100, 0, 180)
+        away.carried = load
+        step(drive, away)
+        equal(drive.guidance.route.edges[1], "main", "same target after station departure")
+        equal(drive.guidance.options.heading, nil, "retarget without heading")
+        assert(Drive.resize(drive, { width = 3, height = 3 }))
+        step(drive, away)
+        equal(drive.guidance.route.edges[1], "main/back", "resize follows heading")
+        equal(drive.leg.replans, 1, "resize replaces one plan")
+    end
+end)
+
+case("leaving a rebased station uses wide access without a heading", function()
+    local drive = pickup(emptyMap(), seen(400, 0))
+    equal(drive.phase, "loading", "at a roadless station")
+    assert(Drive.rebase(drive, importedRoads()))
+    local report = step(drive, headed(-80, 250, 180))
+    equal(report.status, "direct", "outside the live snap")
+    close(drive.entry.north, 0)
+    close(report.metres, 250 + 480)
 end)
 
 case("unknown headings and direct guidance keep their usual line", function()

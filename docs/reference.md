@@ -240,7 +240,10 @@ Live guidance first requires a start within 25 m. Initial plans and
 replans prefer a road aligned with the driver's heading. A leg change
 looks up roads within 250 m and applies the 25 m limit without a heading
 preference. If no goal qualifies, the same search allows a start up to
-250 m away. `JobDrive.goal` always allows 250 m at both ends.
+250 m away. Leaving a station after a road refresh uses the same search
+as a leg change, even if the target stays the same. A change in vehicle
+size during the drive keeps the heading preference for the new plan.
+`JobDrive.goal` always allows 250 m at both ends.
 
 Only components near both ends qualify. `JobDrive` tries at most eight,
 ordered by the sum of the two straight distances to the nearest edges,
@@ -378,14 +381,19 @@ because the ledger holds one cargo name per job (`lua/fae/Receipts.lua`).
 - **Leg distances.** For both players and helpers, `JobDrive` keeps the
   first guidance distance for each trip to pick up or deliver cargo.
   The log gives this distance in whole metres before display rounding.
-  If the leg starts without a road plan, the log says `no road route`.
+  An approach to a road entry point includes the planned distance from
+  there to the station. If the leg starts with only a direct bearing to
+  the station, the log says `no road route`.
   A handover between player and helper or loading the savegame starts
   a new measurement at that point. The arrival line then covers the rest
   of the leg. FAE sums horizontal steps between observations, including
   steps on foot, through arrival within 40 m of the station. A step over
   50 m is skipped and adds `, incomplete` to the line. The line counts
-  successful replans, for example `, replanned 2 times`. Failed searches
-  do not count.
+  successful replacements of an earlier road plan on that leg, for example
+  `, replanned 2 times`. If road guidance first starts on a retry, the log
+  keeps the original distance or `no road route` and the count stays at zero.
+  Replacing a plan after a road refresh or a change in vehicle size counts
+  once. Failed searches do not count.
   These measurements appear only in the log and stay out of the board file.
 - **Road snap, corridor and arrival:** `REACH = 250.0` m
   (`lua/fae/JobDrive.lua`) from a station to an open road edge (and for driver
@@ -409,8 +417,18 @@ because the ledger holds one cargo name per job (`lua/fae/Receipts.lua`).
   the usual second line with `Turn around` until the angle drops below 90°.
   The warning clears on a new plan, outside road guidance, at 30 m or less,
   or when the heading is missing, zero or non-finite. The station approach
-  does not count towards the 30 m. The warning leaves the route, status,
-  replan count and timers unchanged. This line has not been tried in the game yet.
+  does not count towards the 30 m.
+
+  On a two-way road, the first plan starts in the direction the driver
+  faces, even if the route then turns back. Once a route exists, turning
+  against it on the same stretch keeps the route and the `driving` status.
+  The two edges must have reversed endpoints and matching projections
+  and distances from the driver. Guidance uses the planned edge for the
+  angle and resets the off-route timer. At a planned U-turn, the heading
+  selects the direction of travel. Driving past the first retained edge
+  onto a road outside the route or taking a separate opposite lane can
+  still trigger a replan after three seconds off route. The warning has
+  not been tried in the game yet.
 - **Cargo on line 1.** At pickup, `%s l left to load` shows
   `max(0, quantity - delivered - carried)`. During delivery and unloading,
   `%s l aboard` shows the smaller of the recorded balance and the measured
