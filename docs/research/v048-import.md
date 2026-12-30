@@ -163,5 +163,7 @@ The v0.48 README calls the project "Farm Autonomy Engine" and marks that as a
 working title. That is evidence for the name question in the root
 [README](../../README.md#the-name). It does not settle the question.
 
-On 2026-12-26 the maintainer widened the working title to Field Autonomy
-Engine. The README section linked above gives the meaning.
+The working title was widened to Field Autonomy Engine.
+[Pull request #250](https://github.com/lusoris/fae/pull/250) brought the
+new title to `main` on 2026-12-27. The README section linked above gives
+the meaning.
