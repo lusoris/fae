@@ -788,9 +788,10 @@ amount of the job crop. `GameCargo.canDeliver` reads each vehicle's
 without that method contribute no units. Fuel and other consumables without
 a discharge node are ignored. Empty units, other cargo, incomplete reads
 and errors leave the original loading refusal in place.
-FAE also keeps that refusal if any vehicle in the chain holds more of the
-job crop than its assigned share plus `haul.tolerance` (default `1` l).
-`Haul.canUnload` checks each vehicle separately after the handover flush.
+FAE also keeps that refusal if the vehicles in the chain together hold more
+than `haul.tolerance` (default `1` l) of the job crop beyond their assigned
+shares. `Haul.canUnload` adds up the excess of each vehicle after the handover
+flush. A vehicle below its share does not offset the excess of another one.
 This check has not been tried in the game yet.
 The delivery uses the same vehicle, farm and destination. It runs once,
 with looping off when the parameter exists. If the second job is unavailable,
