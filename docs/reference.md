@@ -758,6 +758,10 @@ amount of the job crop. `GameCargo.canDeliver` reads each vehicle's
 without that method contribute no units. Fuel and other consumables without
 a discharge node are ignored. Empty units, other cargo, incomplete reads
 and errors leave the original loading refusal in place.
+FAE also keeps that refusal if any vehicle in the chain holds more of the
+job crop than its assigned share plus `haul.tolerance` (default `1` l).
+`Haul.canUnload` checks each vehicle separately after the handover flush.
+This check has not been tried in the game yet.
 The delivery uses the same vehicle, farm and destination. It runs once,
 with looping off when the parameter exists. If the second job is unavailable,
 raises an error or fails validation, FAE keeps the original refusal.
@@ -881,9 +885,8 @@ client’s board message line (`lua/fae/BoardEvents.lua`, `lua/fae/FaeMod.lua`):
 - **Host sync and leave checks:** broadcasts host board changes at most once
   per `1` s and checks `userManager:getUserByUserId` every `2` s while peers
   are connected (`lua/fae/BoardEvents.lua`). A change counts when the job count
-  or a job's id, `state`, `claimant` or `claimEpoch` differs
-  (`lua/fae/SharedBoard.lua`); a custody change alone (`loaded`, `delivered`,
-  `carrier`) is not sent until one of those changes.
+  or a job's id, `state`, `claimant`, `claimEpoch`, `loaded`, `delivered` or
+  `carrier` differs (`lua/fae/SharedBoard.lua`).
 
 ## Limits and number rules
 

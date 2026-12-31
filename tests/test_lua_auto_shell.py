@@ -13,6 +13,8 @@ AUTO = SOURCE / "AutoShell.lua"
 DEFECTS = (
     ("driver-specific text", 'return AUTO .. "driving"', 'return AUTO .. "driving_" .. auto.claimant:sub(8)',
      "check refusal offers the same plan to the next driver and names it"),
+    ("partial share reported as covered", "covered = covered", "covered = true",
+     "the plan distinguishes a counted load from a partial share"),
     ("old capacity accepted", "aboard == nil or ", "",
      "failed handoff reading refuses the old capacity"),
     ("stale custody instead of fresh cargo", "aboard = aboard", "aboard = job.loaded",

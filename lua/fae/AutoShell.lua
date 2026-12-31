@@ -120,7 +120,7 @@ local function held(job, trip)
         and (job.state == "claimed" or job.state == "active")
 end
 
---- Take over a running trip, or offer the player's guided job after closing the last sampled transfer.
+--- Take over a running trip, or offer the guided job with counted litres and coverage from the same flush.
 function AutoShell.toggle(auto, shell, claimant, vehicle)
     if auto.job then
         flush(auto, shell)
@@ -131,7 +131,7 @@ function AutoShell.toggle(auto, shell, claimant, vehicle)
     if not claimant or (trip and trip.claimant or pending) ~= claimant then return notice(auto, AUTO .. "job") end
     if not vehicle then return notice(auto, AUTO .. "vehicle") end
     if not trip or trip.capacity <= 0 then return notice(auto, AUTO .. "check") end
-    local aboard = flush(auto, shell)
+    local aboard, covered = flush(auto, shell)
     local current, waiting = DriveShell.plan(shell)
     local job = Board.get(auto.board, trip.job)
     if not held(job, trip) or (current and current.claimant or waiting) ~= claimant
@@ -141,7 +141,8 @@ function AutoShell.toggle(auto, shell, claimant, vehicle)
     if aboard == nil or not current or current.capacity <= 0 then return notice(auto, AUTO .. "check") end
     trip = current
     local plan = { vehicle = vehicle, source = trip.source, destination = trip.destination, cargo = trip.cargo,
-        aboard = aboard, trips = math.max(1, math.ceil((job.quantity - job.delivered) / trip.capacity)) }
+        aboard = aboard, covered = covered,
+        trips = math.max(1, math.ceil((job.quantity - job.delivered) / trip.capacity)) }
     for i, name in ipairs(auto.names) do -- bound: registered driver count
         auto.refused, auto.detail, auto.validation = false, nil, nil
         local token, reason, returned = Handover.begin(auto.handover, job.id, claimant, trip.epoch, name, plan)
