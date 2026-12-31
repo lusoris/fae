@@ -1812,8 +1812,9 @@ class WorkflowPinTest(unittest.TestCase):
     def test_paired_thread_cpu_ratio(self) -> None:
         """Check the batch per reading, the order of the inputs, the check after each stop and the median."""
         trace = mock.Mock()
-        # Readings per round: 1 and 4, 2 and 40 (a slow large run), 1 and 5.
-        trace.clock.side_effect = (0, 1, 10, 14, 20, 22, 30, 70, 80, 81, 90, 95)
+        # Readings per round: 1 and 4, 2 and 40 (a slow large run), 3 and 15.
+        # Median of the ratios 5, ratio of the medians 7.5.
+        trace.clock.side_effect = (0, 1, 10, 14, 20, 22, 30, 70, 80, 83, 90, 105)
         trace.small.return_value = "small result"
         trace.large.return_value = "large result"
         with (
