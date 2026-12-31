@@ -726,6 +726,29 @@ case("direct delivery needs coverage for every trailer", function()
     equal(Haul.canUnload(w.haul, w.job), false, "shares without a sample")
 end)
 
+--- Two trailers get 100 counted litres each on top of the same uncounted remainder.
+local function remainders(extra)
+    local w = fixture({ tolerance = 1 })
+    fleet(w, "a|b|c", { b = extra, c = extra })
+    fleet(w, "a|b|c", { b = 100 + extra, c = 100 + extra }, "source")
+    equal(Receipts.totals(w.ledger, "j").loaded, 200, "counted load")
+    return w
+end
+
+--- The ledger allows its tolerance once per unload, so small remainders in several trailers add up.
+case("direct delivery allows one tolerance for the whole unload", function()
+    local w = remainders(0.75)
+    equal(Haul.canUnload(w.haul, w.job), false, "sum over tolerance")
+    fleet(w, "a|b|c", { b = 0, c = 0 }, "destination")
+    equal(#entries(w), 1, "joint unload refused")
+    equal(Haul.notice(w.haul), "fae_haul_refused", "refusal notice")
+    w = remainders(0.5)
+    equal(Haul.canUnload(w.haul, w.job), true, "sum at tolerance")
+    fleet(w, "a|b|c", { b = 0, c = 0 }, "destination")
+    equal(#entries(w), 2, "joint unload counted")
+    equal(Haul.notice(w.haul), nil, "no refusal")
+end)
+
 --- Start with one counted trailer, then disconnect it.
 local function detached()
     local w = fixture()
