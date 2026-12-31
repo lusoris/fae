@@ -12,15 +12,15 @@ style (`mod/gui/FaeBoardDialog.xml` and `mod/gui/FaeProfiles.xml`, controlled by
 open dialog, and `Esc` (**Back**, menu back) closes it: while the dialog is
 open, `g_gui:getIsGuiVisible()` blocks `FAE_BOARD_TOGGLE` and the game’s menu
 input context is active, so keyboard and mouse select rows and trigger the
-dialog buttons (gamepad and steering wheel menu buttons are expected to do the
-same, though not yet tried in the game) while the mod’s `Left Ctrl` actions
+dialog buttons (an Xbox pad does the same, seen in the game on 2026-12-31; a
+steering wheel has not been tried) while the mod’s `Left Ctrl` actions
 receive no events.
 
 For a gamepad or steering wheel, bind **Job board** (`FAE_BOARD_TOGGLE`) once
 in the game’s control settings to open the dialog; inside the open dialog, the
-game’s standard menu buttons (including menu back to close it) are expected to
-work without extra bindings, though neither device has been tried in the game
-yet. At start, `dialogPart()` in `lua/fae/FaeMod.lua` checks
+game’s standard menu buttons (including menu back to close it) work on an Xbox
+pad without extra bindings. Opening the dialog with a bound pad button and using
+a steering wheel have not been tried in the game yet. At start, `dialogPart()` in `lua/fae/FaeMod.lua` checks
 `g_currentModDirectory`, `Class`, `DialogElement` (`new`, `close`,
 `onClickBack`) and `g_gui` (`loadProfiles`, `loadGui`, `showDialog`,
 `getIsGuiVisible`, `closeDialogByName`). If a required name is missing or
