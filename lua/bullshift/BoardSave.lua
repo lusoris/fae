@@ -4,7 +4,9 @@
 --- Version 2 saves a job board and its delivery receipts together.
 --
 -- `write(board, xml, ledger, rejected)` requires `board` and `ledger` and takes an optional `rejected` checksum.
--- `read(xml)` returns the board, ledger, stored checksum and any `rejected` checksum, or nil and a reason.
+-- `read(xml, root)` returns the board, ledger, stored checksum and any `rejected` checksum, or nil and a reason.
+-- The root defaults to bullshiftJobBoard. Only faeJobBoard is also accepted, for reads of the original files.
+-- Its "fae" ledger moves to "bullshift" after validation. The returned checksum still identifies the original file.
 -- Version 1 (0.1.0) uses its original checksum and loads with an empty ledger. The next save writes
 -- version 2. `otherFormat` identifies unsupported versions before a caller attempts recovery.
 --
@@ -32,18 +34,20 @@ local BoardSave = {}
 
 --- Root element of the saved board.
 BoardSave.ROOT = "bullshiftJobBoard"
+--- The original root is read-only.
+BoardSave.OLD_ROOT = "faeJobBoard"
 --- New writes always use this version.
 BoardSave.FORMAT_VERSION = 2
 --- Mirrors the private MAX_RECEIPTS in lua/bullshift/Receipts.lua.
 local MAX_RECEIPTS = 10000
 
-local VERSION_PATH = BoardSave.ROOT .. "#formatVersion"
-local JOB_COUNT_PATH = BoardSave.ROOT .. "#jobCount"
-local RETIRED_COUNT_PATH = BoardSave.ROOT .. "#retiredCount"
-local RECEIPT_COUNT_PATH = BoardSave.ROOT .. "#receiptCount"
-local SCOPE_PATH = BoardSave.ROOT .. "#receiptScope"
-local CHECKSUM_PATH = BoardSave.ROOT .. "#checksum"
-local REJECTED_PATH = BoardSave.ROOT .. "#rejected"
+local VERSION_PATH = "#formatVersion"
+local JOB_COUNT_PATH = "#jobCount"
+local RETIRED_COUNT_PATH = "#retiredCount"
+local RECEIPT_COUNT_PATH = "#receiptCount"
+local SCOPE_PATH = "#receiptScope"
+local CHECKSUM_PATH = "#checksum"
+local REJECTED_PATH = "#rejected"
 --- The checksum stays below this, so it fits a signed 32 bit integer; every step of it is exact in a double.
 local CHECKSUM_MODULUS = 2147483647
 
@@ -84,12 +88,13 @@ local RECEIPT_FIELDS = {
     { "quantity", "number" },
 }
 
+--- Store paths relative to the document root so the two formats share one field layout.
 local function layout(name, fields)
     local known = {}
     for _, field in ipairs(fields) do -- bound: thirteen job or sixteen receipt fields
         known[field[1]] = true
     end
-    return { name = name, fields = fields, known = known, prefix = BoardSave.ROOT .. "." .. name .. "s." .. name }
+    return { name = name, fields = fields, known = known, prefix = "." .. name .. "s." .. name }
 end
 
 local JOB = layout("job", FIELDS)
@@ -101,7 +106,7 @@ end
 
 --- Return the path of the retired id at this 1-based index.
 local function retiredPath(index)
-    return BoardSave.ROOT .. ".retired.id(" .. (index - 1) .. ")#value"
+    return ".retired.id(" .. (index - 1) .. ")#value"
 end
 
 --- Refuse fields absent from the layout before writing any part of the save.
@@ -183,6 +188,21 @@ local function rejectedProblem(rejected)
     return nil
 end
 
+--- Bind the relative layout to one document. Only the writer selects the current root unconditionally.
+local function document(xml, root)
+    return {
+        root = root,
+        --- Read a root attribute.
+        getInt = function(path) return xml.getInt(root .. path) end,
+        --- Read a record field or scope.
+        getString = function(path) return xml.getString(root .. path) end,
+        --- Write a root attribute.
+        setInt = function(path, value) xml.setInt(root .. path, value) end,
+        --- Write a record field or scope.
+        setString = function(path, value) xml.setString(root .. path, value) end,
+    }
+end
+
 --- Save the board and ledger together, with an optional rejected checksum. Returns true, or nil and the reason;
 -- a refusal writes nothing.
 function BoardSave.write(board, xml, ledger, rejected)
@@ -202,6 +222,7 @@ function BoardSave.write(board, xml, ledger, rejected)
     if problem ~= nil then
         return nil, problem
     end
+    xml = document(xml, BoardSave.ROOT)
     xml.setInt(JOB_COUNT_PATH, #records)
     xml.setInt(RETIRED_COUNT_PATH, #retired)
     xml.setInt(RECEIPT_COUNT_PATH, #receipts.entries)
@@ -235,15 +256,26 @@ local function versionProblem(version)
     return nil
 end
 
---- A missing version denotes damage. Only an explicit unsupported version prevents recovery.
-function BoardSave.otherFormat(xml)
-    local version = xml.getInt(VERSION_PATH)
+--- Default only an omitted root. Never pass an arbitrary path prefix to the XML adapter.
+local function readDocument(xml, root)
+    if root == nil then root = BoardSave.ROOT end
+    if root ~= BoardSave.ROOT and root ~= BoardSave.OLD_ROOT then
+        return nil, "unknown board root"
+    end
+    return document(xml, root)
+end
+
+--- Only an explicit unsupported version under the selected root prevents recovery.
+function BoardSave.otherFormat(xml, root)
+    local source = readDocument(xml, root)
+    local version = source and source.getInt(VERSION_PATH)
     return version ~= nil and version ~= 1 and version ~= BoardSave.FORMAT_VERSION
 end
 
 --- Read a saved count: a whole number from 0 to `maximum`. Returns it, or nil and the reason.
 local function readCount(xml, path, maximum)
     local count = xml.getInt(path)
+    path = xml.root .. path
     if type(count) ~= "number" then
         return nil, "the save has no count " .. path
     end
@@ -346,7 +378,10 @@ end
 
 --- Rebuild the board and ledger together and return them with the stored checksum and any rejected checksum.
 -- On failure only nil and a reason reach the caller.
-function BoardSave.read(xml)
+function BoardSave.read(xml, root)
+    local source, invalid = readDocument(xml, root)
+    if not source then return nil, invalid end
+    xml = source
     local version = xml.getInt(VERSION_PATH)
     local problem = versionProblem(version)
     if problem ~= nil then
@@ -384,6 +419,12 @@ function BoardSave.read(xml)
     local mismatch, stored = checksumProblem(xml, board, receipts)
     if mismatch ~= nil then
         return nil, mismatch
+    end
+    if root == BoardSave.OLD_ROOT and receipts and receipts.scope == "fae" then
+        receipts.scope = "bullshift"
+        local migrated, reason = Receipts.fromRecords(receipts, "bullshift")
+        if not migrated then return nil, reason end
+        ledger = migrated
     end
     return board, ledger, stored, rejected == 0 and 0 or rejected
 end

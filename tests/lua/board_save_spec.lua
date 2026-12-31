@@ -533,6 +533,80 @@ local function mixedLedger(scope, claimant)
     return ledger
 end
 
+--- Move the paths of a complete document to another root without recomputing the checksum.
+local function underRoot(xml, root)
+    local other = memory()
+    for path, value in pairs(xml.ints) do -- bound: integer attributes of one board
+        other.ints[root .. path:sub(#Save.ROOT + 1)] = value
+    end
+    for path, value in pairs(xml.strings) do -- bound: string attributes of one board
+        other.strings[root .. path:sub(#Save.ROOT + 1)] = value
+    end
+    return other
+end
+
+--- Only the named root may supply attributes, even when the document holds a valid board elsewhere.
+case("read accepts only the two board roots and defaults to BullShift", function()
+    local xml = saved(mixedBoard())
+    local old = underRoot(xml, "faeJobBoard")
+    assert(Save.read(old, "faeJobBoard"))
+    assert(Save.read(xml, "bullshiftJobBoard"))
+    expectRefused("no format version", Save.read(old))
+    expectRefused("no format version", Save.read(xml, "faeJobBoard"))
+    for _, root in ipairs({ "otherBoard", "", false, 1, {} }) do -- bound: five invalid roots
+        local wrong = underRoot(xml, tostring(root))
+        expectRefused("root", Save.read(wrong, root))
+        expectEqual(#wrong.reads, 0, "unknown root lookups")
+    end
+    old.ints["faeJobBoard#formatVersion"] = 3
+    expectEqual(Save.otherFormat(old, "faeJobBoard"), true, "old format 3")
+    expectEqual(Save.otherFormat(old), false, "absent new version")
+    expectRefused("format version 3", Save.read(old, "faeJobBoard"))
+end)
+
+--- Replay the original receipts and compare both the old checksum and the independently saved new scope.
+case("old scope upgrades only after validating the original board and receipts", function()
+    local board, ledger = mixedBoard(), mixedLedger("fae")
+    local original = saved(board, ledger)
+    original.ints[REJECTED] = 0
+    local xml = underRoot(original, "faeJobBoard")
+    local restored, imported, checksum, rejected = Save.read(xml, "faeJobBoard")
+    assert(restored, imported)
+    expectEqual(checksum, original.ints[CHECKSUM], "original checksum")
+    expectEqual(rejected, 0, "old mark")
+    local current = mixedLedger("bullshift")
+    assert(Save.matches(board, restored, current, imported))
+    local written = saved(restored, imported)
+    expectEqual(written.strings[SCOPE], "bullshift", "new scope")
+    expectEqual(written.ints[CHECKSUM], saved(board, current).ints[CHECKSUM], "new checksum")
+    local again, replay = Save.read(written)
+    assert(Save.matches(board, again, current, replay))
+    local same, unchanged = Save.read(original)
+    assert(Save.matches(board, same, ledger, unchanged))
+    local farm, other = Save.read(underRoot(saved(board, mixedLedger()), "faeJobBoard"), "faeJobBoard")
+    assert(Save.matches(board, farm, mixedLedger(), other))
+    xml.strings["faeJobBoard#receiptScope"] = "bullshift"
+    expectRefused(DIFFERS, Save.read(xml, "faeJobBoard"))
+    xml.strings["faeJobBoard#receiptScope"] = "fae"
+    xml.strings["faeJobBoard.receipts.receipt(0)#quantity"] = "1"
+    expectRefused("disagrees", Save.read(xml, "faeJobBoard"))
+end)
+
+--- Force just the second replay to fail so an unavailable migrated ledger cannot look like success.
+case("a failed scope change refuses the whole import", function()
+    local old = underRoot(saved(mixedBoard(), mixedLedger("fae")), "faeJobBoard")
+    local replay = Receipts.fromRecords
+    --- Allow the original ledger to validate, then refuse the new scope.
+    Receipts.fromRecords = function(records, scope)
+        if scope == "bullshift" then return nil, "new ledger refused" end
+        return replay(records, scope)
+    end
+    local ok, board, reason = pcall(Save.read, old, "faeJobBoard")
+    Receipts.fromRecords = replay
+    assert(ok, board)
+    expectRefused("new ledger refused", board, reason)
+end)
+
 case("version 2 preserves ordered receipt measurements and derived fields", function()
     local ledger = mixedLedger()
     local xml = saved(Board.new(), ledger)

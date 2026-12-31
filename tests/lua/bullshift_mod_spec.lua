@@ -4493,6 +4493,265 @@ local function cloneFiles(files)
     return out
 end
 
+do
+local OLD = DIRECTORY .. "/faeJobBoard.xml"
+local OLD_PREVIOUS = DIRECTORY .. "/faeJobBoardPrevious.xml"
+
+--- Read the two BOM-prefixed game files as text. Change only the first quantity digit in a damaged copy.
+local function fixture(name, damaged)
+    local file = assert(io.open(specDir .. "/../fixtures/fae_0_1_0_" .. name .. ".xml", "rb"))
+    local text = assert(file:read("*a"))
+    assert(file:close())
+    text = text:gsub("^\239\187\191", "")
+    if damaged then
+        local digit = assert(text:match('quantity="(%d)'))
+        text = text:gsub('quantity="%d', 'quantity="' .. (tonumber(digit) % 9 + 1), 1)
+    end
+    local root, attrs = text:match("<(%w+)%s+([^>]*)>")
+    expectEqual(root, "faeJobBoard", "fixture root")
+    local xml, records = {}, {}
+    for key, value in attrs:gmatch('(%w+)="([^"]*)"') do -- bound: root attributes in one fixture
+        xml[root .. "#" .. key] = assert(tonumber(value))
+    end
+    for job in text:gmatch("<job%s+([^>]+)/>") do -- bound: job tags in one fixture
+        local prefix = root .. ".jobs.job(" .. #records .. ")#"
+        local row = {}
+        for key, value in job:gmatch('(%w+)="([^"]*)"') do -- bound: job attributes in one tag
+            xml[prefix .. key] = value
+            row[key] = tonumber(value) or value
+        end
+        records[#records + 1] = row
+    end
+    expectEqual(#records, xml[root .. "#jobCount"], "fixture count")
+    return xml, records
+end
+
+--- Compare every saved field in both directions, including job ids and absent optional fields.
+local function expectImported(world, records, name)
+    local actual = assert(Board.toRecords(world.mod.state.view.board))
+    expectEqual(#actual, #records, "imported job count")
+    for index, row in ipairs(records) do -- bound: fixture jobs
+        expectEqual(sameTable(actual[index], row), true, "all fields of " .. row.id)
+    end
+    expectEqual(printed(world, "imported " .. name .. ", " .. #records .. " jobs"), 1, "import log")
+    expectEqual(printed(world, "imported "), 1, "one import")
+    noLeak(world)
+end
+
+--- Exercise both release saves without generating any expected fields through the writer.
+case("both release boards import every job field from the old main file", function()
+    for _, name in ipairs({ "open", "claimed" }) do -- bound: two release fixtures
+        local xml, records = fixture(name)
+        local world = newWorld({ [OLD] = xml })
+        start(world)
+        expectImported(world, records, "faeJobBoard.xml")
+        expectEqual(world.mod.state.notice, nil, "main load")
+        expectEqual(#assert(Receipts.list(world.mod.state.ledger)), 0, "empty ledger")
+    end
+end)
+
+--- A plausible quantity still has to match the checksum written by the game.
+case("one changed quantity digit refuses each release board with the checksum reason", function()
+    for _, name in ipairs({ "open", "claimed" }) do -- bound: two release fixtures
+        local world = newWorld({ [OLD] = fixture(name, true) })
+        start(world)
+        expectEqual(printed(world, OLD .. " was not read: the checksum of the save differs"), 1, "checksum log")
+        expectEqual(frame(world), NOT_LOADED, "refusal notice")
+        expectEqual(world.mod.state.view, nil, "board off")
+        expectEqual(printed(world, "imported "), 0, "no import")
+    end
+end)
+
+--- A missing, damaged or rejected old main must use the matching old second file.
+case("old second file recovers a missing damaged or marked main", function()
+    for _, mode in ipairs({ "missing", "damaged", "marked" }) do -- bound: three recovery causes
+        local second, records = fixture("claimed")
+        local files = { [OLD_PREVIOUS] = second }
+        if mode ~= "missing" then files[OLD] = fixture("open", mode == "damaged") end
+        if mode == "marked" then second["faeJobBoard#rejected"] = files[OLD]["faeJobBoard#checksum"] end
+        local world = newWorld(files)
+        start(world)
+        expectImported(world, records, "faeJobBoardPrevious.xml")
+        expectEqual(frame(world), FROM_PREVIOUS, mode)
+        swapSave(world)
+        expectEqual(jobs(files, PREVIOUS), #records, "stored second")
+        expectEqual(files[PREVIOUS]["bullshiftJobBoard#rejected"], nil, "mark cleared")
+        expectEqual(jobs(files, PATH), #records, "live board")
+    end
+end)
+
+--- A future format blocks recovery. Other roots cannot supply a board under the old name.
+case("old main refuses format three even with backup and refuses foreign roots", function()
+    local future = fixture("open")
+    future["faeJobBoard#formatVersion"] = 3
+    local cases = {
+        { [OLD] = future, [OLD_PREVIOUS] = fixture("claimed") },
+        { [OLD] = { ["otherBoard#formatVersion"] = 1 } },
+        { [OLD] = boardFileWith("wrong root") },
+    }
+    for index, files in ipairs(cases) do -- bound: three refused sources
+        local world = newWorld(files)
+        start(world)
+        expectEqual(frame(world), NOT_LOADED, "refusal " .. index)
+        expectEqual(world.mod.state.view, nil, "board off")
+        local why = index == 1 and "format version 3" or "no format version"
+        expectEqual(printed(world, why), 1, "refusal reason")
+    end
+end)
+
+--- Count lookups as well as opens so even a speculative search of the old pair fails the case.
+case("either current file excludes the old pair even on damage", function()
+    for _, path in ipairs({ PATH, PREVIOUS }) do -- bound: two possible sole files
+        for _, damaged in ipairs({ false, true }) do -- bound: readable and damaged
+            local files = { [OLD] = fixture("open"), [OLD_PREVIOUS] = fixture("claimed") }
+            files[path] = damaged and {} or boardFileWith("current")
+            local world = newWorld(files)
+            local exists, open, oldCalls = fileExists, loadXMLFile, 0
+            --- Record any existence check on a legacy name.
+            fileExists = function(file)
+                if file == OLD or file == OLD_PREVIOUS then oldCalls = oldCalls + 1 end
+                return exists(file)
+            end
+            --- Record any attempt to open a legacy file.
+            loadXMLFile = function(id, file)
+                if file == OLD or file == OLD_PREVIOUS then oldCalls = oldCalls + 1 end
+                return open(id, file)
+            end
+            start(world)
+            expectEqual(oldCalls, 0, "old file calls")
+            expectEqual(printed(world, "imported "), 0, "no import")
+            if damaged then
+                expectEqual(frame(world), NOT_LOADED, "current refusal")
+                expectEqual(world.mod.state.view, nil, "no stale board")
+            else
+                expectEqual(Board.get(world.mod.state.view.board, "job-1").cargo, "current", "current job")
+                expectEqual(frame(world), path == PATH and "" or FROM_PREVIOUS, "notice")
+            end
+        end
+    end
+end)
+
+--- Verify both independent copies and the next load after the game replaces the save directory.
+case("both refused old files keep their names through the profile and folder swap", function()
+    local main, earlier = fixture("open", true), fixture("claimed", true)
+    local files = { [OLD] = copy(main), [OLD_PREVIOUS] = copy(earlier) }
+    local world = newWorld(files, profile)
+    start(world)
+    expectEqual(frame(world), NOT_LOADED, "refused old pair")
+    expectEqual(sameTable(files[UNREAD .. "faeJobBoard.xml"], main), true, "kept main")
+    expectEqual(sameTable(files[UNREAD .. "faeJobBoardPrevious.xml"], earlier), true, "kept previous")
+    swapSave(world)
+    expectEqual(sameTable(files[OLD], main), true, "carried main")
+    expectEqual(sameTable(files[OLD_PREVIOUS], earlier), true, "carried second")
+    expectEqual(files[PATH], nil, "no new main")
+    expectEqual(files[PREVIOUS], nil, "no new second")
+    local again = newWorld(files)
+    start(again)
+    expectEqual(frame(again), NOT_LOADED, "refused again")
+    expectEqual(again.mod.state.view, nil, "still off")
+end)
+
+--- Exercise the current writer on both destinations with a live change after import.
+case("first save writes separate stored and live boards and leaves the old pair intact", function()
+    for _, write in ipairs({ save, swapSave }) do -- bound: same folder and fresh folder
+        local main, rows = fixture("claimed")
+        local earlier = fixture("open")
+        local files = { [OLD] = copy(main), [OLD_PREVIOUS] = copy(earlier) }
+        local world = newWorld(files)
+        start(world)
+        expectImported(world, rows, "faeJobBoard.xml")
+        expectEqual(Board.removeFinished(world.mod.state.view.board), 1, "retire first job")
+        local create, roots = createXMLFile, {}
+        --- Check the document root requested from the game as well as the attribute paths.
+        createXMLFile = function(name, path, root)
+            roots[path] = root
+            return create(name, path, root)
+        end
+        write(world)
+        expectEqual(world.mod.state.notice, nil, "save passed")
+        expectEqual(roots[write == save and PATH or TEMP_PATH], "bullshiftJobBoard", "main root")
+        expectEqual(roots[write == save and PREVIOUS or TEMP_PREVIOUS], "bullshiftJobBoard", "previous root")
+        local folder = write == save and DIRECTORY or BACKUP_DIRECTORY
+        expectEqual(sameTable(files[folder .. "/faeJobBoard.xml"], main), true, "original main")
+        expectEqual(sameTable(files[folder .. "/faeJobBoardPrevious.xml"], earlier), true, "original second")
+        if write == swapSave then
+            expectEqual(files[OLD], nil, "no old main carried")
+            expectEqual(files[OLD_PREVIOUS], nil, "no old second carried")
+        end
+        for _, path in ipairs({ PATH, PREVIOUS }) do -- bound: two new files
+            expectEqual(files[path]["bullshiftJobBoard#formatVersion"], 2, "new root")
+            expectEqual(files[path]["faeJobBoard#formatVersion"], nil, "no old root")
+            local again = newWorld({ [path] = files[path] })
+            start(again)
+            local jobsNow, retired = Board.toRecords(again.mod.state.view.board)
+            local removed = path == PATH and 1 or 0
+            expectEqual(#jobsNow, #rows - removed, "saved count")
+            expectEqual(#retired, removed, "retired count")
+            expectEqual(retired[1], removed == 1 and rows[1].id or nil, "retired id")
+            for index, job in ipairs(jobsNow) do -- bound: remaining fixture jobs
+                expectEqual(sameTable(job, rows[index + removed]), true, "reloaded " .. job.id)
+            end
+        end
+    end
+end)
+
+--- Failed writes must report the loss and leave both import sources alone.
+case("failed import save reports the failure and never writes an old file", function()
+    local main, earlier = fixture("open"), fixture("claimed")
+    local files = { [OLD] = copy(main), [OLD_PREVIOUS] = copy(earlier) }
+    local world = newWorld(files)
+    start(world)
+    world.only, world.failSave = PATH, true
+    save(world)
+    expectEqual(frame(world), NOT_SAVED, "failed save")
+    expectEqual(jobs(files, PREVIOUS), 1, "imported backup")
+    expectEqual(sameTable(files[OLD], main), true, "old main unchanged")
+    expectEqual(sameTable(files[OLD_PREVIOUS], earlier), true, "old previous unchanged")
+end)
+
+--- Give a half delivery the test build's scope before computing its checksum, then move the XML paths.
+local function oldDelivery()
+    local state = halfDelivered().mod.state
+    local records = assert(Receipts.toRecords(state.ledger))
+    records.scope = "fae"
+    local old, current = {}, {}
+    --- Keep both root spellings for testing a valid but incorrectly scoped read-back.
+    local function set(path, value)
+        current[path] = value
+        old[path:gsub("^bullshiftJobBoard", "faeJobBoard")] = value
+    end
+    local ledger = assert(Receipts.fromRecords(records, "fae"))
+    local jobsBefore = assert(Board.toRecords(state.view.board))
+    local board = assert(Board.fromRecords(jobsBefore, { "retired-before-import" }))
+    assert(BullShiftBoardSave.write(board, { setString = set, setInt = set }, ledger))
+    return old, current
+end
+
+--- A nonempty old ledger retains its measurements and id sequence in both new files.
+case("old receipts survive a folder swap and still require an exact read back", function()
+    local old, wrong = oldDelivery()
+    local world = resume({ [OLD] = old })
+    expectHaul(world, 50, 25, 2)
+    swapSave(world)
+    expectEqual(world.mod.state.notice, nil, "verified save")
+    for _, path in ipairs({ PATH, PREVIOUS }) do -- bound: both new files
+        expectEqual(world.files[path]["bullshiftJobBoard#receiptScope"], "bullshift", "upgraded scope")
+        local again = resume({ [path] = world.files[path] })
+        expectHaul(again, 50, 25, 2)
+        local _, retired = Board.toRecords(again.mod.state.view.board)
+        expectEqual(table.concat(retired), "retired-before-import", "old retired id")
+    end
+    local failed = resume({ [OLD] = copy(old) })
+    failed.only = PATH
+    --- Substitute a valid document with the original scope after the write.
+    failed.damage = function(files, path) files[path] = wrong end
+    save(failed)
+    expectEqual(frame(failed), NOT_SAVED, "wrong scope")
+    expectEqual(printed(failed, "the receipt scope differs"), 1, "scope compared")
+    expectEqual(sameTable(failed.files[OLD], old), true, "old source intact")
+end)
+end
+
 --- Finish and clear the selected job through the menu dialog, then close the board.
 local function finishAndClearFirst(world)
     if not world.mod.state.view.open then

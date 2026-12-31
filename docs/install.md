@@ -25,7 +25,8 @@ Consoles are not supported: they take mods only from the publisher's ModHub.
 
 ## Install
 
-1. [Build BullShift](#build-from-source) and back up your career. Move the old `FS25_FAE.zip` outside the mods folder. Keep the original save and its board files together.
+1. [Build BullShift](#build-from-source) and back up your career. Remove
+   `FS25_FAE.zip` from the mods folder. Keep the original save and its board files together.
 2. Copy `FS25_BullShift.zip` into the game's `mods` folder. Keep the name and leave
    the ZIP packed. On Windows, use `Documents\My Games\FarmingSimulator2025\mods`.
    On Linux with Steam and Proton, use the same path inside the game's Proton
@@ -57,9 +58,15 @@ copy and `SHA256SUMS`). Continue with [installation step 2](#install).
 ## Moving an existing career
 
 1. Copy the entire savegame folder before opening the career. Keep the backup outside the game folder.
-2. Enable **BullShift Job Board** on the copy. Leave the old mod disabled.
-3. Press **Left Ctrl + J**. Check your jobs and quantities before saving. If anything is missing, quit without saving and keep the original backup.
-4. Check any custom key bindings in the controls menu. BullShift has its own action names.
+2. Remove `FS25_FAE.zip` from `mods` and enable **BullShift Job Board** on the copy.
+   Leave `faeJobBoard.xml` and `faeJobBoardPrevious.xml` under their original names.
+   If neither BullShift file exists, BullShift imports the jobs and retired IDs
+   from the main file or recovers the previous board. Release 0.1.0 had no delivery receipts.
+3. Press **Left Ctrl + J**. Check your jobs and quantities before saving. If anything
+   is missing, quit without saving and keep the original backup. The next career
+   save writes the [BullShift files](reference.md#save-and-load).
+4. Set your custom keys again in the controls menu. BullShift uses new action names,
+   so your key bindings return to the defaults.
 
 ## Next steps
 
@@ -81,7 +88,9 @@ drop the jobs on the board, so copy your savegame first if you want to keep them
 
 Open `log.txt` in the folder that holds the `mods` folder and look for lines
 that start with `BullShift:`. `BullShift: job board ready, 0 jobs` (with your job count)
-and `BullShift: menu board ready` mean the mod and its menu dialog are running;
+and `BullShift: menu board ready` mean the mod and its menu dialog are running.
+On import, the first line reads `BullShift: imported <filename>, <N> jobs` and
+names the FAE file that loaded.
 `BullShift: menu board unavailable (...), the text board is used` means BullShift fell back
 to the on-screen text board. A `BullShift: the key for ...` line means that key is
 probably taken; change it in the game's control settings. Every screen notice

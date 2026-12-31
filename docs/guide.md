@@ -377,9 +377,17 @@ with its recorded loads and deliveries intact so you can claim it again.
 
 When you save your career, BullShift writes the job board, retired job numbers and
 all delivery receipts together under one checksum (format version 2). Removing
-`finished` jobs from the board keeps their receipts in the save. Version 1
-board files from release 0.1.0 still load with an empty receipt list and are
-written as version 2 on the next save.
+`finished` jobs from the board keeps their receipts in the save.
+
+Moving from FAE 0.1.0? Back up the career and remove `FS25_FAE.zip` from
+`mods` before opening it. Your keys return to the defaults, so set any custom
+bindings again. Leave the old board files in the savegame folder.
+If neither BullShift file exists, BullShift loads your jobs and retired job
+numbers from `faeJobBoard.xml` with an empty receipt list. A missing, damaged
+or rejected main file lets BullShift try `faeJobBoardPrevious.xml`. An unsupported
+main file version stops recovery. Check the job count in `log.txt` before saving.
+The next save writes the imported board as the previous board and your current
+jobs as the latest board. See [Moving a career](install.md#moving-an-existing-career).
 
 BullShift keeps two files in your savegame folder:
 

@@ -8,6 +8,9 @@
 -- run guidance or helpers, or place markers. Without a network link a host can still play locally.
 -- The file, guidance and helper behaviour below applies to hosts and offline play.
 --
+-- Either BullShift filename excludes the FAE pair, even on damage. Otherwise both FAE files follow the same
+-- recovery rules. A successful import leaves those files untouched and writes only BullShift files on save.
+-- A refused import uses the original names for both the profile copies and the next career folder.
 -- Version 2 saves the board and delivery receipts under one checksum. Version 1 (0.1.0) loads with an
 -- empty ledger and upgrades on the next save. Both files keep their own board and receipts together
 -- through read-back, recovery and restoration. Saving flushes any open transfer first. If flushing
@@ -81,9 +84,6 @@ if g_currentModDirectory ~= nil or Mod.modDirectory == nil then
     Mod.modDirectory = g_currentModDirectory
 end
 
-local FILE_NAME = "bullshiftJobBoard.xml"
---- The second file, in the same folder: the board of the save before.
-local PREVIOUS_NAME = "bullshiftJobBoardPrevious.xml"
 local XML_NAME = "bullshiftJobBoardXML"
 local DIALOG_NAME = "BullShiftBoardDialog"
 local PROFILES_XML = "gui/BullShiftProfiles.xml"
@@ -173,25 +173,64 @@ local function withXml(id, use)
     return result, reason
 end
 
---- Return the board, ledger, checksum and any rejected mark as one snapshot, or nil, the reason and whether the
--- format is unsupported.
-local function readBoard(path)
-    local otherFormat = false
-    local snapshot, reason = withXml(loadXMLFile(XML_NAME, path), function(xml)
-        otherFormat = BoardSave.otherFormat(xml)
-        local board, ledger, checksum, rejected = BoardSave.read(xml)
-        if not board then
-            return nil, ledger
+--- Use the same root for the version check, both snapshots and the optional rejection mark.
+local function fileReaders(BoardSave)
+    --- Return the board, ledger, checksum and any rejected mark as one snapshot, or nil, the reason and whether the
+    -- format is unsupported.
+    local function readBoard(path)
+        local otherFormat = false
+        --- Inspect the version and read the complete snapshot before closing the document.
+        local snapshot, reason = withXml(loadXMLFile(XML_NAME, path), function(xml)
+            otherFormat = BoardSave.otherFormat(xml)
+            local board, ledger, checksum, rejected = BoardSave.read(xml)
+            if not board then
+                return nil, ledger
+            end
+            return { board = board, ledger = ledger, checksum = checksum, rejected = rejected }
+        end)
+        return snapshot, reason, otherFormat
+    end
+
+    --- Return the snapshot at `previous`, or nil when the file is missing, unreadable or raises.
+    local function olderBoard(previous)
+        --- A failed optional lookup must leave the readable main file usable.
+        local ran, older = pcall(function()
+            if not fileExists(previous) then
+                return nil
+            end
+            return (readBoard(previous))
+        end)
+        if ran then
+            return older
         end
-        return { board = board, ledger = ledger, checksum = checksum, rejected = rejected }
-    end)
-    return snapshot, reason, otherFormat
+        return nil
+    end
+
+    return readBoard, olderBoard
 end
+
+--- Bind both file readers to one root and derive its filenames together.
+local function boardSource(root)
+    local source = { main = root .. ".xml", previous = root .. "Previous.xml", root = root }
+    source.readBoard, source.olderBoard = fileReaders({
+        --- Read only the root belonging to this pair.
+        read = function(xml) return BoardSave.read(xml, root) end,
+        --- Check that same root before deciding whether recovery is allowed.
+        otherFormat = function(xml) return BoardSave.otherFormat(xml, root) end,
+    })
+    return source
+end
+
+local CURRENT = boardSource(BoardSave.ROOT)
+local ORIGINAL = boardSource(BoardSave.OLD_ROOT)
+--- Save verification and in-place backup always use the current names and root.
+local FILE_NAME, PREVIOUS_NAME = CURRENT.main, CURRENT.previous
+local readBoard, olderBoard = CURRENT.readBoard, CURRENT.olderBoard
 
 --- Write `snapshot` (including any `rejected` checksum mark) to `path` through a fresh XML document.
 -- Returns true, or nil and the reason.
 local function writeBoard(snapshot, path)
-    return withXml(createXMLFile(XML_NAME, path, BoardSave.ROOT), function(xml, id)
+    return withXml(createXMLFile(XML_NAME, path, CURRENT.root), function(xml, id)
         local written, reason = BoardSave.write(snapshot.board, xml, snapshot.ledger, snapshot.rejected)
         if not written then
             return nil, reason
@@ -274,7 +313,8 @@ local function sendRequest(request)
 end
 
 --- Build a request-only client view or reopen remote and helper claims on the live host board.
--- Keep the last disk snapshot separate. Both roles use the same menu dialog.
+-- Keep the last disk snapshot separate. Report the source name and count once on import.
+-- Both roles use the same menu dialog.
 local function ready(snapshot, canSave, unread, stored, client)
     local view = assert(BoardView.new(snapshot.board))
     Mod.state = {
@@ -294,17 +334,19 @@ local function ready(snapshot, canSave, unread, stored, client)
         end
         setupAuto(Mod.state, snapshot.board)
     end
-    log("BullShift: job board ready, " .. #assert(JobBoard.list(snapshot.board)) .. " jobs")
+    local message = snapshot.imported and "imported " .. snapshot.imported or "job board ready"
+    log("BullShift: " .. message .. ", " .. #assert(JobBoard.list(snapshot.board)) .. " jobs")
     setupDialog(Mod.state)
 end
 
 --- Load the board of the save before, for a board file at `path` that is missing, damaged or marked rejected,
 -- reading a second unmarked board object from `previous` into `state.stored`. Returns whether `previous` was there and
 -- read, and the reason when it is there and does not read.
-local function loadPrevious(path, previous, reason)
+local function loadPrevious(path, previous, reason, source)
     if not fileExists(previous) then
         return false
     end
+    local readBoard = source.readBoard
     local snapshot, why = readBoard(previous)
     local stored
     if snapshot ~= nil then
@@ -318,30 +360,24 @@ local function loadPrevious(path, previous, reason)
     end
     log("BullShift: " .. path .. " was not read: " .. tostring(reason)
         .. "; the board of the save before was loaded from " .. previous)
+    if source == ORIGINAL then snapshot.imported = source.previous end
     ready(snapshot, true, false, stored)
     Mod.state.notice = Mod.state.notice or FROM_PREVIOUS
     return true
 end
 
---- Return the snapshot at `previous`, or nil when the file is missing, unreadable or raises.
-local function olderBoard(previous)
-    local ran, older = pcall(function()
-        if not fileExists(previous) then
-            return nil
-        end
-        return (readBoard(previous))
-    end)
-    if ran then
-        return older
-    end
-    return nil
+--- Select the original pair only if both current names are absent, before opening any document.
+local function loadSource(directory)
+    local found = fileExists(directory .. "/" .. CURRENT.main)
+    local hasPrevious = fileExists(directory .. "/" .. CURRENT.previous)
+    if found or hasPrevious then return CURRENT, found, hasPrevious end
+    return ORIGINAL, fileExists(directory .. "/" .. ORIGINAL.main), fileExists(directory .. "/" .. ORIGINAL.previous)
 end
 
---- Clients start empty without looking for files. Hosts and offline players load the savegame's board
--- or start an empty one. When the savegame has a folder, record that folder and which of
--- the two board files are in it, so a career save into a new tempsavegame folder after a refused read (another format
--- version included) can carry them across the game's folder swap. When a board reads from the board file or from the
--- second file, reads a second unmarked board object from that file into `state.stored`; a new career with neither file
+--- Clients start empty without looking for files. Hosts and offline players select one pair for the entire load
+-- and read the savegame's board or start an empty one. Record the folder and the files found there so a career
+-- save after a refused read can carry them across the game's folder swap. Read the selected file a second time
+-- into an unmarked `state.stored` so live changes cannot affect the backup. A new career with neither file
 -- starts with `state.stored` nil. A missing or damaged board file, checksum mismatch included, or a board file whose
 -- checksum matches the `rejected` mark in a readable second file, gives way to the second file when that one reads
 -- (keeping the rejected board file marked in `state.marked`); a file of another format version or an unreadable saved
@@ -360,27 +396,27 @@ local function load(client)
         end
         return
     end
-    local path, previous = directory .. "/" .. FILE_NAME, directory .. "/" .. PREVIOUS_NAME
-    local found, hasPrevious = fileExists(path), fileExists(previous)
-    local carry = found and { FILE_NAME } or {}
-    if hasPrevious then carry[#carry + 1] = PREVIOUS_NAME end
+    local source, found, hasPrevious = loadSource(directory)
+    local path, previous = directory .. "/" .. source.main, directory .. "/" .. source.previous
+    local carry = found and { source.main } or {}
+    if hasPrevious then carry[#carry + 1] = source.previous end
     Mod.state = { directory = directory, carry = carry }
     local snapshot, stored, reason, otherFormat, rejected
     if found then
-        snapshot, reason, otherFormat = readBoard(path)
+        snapshot, reason, otherFormat = source.readBoard(path)
         if snapshot ~= nil then
-            local second = hasPrevious and olderBoard(previous) or nil
+            local second = hasPrevious and source.olderBoard(previous) or nil
             if second ~= nil and second.rejected == snapshot.checksum then
                 snapshot, reason, rejected = nil, "the file failed the check of the save before", true
             else
-                stored, reason, otherFormat = readBoard(path)
+                stored, reason, otherFormat = source.readBoard(path)
                 if stored ~= nil then stored.rejected = nil end
                 snapshot = stored ~= nil and snapshot or nil
             end
         end
     end
     if snapshot == nil and not otherFormat then
-        local loaded, why = loadPrevious(path, previous, found and reason or "the file is not there")
+        local loaded, why = loadPrevious(path, previous, found and reason or "the file is not there", source)
         if loaded then
             Mod.state.marked[path] = rejected
             return
@@ -400,6 +436,7 @@ local function load(client)
             .. "a career save carries the file over unchanged; back it up before you repair or remove it")
         return
     end
+    if source == ORIGINAL then snapshot.imported = source.main end
     ready(snapshot, true, false, stored)
 end
 

@@ -929,6 +929,7 @@ client’s board message line (`lua/bullshift/BoardEvents.lua`, `lua/bullshift/B
 | `FS25_BullShift.zip` | Game `mods` folder (`Documents\My Games\FarmingSimulator2025\mods` on Windows; inside the Proton prefix on Linux) | Installable mod zip holding `modDesc.xml`, `icon_bullshift.dds`, `gui/BullShiftBoardDialog.xml`, `gui/BullShiftProfiles.xml`, `LICENSE.txt` (EUPL-1.2) and `lua/bullshift/*.lua`. Keep zipped and keep this exact file name. |
 | `bullshiftJobBoard.xml` | Savegame folder (`savegame1`, `savegame2`, ...) | Current board and receipts. |
 | `bullshiftJobBoardPrevious.xml` | Same savegame folder | Board and receipts from the previous save. |
+| `faeJobBoard.xml`, `faeJobBoardPrevious.xml` | Same savegame folder | Original FAE board and previous board. |
 | Copies of unread board files | User profile under `modSettings/FS25_BullShift/unread/<savegame folder>/` | BullShift uses the original filename or adds a suffix from `.2` to `.1000` to leave earlier copies untouched. If all names are taken, BullShift logs the failure and continues without a new copy. |
 | `log.txt` | Parent folder of `mods` (`Documents\My Games\FarmingSimulator2025\log.txt`) | Game log file where BullShift writes `BullShift:` status and diagnostic lines. |
 
@@ -962,11 +963,35 @@ IDs, and `receipts.receipt(i)#<field>` stores the 14 transfer fields plus
 `Receipts.fromRecords` (`lua/bullshift/Receipts.lua`), including receipts for cleared
 jobs. A damaged receipt or checksum mismatch invalidates the file.
 
-Version 1 files from release 0.1.0 load with their original version 1 checksum
-(covering jobs and retired IDs only) and a new empty `"bullshift"` receipt ledger
-(`lua/bullshift/BoardSave.lua`). The next save writes format version 2 to both
-`bullshiftJobBoardPrevious.xml` and `bullshiftJobBoard.xml` (`lua/bullshift/BullShiftMod.lua`,
-`lua/bullshift/BoardSave.lua`).
+### Importing FAE boards
+
+Remove `FS25_FAE.zip` from `mods` before opening the career. Custom keys return
+to the defaults because BullShift has its own action names. Rebind them in the
+game's control settings.
+
+`loadSource` in `lua/bullshift/BullShiftMod.lua` selects one pair per load. Either
+BullShift file takes precedence, even if unreadable. Only when both are absent
+does BullShift check `faeJobBoard.xml` and `faeJobBoardPrevious.xml`. The same
+recovery rules below apply within that pair, including the `rejected` mark and
+the refusal of unsupported main file versions. For an import, the recovery notice
+and log entries refer to the corresponding FAE filenames. Each pair requires its own root.
+`BoardSave.read(xml, root)` accepts only `bullshiftJobBoard` (the default) and
+`faeJobBoard`. The writer always uses `bullshiftJobBoard`.
+
+FAE 0.1.0 files use the version 1 checksum over jobs and retired IDs and load
+with an empty receipt ledger. For version 2 test builds, BullShift replays the
+receipts and verifies the checksum with the saved `fae` scope before rebuilding
+the ledger under `bullshift`. The original checksum still identifies a rejected
+board. The next save writes version 2 under the new names and checks both files
+on read-back, including the receipt scope and entries.
+
+Even in the same folder, the old files stay untouched. With no BullShift files
+present, the imported snapshot goes to `bullshiftJobBoardPrevious.xml` and the
+live board to `bullshiftJobBoard.xml`. After a normal folder swap the originals
+are in `savegameBackup`. A failed main write or verification displays the
+“NOT saved” notice. If import fails, the unread-board notice and copy rules
+below apply to the old filenames. A successful carry keeps them under those
+names so the next load checks them again.
 
 ### Loading a career
 
@@ -1018,7 +1043,7 @@ raises an error, BullShift logs it and continues saving. When the game saves int
 fresh empty `tempsavegame` folder, BullShift writes the last disk snapshot
 (`state.stored`) to `bullshiftJobBoardPrevious.xml` first (logging one line and still
 saving `bullshiftJobBoard.xml` if that backup write fails); when saving in place into
-a folder that already holds a board file, BullShift copies the readable main file to
+a folder that already holds a BullShift board file, BullShift copies the readable main file to
 `bullshiftJobBoardPrevious.xml` first and stops the save (restoring the older backup)
 if that backup fails (`lua/bullshift/BullShiftMod.lua`). Every write is read back and
 checked across jobs, retired IDs, receipt scope and all receipts
@@ -1167,6 +1192,7 @@ cannot start a forged log line.
 | `log.txt` line | Meaning |
 | --- | --- |
 | `BullShift: job board ready, <N> jobs` | The mod loaded and the board holds `<N>` jobs. |
+| `BullShift: imported <filename>, <N> jobs` | The named FAE file supplied the board and job count. |
 | `BullShift: menu board ready` | `gui/BullShiftProfiles.xml` and `gui/BullShiftBoardDialog.xml` loaded and the menu dialog is active. |
 | `BullShift: menu board unavailable (<part>), the text board is used` | A startup GUI check, profile or XML load, `onCreate` or `onOpen` failed, or `g_gui:showDialog` raised an error or returned `nil`. BullShift uses the text board for the rest of the session. |
 | `BullShift: this savegame has no folder yet, starting an empty board` | A newly started career slot has not been saved to disk yet. |
