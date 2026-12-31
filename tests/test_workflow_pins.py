@@ -37,6 +37,7 @@ import itertools
 import math
 import pathlib
 import re
+import statistics
 import sys
 import tempfile
 import time
@@ -61,6 +62,8 @@ LOCAL = re.compile(rf"\./\.github/(?:actions/{SEGMENT}(?:/{SEGMENT})*|workflows/
 COMMENT = re.compile(r"^\s*#")
 MAX_FILES = 64
 MAX_LINES = 5000
+CPU_ROUNDS = 25  # rounds per CPU time ratio
+CPU_CALLS = 4  # calls per timed reading
 PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
 MAX_NODES = 10_000
 MAX_NODE_VISITS = 2 * MAX_NODES
@@ -1780,43 +1783,60 @@ class WorkflowPinTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "call ratio"):
             self._assert_call_growth(*samples, limit=16, strict=True)
 
-    def _paired_thread_cpu_min(self, small: _Sample, large: _Sample) -> tuple[float, float]:
-        """Alternate small and large runs for three rounds and check each result after timing.
+    def _paired_thread_cpu_ratio(self, small: _Sample, large: _Sample) -> float:
+        """Return the median over CPU_ROUNDS rounds of the large input's thread CPU time over the small one's.
 
-        Thread CPU time stays for single-match backtracking checks such as test_version_comment_digit_run_growth,
-        because _call_count weights a regex call by subject length and cannot see backtracking inside one match.
+        Each round times both inputs back to back, so a change of processor speed falls on both, and the median drops
+        the rounds it splits. A minimum per input does not: it can pair a fast small run with a slow large one.
+        Results are checked after the clock stops. Thread CPU time stays for backtracking inside one match, because
+        _call_count weights a regex call by subject length and cannot see it.
         """
-        samples = (small, large)
-        best = [float("inf"), float("inf")]
-        for _ in range(3):
-            for index, (operation, expected) in enumerate(samples):
+        ratios = []
+        for _ in range(CPU_ROUNDS):
+            readings = []
+            for operation, expected in (small, large):
+                results = []
                 start = time.thread_time()
-                result = operation()
-                elapsed = time.thread_time() - start
-                self.assertEqual(result, expected)
-                del result  # Release this result before timing the other input.
-                best[index] = min(best[index], elapsed)
-        return best[0], best[1]
+                for _ in range(CPU_CALLS):
+                    results.append(operation())
+                readings.append(time.thread_time() - start)
+                self.assertEqual(results, [expected] * CPU_CALLS)
+            ratios.append(readings[1] / readings[0])
+        return statistics.median(ratios)
 
-    def test_paired_thread_cpu_min(self) -> None:
-        """Check alternating order, minimum elapsed times, and validation after each stop."""
+    def _assert_digit_run_growth(self, small: _Sample, large: _Sample) -> None:
+        """Fail when quadrupling the digit run costs more than six times the thread CPU time."""
+        ratio = self._paired_thread_cpu_ratio(small, large)
+        self.assertLessEqual(ratio, 6, f"4x digit-run CPU ratio {ratio:.2f}")
+
+    def test_paired_thread_cpu_ratio(self) -> None:
+        """Check the batch per reading, the order of the inputs, the check after each stop and the median."""
         trace = mock.Mock()
-        trace.clock.side_effect = (0, 3, 10, 16, 20, 21, 30, 35, 40, 42, 50, 54)
+        # Readings per round: 1 and 4, 2 and 40 (a slow large run), 1 and 5.
+        trace.clock.side_effect = (0, 1, 10, 14, 20, 22, 30, 70, 80, 81, 90, 95)
         trace.small.return_value = "small result"
         trace.large.return_value = "large result"
         with (
+            mock.patch(f"{__name__}.CPU_ROUNDS", 3),
+            mock.patch(f"{__name__}.CPU_CALLS", 2),
             mock.patch.object(time, "thread_time", trace.clock),
             mock.patch.object(self, "assertEqual", trace.check),
         ):
-            minima = self._paired_thread_cpu_min(
-                (trace.small, "small result"),
-                (trace.large, "large result"),
-            )
-        self.assertEqual(minima, (1, 4))
+            ratio = self._paired_thread_cpu_ratio((trace.small, "small result"), (trace.large, "large result"))
+        self.assertEqual(ratio, 5)
         self.assertEqual(trace.mock_calls, [
-            mock.call.clock(), mock.call.small(), mock.call.clock(), mock.call.check("small result", "small result"),
-            mock.call.clock(), mock.call.large(), mock.call.clock(), mock.call.check("large result", "large result"),
+            mock.call.clock(), mock.call.small(), mock.call.small(), mock.call.clock(),
+            mock.call.check(["small result"] * 2, ["small result"] * 2),
+            mock.call.clock(), mock.call.large(), mock.call.large(), mock.call.clock(),
+            mock.call.check(["large result"] * 2, ["large result"] * 2),
         ] * 3)
+
+    def test_paired_thread_cpu_ratio_checks_results(self) -> None:
+        """A wrong result of either input fails, whatever the times are."""
+        good, bad = (lambda: "right", "right"), (lambda: "wrong", "right")
+        for small, large in ((bad, good), (good, bad)):
+            with self.subTest(small=small[0](), large=large[0]()), self.assertRaisesRegex(AssertionError, "wrong"):
+                self._paired_thread_cpu_ratio(small, large)
 
     def test_version_comment_digit_run_growth(self) -> None:
         """Quadrupling an invalid version comment's digit run stays below the linear growth threshold."""
@@ -1825,8 +1845,15 @@ class WorkflowPinTest(unittest.TestCase):
         for length in (4_000, 16_000):
             comment = "  # v" + "1" * length + " "
             samples.append((partial(ref_fault, ref, comment), f"{ref} carries no version comment"))
-        baseline, scaled = self._paired_thread_cpu_min(*samples)
-        self.assertLessEqual(scaled, 6 * baseline, f"4x digit-run CPU ratio {scaled / baseline:.2f}")
+        self._assert_digit_run_growth(*samples)
+
+    def test_quadratic_digit_run_is_rejected(self) -> None:
+        """A version pattern that backtracks quadratically inside one match breaches the same limit."""
+        planted = re.compile(r"\s+#\s+v\d+\d+x")
+        # A quarter of the real lengths: quadratic work shows the same ratio in a sixteenth of the time.
+        samples = [(partial(planted.fullmatch, "  # v" + "1" * length + " "), None) for length in (1_000, 4_000)]
+        with self.assertRaisesRegex(AssertionError, "digit-run CPU ratio"):
+            self._assert_digit_run_growth(*samples)
 
     def test_distinct_step_walk_growth(self) -> None:
         """Quadrupling composed local steps increases the walk's weighted call count at most sixfold."""
