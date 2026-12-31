@@ -1790,6 +1790,7 @@ class WorkflowPinTest(unittest.TestCase):
         the rounds it splits. A minimum per input does not: it can pair a fast small run with a slow large one.
         Results are checked after the clock stops. Thread CPU time stays for backtracking inside one match, because
         _call_count weights a regex call by subject length and cannot see it.
+        A clock too coarse to time the small input (Windows can count in ticks of about 15 ms) skips the test.
         """
         ratios = []
         for _ in range(CPU_ROUNDS):
@@ -1801,6 +1802,8 @@ class WorkflowPinTest(unittest.TestCase):
                     results.append(operation())
                 readings.append(time.thread_time() - start)
                 self.assertEqual(results, [expected] * CPU_CALLS)
+            if readings[0] <= 0:
+                self.skipTest("the thread CPU clock is too coarse to time the small input")
             ratios.append(readings[1] / readings[0])
         return statistics.median(ratios)
 
@@ -1838,6 +1841,14 @@ class WorkflowPinTest(unittest.TestCase):
         for small, large in ((bad, good), (good, bad)):
             with self.subTest(small=small[0](), large=large[0]()), self.assertRaisesRegex(AssertionError, "wrong"):
                 self._paired_thread_cpu_ratio(small, large)
+
+    def test_paired_thread_cpu_ratio_skips_on_a_coarse_clock(self) -> None:
+        """A small reading of zero skips with the reason, but a wrong result still fails first."""
+        with mock.patch.object(time, "thread_time", return_value=1.0):
+            with self.assertRaisesRegex(unittest.SkipTest, "too coarse"):
+                self._assert_digit_run_growth((lambda: "right", "right"), (lambda: "right", "right"))
+            with self.assertRaisesRegex(AssertionError, "wrong"):
+                self._assert_digit_run_growth((lambda: "right", "right"), (lambda: "wrong", "right"))
 
     def test_version_comment_digit_run_growth(self) -> None:
         """Quadrupling an invalid version comment's digit run stays below the linear growth threshold."""
