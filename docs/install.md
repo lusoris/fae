@@ -2,10 +2,10 @@
 
 BullShift adds a job board to Farming Simulator 25. Claim a transport job,
 then drive or [use the game’s helper](guide.md#let-a-helper-drive). The board opens as a dialog in the
-game's menu style (working with keyboard and mouse; gamepad and steering wheel
-menu buttons are expected to work once **Job board** is bound in the game's
-control settings, though not yet tried in the game), with the on-screen text
-board kept as a fallback. The board is saved with your game.
+game's menu style. Keyboard, mouse and an Xbox pad work inside it. Opening it
+with a pad button needs **Job board** bound in the game's control settings; that
+and a steering wheel have not been tried in the game yet. The on-screen text
+board is kept as a fallback. The board is saved with your game.
 
 The previous FAE build was checked in FS25 1.26 on 2026-12-29 in a single-player career: opening the
 dialog on foot and in a vehicle (`Esc` closes), the empty-board line, adding
