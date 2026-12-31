@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Specification of lua/fae/Receipts.lua, run outside the game.
+--- Specification of lua/bullshift/Receipts.lua, run outside the game.
 -- usage: lua5.1 receipts_spec.lua <path to Receipts.lua>
 -- Output and exit status come from tests/lua/spec_harness.lua.
 
@@ -81,7 +81,7 @@ local function refuse(ledger, given, reason)
 end
 
 case("a ledger belongs to one save and starts empty", function()
-    expectEqual(FaeReceipts, Receipts, "source global")
+    expectEqual(BullShiftReceipts, Receipts, "source global")
     expectRefused("scope", Receipts.new(nil))
     expectRefused("scope", Receipts.new(""))
     expectRefused("scope", Receipts.new(3))

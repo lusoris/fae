@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Specification of lua/fae/Journal.lua, run outside the game.
+--- Specification of lua/bullshift/Journal.lua, run outside the game.
 -- usage: lua5.1 journal_spec.lua <path to Journal.lua>
 -- Output and exit status come from tests/lua/spec_harness.lua.
 

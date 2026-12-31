@@ -10,8 +10,8 @@ local Shared = dofile(arg[5])
 local Haul = dofile(arg[6])
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
 local case, equal, refused = Spec.case, Spec.expectEqual, Spec.expectRefused
-local empty = assert(Receipts.new("fae"))
-local bad, taken, changed = "fae_shared_bad", "fae_shared_taken", "fae_shared_changed"
+local empty = assert(Receipts.new("bullshift"))
+local bad, taken, changed = "bullshift_shared_bad", "bullshift_shared_taken", "bullshift_shared_changed"
 
 local function spec(id)
     return { id = id, cargo = "WHEAT", quantity = 100, source = "Farm", destination = "Mill" }
@@ -101,7 +101,7 @@ case("refresh checks the last job and refuses a change past the last revision", 
 end)
 
 case("VS08 first of two claimants wins in either order", function()
-    equal(FaeSharedBoard, Shared, "global")
+    equal(BullShiftSharedBoard, Shared, "global")
     for _, order in ipairs({ "AB", "BA" }) do -- bound: two orders
         local s, job = fixture()
         equal(s.revision, 1, "initial revision")
@@ -153,7 +153,7 @@ end
 
 local function reclaim(loaded, delivered, holder)
     local s, job = fixture()
-    local haul = Haul.new(assert(Receipts.new("fae")), { log = function() end })
+    local haul = Haul.new(assert(Receipts.new("bullshift")), { log = function() end })
     apply(s, "A", job, "claim")
     sample(haul, s.board, job, 0, job.source)
     sample(haul, s.board, job, loaded, job.source)
@@ -406,13 +406,13 @@ case("server numbers concurrent adds and never reuses cleared ids", function()
     end
     local old = assert(Shared.request(second, "claim"))
     assert(Shared.apply(s, "A", Shared.clearRequest()))
-    denied(s, "B", old, "fae_shared_gone")
+    denied(s, "B", old, "bullshift_shared_gone")
     assert(Shared.apply(s, "B", b))
     assert(Board.get(s.board, "job-3"))
     equal(s.revision, 8, "all seven successes")
-    denied(fixture(Board.MAX_JOBS), "A", a, "fae_reason_full")
+    denied(fixture(Board.MAX_JOBS), "A", a, "bullshift_reason_full")
     local exhausted = assert(Board.fromRecords({}, { "job-9007199254740991" }))
-    denied(assert(Shared.new(exhausted)), "A", b, "fae_reason_ids_used_up")
+    denied(assert(Shared.new(exhausted)), "A", b, "bullshift_reason_ids_used_up")
 end)
 
 case("last exact epoch and last revision never wrap", function()
@@ -654,7 +654,7 @@ case("delivered cargo travels without server receipts", function()
         for i = 4, #part, 3 do -- bound: 64 entries
             assert(not part[i]:find(".receipts.", 1, true), "receipt field")
             if part[i] == Save.ROOT .. "#receiptCount" then equal(part[i + 2], "0", "no receipts") end
-            if part[i] == Save.ROOT .. "#receiptScope" then equal(part[i + 2], "fae", "no private scope") end
+            if part[i] == Save.ROOT .. "#receiptScope" then equal(part[i + 2], "bullshift", "no private scope") end
         end
         assert(Shared.receive(mirror, part))
     end

@@ -3,9 +3,9 @@
 SPDX-FileCopyrightText: 2026 Lusoris
 SPDX-License-Identifier: EUPL-1.2
 -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 340" role="img" aria-labelledby="fae-flow-dark-title fae-flow-dark-desc">
-  <title id="fae-flow-dark-title">FAE job states and keys</title>
-  <desc id="fae-flow-dark-desc">A new job starts open. Left Ctrl + Enter advances a job from open to claimed (claim), from claimed to active (start), and from active to finished (finish). Left Ctrl + Backspace hands a claimed or active job back to open. Left Ctrl + Delete clears finished jobs from the board.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 340" role="img" aria-labelledby="bullshift-flow-dark-title bullshift-flow-dark-desc">
+  <title id="bullshift-flow-dark-title">BullShift job states and keys</title>
+  <desc id="bullshift-flow-dark-desc">A new job starts open. Left Ctrl + Enter advances a job from open to claimed (claim), from claimed to active (start), and from active to finished (finish). Left Ctrl + Backspace hands a claimed or active job back to open. Left Ctrl + Delete clears finished jobs from the board.</desc>
 
   <rect x="2" y="2" width="776" height="336" rx="12" fill="#0b1020" stroke="#111a35" stroke-width="2"/>
 

@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Specification of lua/fae/Authority.lua, run outside the game.
+--- Specification of lua/bullshift/Authority.lua, run outside the game.
 -- usage: lua5.1 authority_spec.lua <path to Clocks.lua> <path to Authority.lua>
 -- The authority module needs the clocks loaded first. Output and exit status come from tests/lua/spec_harness.lua.
 
@@ -23,7 +23,7 @@ end
 --- Return a registry whose chain CHAIN is granted to `holder` from second 0 until `untilSeconds`, and the token.
 local function held(holder, untilSeconds)
     local registry = Authority.new()
-    local token = assert(Authority.grant(registry, CHAIN, holder or "fae", mono(untilSeconds or 100), mono(0)))
+    local token = assert(Authority.grant(registry, CHAIN, holder or "bullshift", mono(untilSeconds or 100), mono(0)))
     return registry, token
 end
 
@@ -37,60 +37,60 @@ local function accept(registry, token, sequence, now, operation)
 end
 
 case("grant gives a free chain to one holder at epoch 1", function()
-    local registry, token = held("fae")
+    local registry, token = held("bullshift")
     expectEqual(token.chain, CHAIN, "chain")
-    expectEqual(token.holder, "fae", "holder")
+    expectEqual(token.holder, "bullshift", "holder")
     expectEqual(token.epoch, 1, "epoch")
-    expectEqual(Authority.holder(registry, CHAIN, mono(10)), "fae", "holder at 10 s")
+    expectEqual(Authority.holder(registry, CHAIN, mono(10)), "bullshift", "holder at 10 s")
     expectEqual(Authority.holder(registry, "tractor-8", mono(10)), false, "a chain never granted")
 end)
 
 case("grant refuses a second owner while the lease runs, the same holder included (VS08)", function()
-    local registry = held("fae")
-    for _, other in ipairs({ "courseplay", "fae" }) do -- bound: two holders
-        expectRefused("is held by fae until its lease ends; revoke it first",
+    local registry = held("bullshift")
+    for _, other in ipairs({ "courseplay", "bullshift" }) do -- bound: two holders
+        expectRefused("is held by bullshift until its lease ends; revoke it first",
             Authority.grant(registry, CHAIN, other, mono(200), mono(99.5)))
     end
-    expectEqual(Authority.holder(registry, CHAIN, mono(99.5)), "fae", "holder kept")
+    expectEqual(Authority.holder(registry, CHAIN, mono(99.5)), "bullshift", "holder kept")
 end)
 
 case("a lease ends exactly at its deadline and the chain goes to the next holder at the next epoch", function()
-    local registry = held("fae", 100)
-    expectEqual(Authority.holder(registry, CHAIN, mono(99.999)), "fae", "just before the deadline")
+    local registry = held("bullshift", 100)
+    expectEqual(Authority.holder(registry, CHAIN, mono(99.999)), "bullshift", "just before the deadline")
     expectEqual(Authority.holder(registry, CHAIN, mono(100)), false, "at the deadline")
     expectEqual(assert(Authority.grant(registry, CHAIN, "autodrive", mono(300), mono(100))).epoch, 2, "next epoch")
 end)
 
 case("grant refuses a deadline not after now, off the monotonic clock or from another segment", function()
     local registry = Authority.new()
-    expectRefused("deadline must lie after now", Authority.grant(registry, CHAIN, "fae", mono(5), mono(5)))
-    expectRefused("deadline must be a monotonic stamp", Authority.grant(registry, CHAIN, "fae", gameStamp(50), mono(5)))
-    expectRefused("now must be a monotonic stamp", Authority.grant(registry, CHAIN, "fae", mono(50), gameStamp(5)))
-    expectRefused("is not restored in segment 2", Authority.grant(registry, CHAIN, "fae", mono(50, 1), mono(5, 2)))
+    expectRefused("deadline must lie after now", Authority.grant(registry, CHAIN, "bullshift", mono(5), mono(5)))
+    expectRefused("deadline must be a monotonic stamp", Authority.grant(registry, CHAIN, "bullshift", gameStamp(50), mono(5)))
+    expectRefused("now must be a monotonic stamp", Authority.grant(registry, CHAIN, "bullshift", mono(50), gameStamp(5)))
+    expectRefused("is not restored in segment 2", Authority.grant(registry, CHAIN, "bullshift", mono(50, 1), mono(5, 2)))
     expectRefused("segment must be a whole number from 1",
-        Authority.grant(registry, CHAIN, "fae", { domain = Clocks.MONOTONIC, segment = 0, seconds = 50 }, mono(5)))
+        Authority.grant(registry, CHAIN, "bullshift", { domain = Clocks.MONOTONIC, segment = 0, seconds = 50 }, mono(5)))
     expectEqual(Authority.holder(registry, CHAIN, mono(5)), false, "the chain stays free")
 end)
 
 case("grant refuses a bad registry, chain or holder", function()
-    expectRefused("not an authority registry", Authority.grant({ chains = {} }, CHAIN, "fae", mono(50), mono(0)))
+    expectRefused("not an authority registry", Authority.grant({ chains = {} }, CHAIN, "bullshift", mono(50), mono(0)))
     for _, bad in ipairs({ "", 7 }) do -- bound: two values
         expectRefused("chain must be a non-empty string",
-            Authority.grant(Authority.new(), bad, "fae", mono(50), mono(0)))
+            Authority.grant(Authority.new(), bad, "bullshift", mono(50), mono(0)))
         expectRefused("holder must be a non-empty string",
             Authority.grant(Authority.new(), CHAIN, bad, mono(50), mono(0)))
     end
 end)
 
 case("a lease from before a monotonic restart is not restored: the chain is free in the new segment", function()
-    local registry = held("fae", 100)
+    local registry = held("bullshift", 100)
     expectEqual(Authority.holder(registry, CHAIN, mono(1, 2)), false, "holder after the restart")
     expectEqual(assert(Authority.grant(registry, CHAIN, "courseplay", mono(50, 2), mono(1, 2))).epoch, 2, "epoch")
 end)
 
 case("grant refuses at MAX_EPOCH while revoke still clears the holder at MAX_EPOCH", function()
     local below = assert(Authority.fromRecords({ { chain = CHAIN, epoch = Authority.MAX_EPOCH - 2 } }))
-    local token = assert(Authority.grant(below, CHAIN, "fae", mono(50), mono(0)))
+    local token = assert(Authority.grant(below, CHAIN, "bullshift", mono(50), mono(0)))
     expectEqual(token.epoch, Authority.MAX_EPOCH, "last grant")
     expectEqual(accept(below, token, 1, mono(1)), true, "accepted before revoke")
     expectEqual(Authority.actuate(below, command(token, 1), mono(1)), true, "acts before revoke")
@@ -100,11 +100,11 @@ case("grant refuses at MAX_EPOCH while revoke still clears the holder at MAX_EPO
     expectRefused("chain tractor-7 has no holder whose lease still runs",
         Authority.actuate(below, command(token, 1), mono(2)))
     expectRefused("epochs of chain tractor-7 are used up; a grant would reuse an old epoch",
-        Authority.grant(below, CHAIN, "fae", mono(80), mono(2)))
+        Authority.grant(below, CHAIN, "bullshift", mono(80), mono(2)))
     expectEqual(Authority.revoke(below, CHAIN), Authority.MAX_EPOCH, "revoke without holder at MAX_EPOCH")
     local full = assert(Authority.fromRecords({ { chain = CHAIN, epoch = Authority.MAX_EPOCH - 1 } }))
     expectRefused("epochs of chain tractor-7 are used up; a grant would reuse an old epoch",
-        Authority.grant(full, CHAIN, "fae", mono(50), mono(0)))
+        Authority.grant(full, CHAIN, "bullshift", mono(50), mono(0)))
     expectEqual(Authority.revoke(full, CHAIN), Authority.MAX_EPOCH, "revoke loaded MAX_EPOCH without holder")
     expectEqual(Authority.holder(full, CHAIN, mono(1)), false, "still free")
     expectRefused("epochs of chain tractor-7 are used up; a grant would reuse an old epoch",
@@ -112,7 +112,7 @@ case("grant refuses at MAX_EPOCH while revoke still clears the holder at MAX_EPO
 end)
 
 case("revoke ends the holder's authority at once and the old token cannot write (VS06)", function()
-    local registry, token = held("fae")
+    local registry, token = held("bullshift")
     expectEqual(accept(registry, token, 1), true, "before the revoke")
     expectEqual(Authority.revoke(registry, CHAIN), 2, "new epoch")
     expectEqual(Authority.holder(registry, CHAIN, mono(2)), false, "no holder")
@@ -121,7 +121,7 @@ case("revoke ends the holder's authority at once and the old token cannot write 
 end)
 
 case("after a revoke the next holder gets the chain at a fresh epoch and the old token stays out", function()
-    local registry, token = held("fae")
+    local registry, token = held("bullshift")
     expectEqual(Authority.revoke(registry, CHAIN), 2, "revoked")
     local player = assert(Authority.grant(registry, CHAIN, "player-assist", mono(80), mono(3)))
     expectEqual(player.epoch, 3, "epoch")
@@ -133,32 +133,32 @@ case("revoke of a free chain still raises its epoch and refuses a bad registry o
     local registry = Authority.new()
     expectEqual(Authority.revoke(registry, CHAIN), 1, "first")
     expectEqual(Authority.revoke(registry, CHAIN), 2, "second")
-    expectEqual(assert(Authority.grant(registry, CHAIN, "fae", mono(50), mono(0))).epoch, 3, "grant after")
+    expectEqual(assert(Authority.grant(registry, CHAIN, "bullshift", mono(50), mono(0))).epoch, 3, "grant after")
     expectRefused("not an authority registry", Authority.revoke(nil, CHAIN))
     expectRefused("chain must be a non-empty string", Authority.revoke(registry, ""))
 end)
 
 case("accept takes rising sequences from the holder, gaps included", function()
-    local registry, token = held("fae")
+    local registry, token = held("bullshift")
     for _, sequence in ipairs({ 1, 2, 5 }) do -- bound: three commands
         expectEqual(accept(registry, token, sequence), true, "sequence " .. sequence)
     end
 end)
 
 case("accept refuses a writer that does not hold the chain (VS08)", function()
-    local registry, token = held("fae")
+    local registry, token = held("bullshift")
     local intruder = { chain = CHAIN, holder = "courseplay", epoch = token.epoch }
-    expectRefused("courseplay does not hold chain tractor-7; fae does", accept(registry, intruder, 1))
+    expectRefused("courseplay does not hold chain tractor-7; bullshift does", accept(registry, intruder, 1))
 end)
 
 case("accept refuses once the lease ended, exactly at its deadline", function()
-    local registry, token = held("fae", 100)
+    local registry, token = held("bullshift", 100)
     expectEqual(accept(registry, token, 1, mono(99.999)), true, "just before the deadline")
     expectRefused("chain tractor-7 has no holder whose lease still runs", accept(registry, token, 2, mono(100)))
 end)
 
 case("accept and actuate refuse a command at or past its own deadline", function()
-    local registry, token = held("fae")
+    local registry, token = held("bullshift")
     local late = command(token, 1, "drive", mono(10))
     expectRefused("command drive is past its deadline", Authority.accept(registry, late, mono(10)))
     expectEqual(Authority.accept(registry, late, mono(9.5)), true, "accepted before its deadline")
@@ -169,14 +169,14 @@ case("accept and actuate refuse a command at or past its own deadline", function
 end)
 
 case("accept refuses a replay and an older sequence", function()
-    local registry, token = held("fae")
+    local registry, token = held("bullshift")
     expectEqual(accept(registry, token, 3), true, "first")
     expectRefused("stale sequence 3: chain tractor-7 accepted sequence 3", accept(registry, token, 3))
     expectRefused("stale sequence 2: chain tractor-7 accepted sequence 3", accept(registry, token, 2))
 end)
 
 case("accept refuses the last sequence with another operation as a conflicting payload", function()
-    local registry, token = held("fae")
+    local registry, token = held("bullshift")
     expectEqual(accept(registry, token, 4, nil, "drive"), true, "first")
     expectRefused("conflicting payload: sequence 4 of chain tractor-7 was accepted for operation drive",
         accept(registry, token, 4, nil, "discharge"))
@@ -184,7 +184,7 @@ case("accept refuses the last sequence with another operation as a conflicting p
 end)
 
 case("accept and actuate refuse a malformed command, now or registry", function()
-    local registry, token = held("fae")
+    local registry, token = held("bullshift")
     expectRefused("command must be a table", Authority.accept(registry, "drive", mono(1)))
     local epochRange = "command epoch must be a whole number from 1 to 9007199254740991"
     local sequenceRange = "command sequence must be a whole number from 1 to 9007199254740991"
@@ -215,12 +215,12 @@ case("accept and actuate refuse a malformed command, now or registry", function(
 end)
 
 case("accept refuses a chain that was never granted", function()
-    local token = { chain = CHAIN, holder = "fae", epoch = 1 }
+    local token = { chain = CHAIN, holder = "bullshift", epoch = 1 }
     expectRefused("stale epoch 1: chain tractor-7 is at epoch 0", accept(Authority.new(), token, 1))
 end)
 
 case("actuate passes for the last accepted command only", function()
-    local registry, token = held("fae")
+    local registry, token = held("bullshift")
     expectRefused("only the last accepted command of chain tractor-7 may act",
         Authority.actuate(registry, command(token, 1), mono(1)))
     expectEqual(accept(registry, token, 1), true, "first")
@@ -231,7 +231,7 @@ case("actuate passes for the last accepted command only", function()
 end)
 
 case("actuate checks again: an ended lease or a revoke after accept stops the command", function()
-    local registry, token = held("fae", 100)
+    local registry, token = held("bullshift", 100)
     expectEqual(accept(registry, token, 1), true, "accepted")
     expectRefused("has no holder whose lease still runs", Authority.actuate(registry, command(token, 1), mono(100)))
     expectEqual(Authority.actuate(registry, command(token, 1), mono(99)), true, "acts while the lease runs")
@@ -242,15 +242,15 @@ end)
 case("a caller changing its deadline table after grant does not move the lease", function()
     local registry = Authority.new()
     local deadline = mono(10)
-    local token = assert(Authority.grant(registry, CHAIN, "fae", deadline, mono(0)))
+    local token = assert(Authority.grant(registry, CHAIN, "bullshift", deadline, mono(0)))
     deadline.seconds = 100
-    expectEqual(Authority.holder(registry, CHAIN, mono(9.5)), "fae", "held before the granted deadline")
+    expectEqual(Authority.holder(registry, CHAIN, mono(9.5)), "bullshift", "held before the granted deadline")
     expectEqual(Authority.holder(registry, CHAIN, mono(11)), false, "lease ended at the granted deadline")
     expectRefused("has no holder whose lease still runs", Authority.accept(registry, command(token, 1), mono(11)))
 end)
 
 case("actuate needs the accepted deadline; another one takes a higher sequence through accept", function()
-    local registry, token = held("fae", 1000)
+    local registry, token = held("bullshift", 1000)
     local first = command(token, 1, "drive", mono(10))
     expectEqual(Authority.accept(registry, first, mono(1)), true, "accepted until 10")
     expectRefused("carries a deadline other than the accepted one",
@@ -267,7 +267,7 @@ end)
 
 case("toRecords saves only epochs, sorted by chain", function()
     local registry = Authority.new()
-    assert(Authority.grant(registry, "tractor-9", "fae", mono(50), mono(0)))
+    assert(Authority.grant(registry, "tractor-9", "bullshift", mono(50), mono(0)))
     assert(Authority.revoke(registry, "harvester-2"))
     assert(Authority.revoke(registry, "harvester-2"))
     local records = assert(Authority.toRecords(registry))
@@ -283,31 +283,31 @@ case("toRecords saves only epochs, sorted by chain", function()
 end)
 
 case("fromRecords restores no holder and raises each epoch, so a command from before the save is stale", function()
-    local registry, token = held("fae")
+    local registry, token = held("bullshift")
     expectEqual(accept(registry, token, 1), true, "before the save")
     local loaded = assert(Authority.fromRecords(assert(Authority.toRecords(registry))))
     expectEqual(Authority.holder(loaded, CHAIN, mono(2)), false, "no holder restored")
     expectRefused("stale epoch 1: chain tractor-7 is at epoch 2", accept(loaded, token, 2, mono(2)))
     expectEqual(assert(Authority.toRecords(loaded))[1].epoch, 2, "saved epoch raised")
-    expectEqual(assert(Authority.grant(loaded, CHAIN, "fae", mono(50), mono(2))).epoch, 3, "next grant")
+    expectEqual(assert(Authority.grant(loaded, CHAIN, "bullshift", mono(50), mono(2))).epoch, 3, "next grant")
 end)
 
 case("loading an older saved list gives a later epoch out again until save-session checks land", function()
-    local registry, beforeSave = held("fae")
+    local registry, beforeSave = held("bullshift")
     local olderSave = assert(Authority.toRecords(registry))
     expectEqual(Authority.revoke(registry, CHAIN), 2, "revoked after the save")
-    local afterSave = assert(Authority.grant(registry, CHAIN, "fae", mono(100), mono(1)))
+    local afterSave = assert(Authority.grant(registry, CHAIN, "bullshift", mono(100), mono(1)))
     expectEqual(afterSave.epoch, 3, "epoch 3 issued after the save")
-    expectEqual(assert(Authority.grant(registry, "tractor-8", "fae", mono(100), mono(1))).epoch, 1,
+    expectEqual(assert(Authority.grant(registry, "tractor-8", "bullshift", mono(100), mono(1))).epoch, 1,
         "tractor-8 granted after the save")
     local loaded = assert(Authority.fromRecords(olderSave))
     expectRefused("stale epoch 1: chain tractor-7 is at epoch 2", accept(loaded, beforeSave, 1, mono(2)))
-    local reissued = assert(Authority.grant(loaded, CHAIN, "fae", mono(100), mono(2)))
+    local reissued = assert(Authority.grant(loaded, CHAIN, "bullshift", mono(100), mono(2)))
     expectEqual(reissued.epoch, 3, "epoch 3 issued again from the older save")
     expectEqual(accept(loaded, afterSave, 1, mono(2)), true, "post-save command passes without save-session check")
     local secondLoad = assert(Authority.fromRecords(olderSave))
-    expectEqual(assert(Authority.grant(secondLoad, CHAIN, "fae", mono(100), mono(2))).epoch, 3, "second load matches")
-    expectEqual(assert(Authority.grant(loaded, "tractor-8", "fae", mono(100), mono(2))).epoch, 1,
+    expectEqual(assert(Authority.grant(secondLoad, CHAIN, "bullshift", mono(100), mono(2))).epoch, 3, "second load matches")
+    expectEqual(assert(Authority.grant(loaded, "tractor-8", "bullshift", mono(100), mono(2))).epoch, 1,
         "tractor-8 missing from older save repeats epoch 1")
 end)
 
@@ -318,18 +318,18 @@ case("loading an older save reopens a chain that later reached MAX_EPOCH", funct
     expectEqual(olderSave[1].epoch, Authority.MAX_EPOCH - 3, "saved at MAX_EPOCH - 3")
     expectEqual(Authority.revoke(registry, CHAIN), Authority.MAX_EPOCH - 2, "raised to MAX_EPOCH - 2")
     expectEqual(Authority.revoke(registry, CHAIN), Authority.MAX_EPOCH - 1, "raised to MAX_EPOCH - 1")
-    expectEqual(assert(Authority.grant(registry, CHAIN, "fae", mono(10), mono(0))).epoch, Authority.MAX_EPOCH,
+    expectEqual(assert(Authority.grant(registry, CHAIN, "bullshift", mono(10), mono(0))).epoch, Authority.MAX_EPOCH,
         "reached MAX_EPOCH")
     expectRefused("epochs of chain tractor-7 are used up; a grant would reuse an old epoch",
-        Authority.grant(registry, CHAIN, "fae", mono(20), mono(10)))
+        Authority.grant(registry, CHAIN, "bullshift", mono(20), mono(10)))
     local fromOlder = assert(Authority.fromRecords(olderSave))
-    expectEqual(assert(Authority.grant(fromOlder, CHAIN, "fae", mono(20), mono(10))).epoch, Authority.MAX_EPOCH - 1,
+    expectEqual(assert(Authority.grant(fromOlder, CHAIN, "bullshift", mono(20), mono(10))).epoch, Authority.MAX_EPOCH - 1,
         "older save grants again")
     local latestSave = assert(Authority.toRecords(registry))
     expectEqual(latestSave[1].epoch, Authority.MAX_EPOCH, "saved at MAX_EPOCH")
     local fromLatest = assert(Authority.fromRecords(latestSave))
     expectRefused("epochs of chain tractor-7 are used up; a grant would reuse an old epoch",
-        Authority.grant(fromLatest, CHAIN, "fae", mono(20), mono(10)))
+        Authority.grant(fromLatest, CHAIN, "bullshift", mono(20), mono(10)))
 end)
 
 case("fromRecords refuses malformed, duplicate and out-of-range records and keeps MAX_EPOCH stable", function()
@@ -347,9 +347,9 @@ case("fromRecords refuses malformed, duplicate and out-of-range records and keep
     local used = assert(Authority.fromRecords({ { chain = CHAIN, epoch = Authority.MAX_EPOCH } }))
     expectEqual(Authority.holder(used, CHAIN, mono(1)), false, "used-up chain has no holder")
     expectRefused("epochs of chain tractor-7 are used up; a grant would reuse an old epoch",
-        Authority.grant(used, CHAIN, "fae", mono(50), mono(1)))
+        Authority.grant(used, CHAIN, "bullshift", mono(50), mono(1)))
     expectRefused("chain tractor-7 has no holder whose lease still runs",
-        accept(used, { chain = CHAIN, holder = "fae", epoch = Authority.MAX_EPOCH }, 1, mono(1)))
+        accept(used, { chain = CHAIN, holder = "bullshift", epoch = Authority.MAX_EPOCH }, 1, mono(1)))
     local firstSave = assert(Authority.toRecords(used))
     expectEqual(firstSave[1].epoch, Authority.MAX_EPOCH, "first save at MAX_EPOCH")
     local secondSave = assert(Authority.toRecords(assert(Authority.fromRecords(firstSave))))
@@ -357,7 +357,7 @@ case("fromRecords refuses malformed, duplicate and out-of-range records and keep
     local secondLoad = assert(Authority.fromRecords(secondSave))
     expectEqual(Authority.holder(secondLoad, CHAIN, mono(2)), false, "second load has no holder")
     expectRefused("epochs of chain tractor-7 are used up; a grant would reuse an old epoch",
-        Authority.grant(secondLoad, CHAIN, "fae", mono(50), mono(2)))
+        Authority.grant(secondLoad, CHAIN, "bullshift", mono(50), mono(2)))
     expectEqual(#assert(Authority.toRecords(assert(Authority.fromRecords({})))), 0, "no records")
 end)
 
@@ -366,11 +366,11 @@ case("every list made by toRecords is accepted by fromRecords, MAX_EPOCH chains 
         { chain = "chain-max-free", epoch = Authority.MAX_EPOCH - 1 },
         { chain = "chain-max-held", epoch = Authority.MAX_EPOCH - 2 },
     }))
-    local heldMax = assert(Authority.grant(registry, "chain-max-held", "fae", mono(50), mono(0)))
+    local heldMax = assert(Authority.grant(registry, "chain-max-held", "bullshift", mono(50), mono(0)))
     expectEqual(heldMax.epoch, Authority.MAX_EPOCH, "held chain at MAX_EPOCH")
-    local fresh = assert(Authority.grant(registry, "chain-fresh", "fae", mono(50), mono(0)))
+    local fresh = assert(Authority.grant(registry, "chain-fresh", "bullshift", mono(50), mono(0)))
     expectEqual(fresh.epoch, 1, "fresh chain")
-    assert(Authority.grant(registry, "chain-revoked", "fae", mono(50), mono(0)))
+    assert(Authority.grant(registry, "chain-revoked", "bullshift", mono(50), mono(0)))
     expectEqual(Authority.revoke(registry, "chain-revoked"), 2, "revoked chain")
     local saved = assert(Authority.toRecords(registry))
     expectEqual(#saved, 4, "four chains exported")
@@ -388,11 +388,11 @@ case("every list made by toRecords is accepted by fromRecords, MAX_EPOCH chains 
     expectEqual(reloaded[4].chain .. " " .. reloaded[4].epoch, "chain-revoked 3", "revoked raised")
     expectRefused("chain chain-max-held has no holder whose lease still runs", accept(loaded, heldMax, 1, mono(1)))
     expectRefused("epochs of chain chain-max-held are used up; a grant would reuse an old epoch",
-        Authority.grant(loaded, "chain-max-held", "fae", mono(50), mono(1)))
+        Authority.grant(loaded, "chain-max-held", "bullshift", mono(50), mono(1)))
     expectRefused("epochs of chain chain-max-free are used up; a grant would reuse an old epoch",
-        Authority.grant(loaded, "chain-max-free", "fae", mono(50), mono(1)))
-    expectEqual(assert(Authority.grant(loaded, "chain-fresh", "fae", mono(50), mono(1))).epoch, 3, "fresh grants")
-    expectEqual(assert(Authority.grant(loaded, "chain-revoked", "fae", mono(50), mono(1))).epoch, 4, "revoked grants")
+        Authority.grant(loaded, "chain-max-free", "bullshift", mono(50), mono(1)))
+    expectEqual(assert(Authority.grant(loaded, "chain-fresh", "bullshift", mono(50), mono(1))).epoch, 3, "fresh grants")
+    expectEqual(assert(Authority.grant(loaded, "chain-revoked", "bullshift", mono(50), mono(1))).epoch, 4, "revoked grants")
 end)
 
 case("fromRecords refuses a damaged list instead of dropping its chains", function()
@@ -418,9 +418,9 @@ case("fromRecords refuses a damaged list instead of dropping its chains", functi
 end)
 
 case("a refused grant or accept changes nothing: the holder and its last command go on", function()
-    local registry, token = held("fae")
+    local registry, token = held("bullshift")
     expectEqual(accept(registry, token, 4, nil, "drive"), true, "accepted")
-    expectRefused("is held by fae", Authority.grant(registry, CHAIN, "courseplay", mono(200), mono(1)))
+    expectRefused("is held by bullshift", Authority.grant(registry, CHAIN, "courseplay", mono(200), mono(1)))
     expectRefused("stale sequence 3", accept(registry, token, 3, nil, "lift"))
     expectRefused("conflicting payload", accept(registry, token, 4, nil, "lift"))
     expectRefused("is past its deadline", Authority.accept(registry, command(token, 5, "lift", mono(1)), mono(1)))
@@ -429,7 +429,7 @@ case("a refused grant or accept changes nothing: the holder and its last command
 end)
 
 case("a new grant starts its sequences again at 1", function()
-    local registry, token = held("fae", 100)
+    local registry, token = held("bullshift", 100)
     expectEqual(accept(registry, token, 7), true, "first holder")
     local after = assert(Authority.grant(registry, CHAIN, "courseplay", mono(300), mono(100)))
     expectEqual(accept(registry, after, 1, mono(101)), true, "sequence 1 of the next holder")
@@ -439,7 +439,7 @@ case("actuate takes the accepted deadline as an integer or a float", function()
     if not math.type then
         return -- Lua 5.1 and LuaJIT have no integer subtype.
     end
-    local registry, token = held("fae")
+    local registry, token = held("bullshift")
     local function due(seconds)
         return command(token, 1, "drive", { domain = Clocks.MONOTONIC, segment = 1, seconds = seconds })
     end
@@ -450,16 +450,16 @@ end)
 case("a saved epoch given as a float is stored and printed as a whole number", function()
     local registry = assert(Authority.fromRecords({ { chain = CHAIN, epoch = 2 ^ 2 } }))
     expectEqual(tostring(assert(Authority.toRecords(registry))[1].epoch), "5", "exported epoch")
-    local token = { chain = CHAIN, holder = "fae", epoch = 1 }
+    local token = { chain = CHAIN, holder = "bullshift", epoch = 1 }
     local _, reason = accept(registry, token, 1)
     expectEqual(reason, "stale epoch 1: chain tractor-7 is at epoch 5", "reason")
 end)
 
 case("refusal reasons print large epochs and sequences as whole numbers", function()
     local registry = assert(Authority.fromRecords({ { chain = CHAIN, epoch = Authority.MAX_EPOCH - 3 } }))
-    local token = assert(Authority.grant(registry, CHAIN, "fae", mono(50), mono(0)))
+    local token = assert(Authority.grant(registry, CHAIN, "bullshift", mono(50), mono(0)))
     expectEqual(token.epoch, Authority.MAX_EPOCH - 1, "chain at MAX_EPOCH - 1")
-    local stale = command({ chain = CHAIN, holder = "fae", epoch = Authority.MAX_EPOCH - 2 }, 1)
+    local stale = command({ chain = CHAIN, holder = "bullshift", epoch = Authority.MAX_EPOCH - 2 }, 1)
     local epochReason = "stale epoch 9007199254740989: chain tractor-7 is at epoch 9007199254740990"
     local ok, reason = Authority.accept(registry, stale, mono(1))
     expectEqual(ok, nil, "accept refuses stale epoch")
@@ -481,7 +481,7 @@ end)
 
 case("two chains are held independently", function()
     local registry = Authority.new()
-    expectEqual(assert(Authority.grant(registry, "tractor-1", "fae", mono(50), mono(0))).epoch, 1, "first chain")
+    expectEqual(assert(Authority.grant(registry, "tractor-1", "bullshift", mono(50), mono(0))).epoch, 1, "first chain")
     local other = assert(Authority.grant(registry, "tractor-2", "courseplay", mono(50), mono(0)))
     expectEqual(other.epoch, 1, "second chain")
     expectEqual(Authority.revoke(registry, "tractor-1"), 2, "first chain revoked")
@@ -496,12 +496,12 @@ case("holder refuses a bad registry, chain or now", function()
 end)
 
 case("every authority function refuses metatables on each table argument", function()
-    local registry, token = held("fae")
+    local registry, token = held("bullshift")
     local sent = command(token, 1)
     assert(Authority.accept(registry, sent, mono(1)))
     local rows = {
         new = { tables = {} },
-        grant = { tables = { 1, 4, 5 }, registry, "tractor-8", "fae", mono(50), mono(0) },
+        grant = { tables = { 1, 4, 5 }, registry, "tractor-8", "bullshift", mono(50), mono(0) },
         revoke = { tables = { 1 }, registry, CHAIN },
         holder = { tables = { 1, 3 }, registry, CHAIN, mono(1) },
         accept = { tables = { 1, 2, 3 }, registry, command(token, 2), mono(1) },
@@ -510,14 +510,14 @@ case("every authority function refuses metatables on each table argument", funct
         fromRecords = { tables = { 1 }, { { chain = CHAIN, epoch = 1 } } },
     }
     -- A real registry still has the private marker after a caller adds a metatable.
-    local marked = setmetatable(held("fae"), {
+    local marked = setmetatable(held("bullshift"), {
         __index = function() error("field read") end, __metatable = false,
     })
     Spec.expectTableRefusals(Authority, rows, { [registry] = marked })
 end)
 
 case("a nested deadline, chain or record with a metatable is refused without reading it", function()
-    local registry, token = held("fae")
+    local registry, token = held("bullshift")
     local function raise() error("field read") end
     local hostiles = {
         setmetatable({}, { __index = raise, __tostring = raise, __concat = raise }),
@@ -548,15 +548,15 @@ end)
 
 case("Authority integer limits match float inputs", function()
     local function onHeldChain(call, _, ...)
-        return call(held("fae"), ...)
+        return call(held("bullshift"), ...)
     end
     local function onFreeChain(call, _, ...)
         return call(Authority.new(), ...)
     end
     -- Build the command from its numbers on a fresh registry; actuate gets it after accept saw the same command.
     local function send(call, epoch, sequence, deadline, now)
-        local registry = held("fae")
-        local sent = { chain = CHAIN, holder = "fae", epoch = epoch, sequence = sequence, operation = "drive",
+        local registry = held("bullshift")
+        local sent = { chain = CHAIN, holder = "bullshift", epoch = epoch, sequence = sequence, operation = "drive",
             deadline = deadline }
         if call == Authority.actuate then
             Authority.accept(registry, sent, mono(1))
@@ -569,7 +569,7 @@ case("Authority integer limits match float inputs", function()
     end
     Spec.expectIntegerLimits(Authority, {
         new = { args = {}, numbers = {} },
-        grant = { args = { false, CHAIN, "fae", mono(50), mono(0) }, result = "table", invoke = onFreeChain,
+        grant = { args = { false, CHAIN, "bullshift", mono(50), mono(0) }, result = "table", invoke = onFreeChain,
             numbers = { { 4, "segment" }, { 4, "seconds" }, { 5, "segment" }, { 5, "seconds" } } },
         revoke = { args = { Authority.new(), CHAIN }, numbers = {} },
         holder = { args = { false, CHAIN, mono(1) }, result = "boolean", invoke = onHeldChain,

@@ -1,13 +1,13 @@
-# Install the FAE job board
+# Install the BullShift job board
 
-FAE adds a job board to Farming Simulator 25. You write down a transport job,
-claim it, do it yourself and tick it off. The board opens as a dialog in the
+BullShift adds a job board to Farming Simulator 25. Claim a transport job,
+then drive or [use the game’s helper](guide.md#let-a-helper-drive). The board opens as a dialog in the
 game's menu style (working with keyboard and mouse; gamepad and steering wheel
 menu buttons are expected to work once **Job board** is bound in the game's
 control settings, though not yet tried in the game), with the on-screen text
 board kept as a fallback. The board is saved with your game.
 
-Checked in FS25 1.26 on 2026-12-29 in a single-player career: opening the
+The previous FAE build was checked in FS25 1.26 on 2026-12-29 in a single-player career: opening the
 dialog on foot and in a vehicle (`Esc` closes), the empty-board line, adding
 and cancelling an add, claiming, starting, finishing, handing back and removing
 finished jobs, a new career starting empty, reloading a saved board, two saves
@@ -18,33 +18,30 @@ cannot write have not been checked; back up your save before trying the mod.
 
 ## What you need
 
-- Farming Simulator 25 on a PC. Version 0.1.0 is written for game version
-  1.26.
+- Farming Simulator 25 on a PC. Use game version 1.26 for the test career.
 - A single-player savegame. Multiplayer is switched off in this version.
 
 Consoles are not supported: they take mods only from the publisher's ModHub.
 
 ## Install
 
-1. [Download `FS25_FAE.zip` for version 0.1.0](https://github.com/lusoris/fae/releases/download/v0.1.0/FS25_FAE.zip)
-   or [build from source](#build-from-source).
-2. Copy `FS25_FAE.zip` into the game's `mods` folder. Keep the name and leave
+1. [Build BullShift](#build-from-source) and back up your career. Move the old `FS25_FAE.zip` outside the mods folder. Keep the original save and its board files together.
+2. Copy `FS25_BullShift.zip` into the game's `mods` folder. Keep the name and leave
    the ZIP packed. On Windows, use `Documents\My Games\FarmingSimulator2025\mods`.
    On Linux with Steam and Proton, use the same path inside the game's Proton
    prefix.
-3. Start the game, open a copy of your savegame and tick **FAE Job Board**
-   (**FAE Auftragstafel** in German) in the list of mods.
+3. Start the game, open a copy of your savegame and tick **BullShift Job Board**
+   (**BullShift Auftragstafel** in German) in the list of mods.
 
-To verify a download, compare the SHA-256 of `FS25_FAE.zip` with its entry
-in `SHA256SUMS` on the same release.
+For the original mod, use the [FAE 0.1.0](https://github.com/lusoris/bullshift/releases/tag/v0.1.0) release and its checksums. Renaming that ZIP does not convert it to BullShift.
 
 ## Build from source
 
 To build the mod yourself, use Git and Python 3.10 or later in a clean checkout.
 
 ```bash
-git clone --depth 1 https://github.com/lusoris/fae.git
-cd fae
+git clone --depth 1 https://github.com/lusoris/bullshift.git
+cd bullshift
 python3 tools/release_pack/pack.py --out dist
 ```
 
@@ -54,8 +51,15 @@ If you build a second time in the same checkout, delete the `dist` folder
 first: the packer refuses a non-empty output folder or extra untracked files in
 the checkout.
 
-The command creates `dist/FS25_FAE.zip` (alongside a source archive, a manifest
+The command creates `dist/FS25_BullShift.zip` (alongside a source archive, a manifest
 copy and `SHA256SUMS`). Continue with [installation step 2](#install).
+
+## Moving an existing career
+
+1. Copy the entire savegame folder before opening the career. Keep the backup outside the game folder.
+2. Enable **BullShift Job Board** on the copy. Leave the old mod disabled.
+3. Press **Left Ctrl + J**. Check your jobs and quantities before saving. If anything is missing, quit without saving and keep the original backup.
+4. Check any custom key bindings in the controls menu. BullShift has its own action names.
 
 ## Next steps
 
@@ -65,22 +69,22 @@ copy and `SHA256SUMS`). Continue with [installation step 2](#install).
 
 ## Update
 
-Replace `FS25_FAE.zip` in the `mods` folder with the new file. Do not keep two
+Replace `FS25_BullShift.zip` in the `mods` folder with the new file. Do not keep two
 copies under different names.
 
 ## Remove
 
-Untick the mod or delete `FS25_FAE.zip`. Saving the game without the mod may
+Untick the mod or delete `FS25_BullShift.zip`. Saving the game without the mod may
 drop the jobs on the board, so copy your savegame first if you want to keep them.
 
 ## When something goes wrong
 
 Open `log.txt` in the folder that holds the `mods` folder and look for lines
-that start with `FAE:`. `FAE: job board ready, 0 jobs` (with your job count)
-and `FAE: menu board ready` mean the mod and its menu dialog are running;
-`FAE: menu board unavailable (...), the text board is used` means FAE fell back
-to the on-screen text board. A `FAE: the key for ...` line means that key is
+that start with `BullShift:`. `BullShift: job board ready, 0 jobs` (with your job count)
+and `BullShift: menu board ready` mean the mod and its menu dialog are running;
+`BullShift: menu board unavailable (...), the text board is used` means BullShift fell back
+to the on-screen text board. A `BullShift: the key for ...` line means that key is
 probably taken; change it in the game's control settings. Every screen notice
 and log message is listed in the [Reference](reference.md#log-lines). Report
-problems in the [issue list](https://github.com/lusoris/fae/issues) with those
+problems in the [issue list](https://github.com/lusoris/bullshift/issues) with those
 lines.

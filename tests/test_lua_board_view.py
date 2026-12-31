@@ -8,7 +8,7 @@ import unittest
 
 import lua_spec
 
-SOURCE = lua_spec.ROOT / "lua" / "fae"
+SOURCE = lua_spec.ROOT / "lua" / "bullshift"
 LIFECYCLE = SOURCE / "JobLifecycle.lua"
 BOARD = SOURCE / "JobBoard.lua"
 SHARED = SOURCE / "SharedBoard.lua"
@@ -51,15 +51,15 @@ VIEW_MUTANTS = (
     ("select off by one at end", "if index < 1 or index > #jobs then", "if index < 1 or index > #jobs + 1 then"),
     ("select accepts fraction", 'if type(index) ~= "number" or index ~= index or index % 1 ~= 0 then',
      'if type(index) ~= "number" or index ~= index then'),
-    ("select accepts empty board", '    if #jobs == 0 then\n        return nil, "fae_reason_no_job"\n    end\n', ""),
-    ("nextStep misses open job", '[JobLifecycle.OPEN] = "fae_button_claim",', ""),
+    ("select accepts empty board", '    if #jobs == 0 then\n        return nil, "bullshift_reason_no_job"\n    end\n', ""),
+    ("nextStep misses open job", '[JobLifecycle.OPEN] = "bullshift_button_claim",', ""),
     ("refused form kept", "        view.form = nil\n        if not request", "        if not request"),
     ("full board starts the form", "if #jobs >= JobBoard.MAX_JOBS then", "if false then"),
     ("full bound off by one", "if #jobs >= JobBoard.MAX_JOBS then", "if #jobs > JobBoard.MAX_JOBS then"),
     ("refusal of clear replaced", "if not ok then return nil, refused end\n    if view.send",
-     'if not ok then return nil, "fae_reason_view" end\n    if view.send'),
-    ("singular used for 0", '#jobs == 1 and "fae_job"', '#jobs <= 1 and "fae_job"'),
-    ("plural used for 1", '#jobs == 1 and "fae_job"', 'false and "fae_job"'),
+     'if not ok then return nil, "bullshift_reason_view" end\n    if view.send'),
+    ("singular used for 0", '#jobs == 1 and "bullshift_job"', '#jobs <= 1 and "bullshift_job"'),
+    ("plural used for 1", '#jobs == 1 and "bullshift_job"', 'false and "bullshift_job"'),
     ("helper claimant untranslated", 'elseif string.sub(claimant, 1, #HELPER) == HELPER then', "elseif false then"),
     ("helper matched past prefix", "string.sub(claimant, 1, #HELPER) == HELPER",
      "string.find(claimant, HELPER, 1, true) ~= nil"),

@@ -7,7 +7,7 @@ for i = 1, 12 do -- bound: twelve prerequisites in test_lua_auto_shell.py
 end
 local Auto = dofile(arg[13])
 local Helper = dofile(arg[14])
-local Board, Shell, Receipts = FaeJobBoard, FaeDriveShell, FaeReceipts
+local Board, Shell, Receipts = BullShiftJobBoard, BullShiftDriveShell, BullShiftReceipts
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
 local case, equal, refused = Spec.case, Spec.expectEqual, Spec.expectRefused
 
@@ -98,7 +98,7 @@ end
 local function begin(w)
     tick(w, 0)
     equal(toggle(w), true, "started")
-    equal(Auto.line(w.auto), "fae_auto_driving", "driving")
+    equal(Auto.line(w.auto), "bullshift_auto_driving", "driving")
     equal(Auto.vehicle(w.auto), w.rig, "helper vehicle")
     equal(w.job.claimant, "helper:native", "handoff")
     equal(w.job.claimEpoch, w.epoch + 1, "new epoch")
@@ -161,7 +161,7 @@ local function native(w)
     w.rig.getCanStartAIVehicle = yes
     w.rig.getIsAIActive = function() return #system.activeJobs > 0 end
     local driver = Helper.new({
-        canDeliver = FaeGameCargo.canDeliver,
+        canDeliver = BullShiftGameCargo.canDeliver,
         types = types, system = system, isServer = true, limitReached = no, farmId = function() return 7 end,
         now = function() return w.auto.now end, fillType = function() return 1 end,
         station = function(kind) return kind == "loading" and w.farm or w.mill end,
@@ -246,7 +246,7 @@ case("failed handoff reading refuses the old capacity", function()
     tick(w, 2)
     -- Lose the cargo reading only after the last scheduled sample.
     w.rig.getFillUnits = function() error("unknown cargo") end
-    refused("fae_auto_check", toggle(w))
+    refused("bullshift_auto_check", toggle(w))
     equal(w.job.claimant, "player", "claim unchanged")
     equal(w.job.claimEpoch, w.epoch, "epoch unchanged")
     equal(w.checks + w.starts, 0, "no driver calls")
@@ -254,7 +254,7 @@ end)
 
 case("helper delivers while the player walks away", function()
     local w = fixture()
-    refused("fae_auto_job", toggle(w))
+    refused("bullshift_auto_job", toggle(w))
     begin(w)
     load(w, 100)
     tick(w, 2)
@@ -300,9 +300,9 @@ case("ended flushes at three seconds and VS06 keeps the loaded job open", functi
     equal(w.stops, 0, "still waiting")
     tick(w, 0.01)
     equal(w.stops, 1, "deadline")
-    equal(Auto.line(w.auto), "fae_auto_ended", "exit")
+    equal(Auto.line(w.auto), "bullshift_auto_ended", "exit")
     tick(w, 9.99)
-    equal(Auto.line(w.auto), "fae_auto_ended", "visible")
+    equal(Auto.line(w.auto), "bullshift_auto_ended", "visible")
     tick(w, 0.01)
     equal(Auto.line(w.auto), nil, "expired")
     for _ = 1, 120 do -- bound: sixty seconds at two ticks per second
@@ -330,7 +330,7 @@ case("takeover flushes before the epoch rises", function()
     equal(row.epoch, w.token.epoch, "previous epoch")
     refused("held by", Board.recordCustody(w.board, "j", w.token.claimant, w.token.epoch,
         { loaded = 0, delivered = 0 }))
-    equal(Auto.line(w.auto), "fae_auto_manual", "exit")
+    equal(Auto.line(w.auto), "bullshift_auto_manual", "exit")
     equal(Auto.vehicle(w.auto), nil, "manual")
 end)
 
@@ -339,12 +339,12 @@ case("blocked gone and failed polls close transfers immediately", function()
         local w = fixture()
         begin(w)
         w.status, w.raise = status, status == "raise"
-        if status == "blocked" then w.detail = "fae_auto_limit" end
+        if status == "blocked" then w.detail = "bullshift_auto_limit" end
         load(w, 30)
         equal(w.job.state, "open", status)
         equal(w.job.loaded, 30, "flush")
         equal(w.stops, 1, "immediate")
-        equal(Auto.line(w.auto), w.detail or (status == "gone" and "fae_auto_gone" or "fae_auto_poll"), status)
+        equal(Auto.line(w.auto), w.detail or (status == "gone" and "bullshift_auto_gone" or "bullshift_auto_poll"), status)
     end
 end)
 
@@ -365,7 +365,7 @@ case("a helper can exit without a guidance shell", function()
     Auto.tick(w.auto, nil, "player", 0)
     equal(w.stops, 1, "stopped")
     equal(w.job.state, "open", "released")
-    equal(Auto.line(w.auto), "fae_auto_gone", "reason")
+    equal(Auto.line(w.auto), "bullshift_auto_gone", "reason")
 end)
 
 local function refusal(w, key, shell, claimant, vehicle)
@@ -391,25 +391,25 @@ end
 
 case("idle refusals respect job vehicle and check order without writes", function()
     local w = fixture()
-    refusal(w, "fae_auto_job", nil, "player", nil)
-    refusal(w, "fae_auto_job", w.shell, "player", nil)
+    refusal(w, "bullshift_auto_job", nil, "player", nil)
+    refusal(w, "bullshift_auto_job", w.shell, "player", nil)
     w.farm = nil
     tick(w)
-    refusal(w, "fae_auto_job", w.shell, "other", nil)
-    refusal(w, "fae_auto_vehicle", w.shell, "player", nil)
-    refusal(w, "fae_auto_check", w.shell, "player", w.rig)
+    refusal(w, "bullshift_auto_job", w.shell, "other", nil)
+    refusal(w, "bullshift_auto_vehicle", w.shell, "player", nil)
+    refusal(w, "bullshift_auto_check", w.shell, "player", w.rig)
     w.farm, w.capacity = station("Farm", -200, 500), 0
     tick(w, 10)
     equal(assert(Shell.plan(w.shell)).capacity, 0, "no cargo space")
-    refusal(w, "fae_auto_check", w.shell, "player", w.rig)
+    refusal(w, "bullshift_auto_check", w.shell, "player", w.rig)
     w.capacity = 100
     -- A plan already showing zero capacity must refuse before another flush can change the reading.
-    refusal(w, "fae_auto_check", w.shell, "player", w.rig)
+    refusal(w, "bullshift_auto_check", w.shell, "player", w.rig)
     equal(assert(Shell.plan(w.shell)).capacity, 0, "no flush on an invalid plan")
     tick(w)
-    refusal(w, "fae_auto_job", w.shell, "other", w.rig)
+    refusal(w, "bullshift_auto_job", w.shell, "other", w.rig)
     equal(w.checks, 0, "before driver check")
-    w.reject = "fae_auto_limit"
+    w.reject = "bullshift_auto_limit"
     refusal(w, w.reject, w.shell, "player", w.rig)
     equal(w.checks, 1, "checked once")
     equal(w.starts, 0, "never started")
@@ -430,7 +430,7 @@ case("a trailer losing all capacity during flush cannot start", function()
     local w = fixture()
     tick(w)
     w.capacity = 0
-    refused("fae_auto_check", toggle(w))
+    refused("bullshift_auto_check", toggle(w))
     equal(w.checks, 0, "no check with zero capacity")
     equal(w.job.claimEpoch, w.epoch, "no handoff")
 end)
@@ -443,7 +443,7 @@ case("handoff refuses a guided claim that changed during flush", function()
             w.shell.trip[field] = field == "epoch" and w.epoch + 1 or "other"
             return w.rig.position
         end
-        refused("fae_auto_job", toggle(w))
+        refused("bullshift_auto_job", toggle(w))
         equal(w.checks, 0, field .. " changed")
         equal(w.job.claimant, "player", "original holder")
     end
@@ -482,7 +482,7 @@ case("player unload changes remaining trips or finishes before begin", function(
         unload(w)
         equal(w.job.delivered, 0, "pending unload")
         if quantity == 100 then
-            refused("fae_auto_job", toggle(w))
+            refused("bullshift_auto_job", toggle(w))
             equal(w.job.state, "finished", "finished before begin")
             equal(Auto.line(w.auto), nil, "no notice after completion")
             equal(w.checks, 0, "no driver check")
@@ -503,7 +503,7 @@ case("stop failures keep the vehicle and retry only on ticks", function()
     equal(w.job.claimant, "player", "manual")
     equal(w.stops, 1, "first failure")
     equal(Auto.vehicle(w.auto), w.rig, "vehicle while stopping")
-    refusal(w, "fae_auto_busy", nil, "player", nil)
+    refusal(w, "bullshift_auto_busy", nil, "player", nil)
     equal(w.stops, 1, "toggle cannot retry")
     Auto.tick(w.auto, nil, "player", 1)
     equal(w.stops, 2, "retry without guidance")
@@ -513,7 +513,7 @@ case("stop failures keep the vehicle and retry only on ticks", function()
     equal(w.stops, 3, "retry succeeded")
     equal(w.logs, 1, "one warning")
     equal(Auto.vehicle(w.auto), nil, "released")
-    equal(Auto.line(w.auto), "fae_auto_busy", "last refusal retained")
+    equal(Auto.line(w.auto), "bullshift_auto_busy", "last refusal retained")
     tick(w)
     equal(w.stops, 3, "done")
 end)
@@ -522,11 +522,11 @@ case("failed start keeps the vehicle until rollback cleanup succeeds", function(
     local w = fixture()
     tick(w)
     w.failStart, w.failStop = true, true
-    refused("fae_auto_start", toggle(w))
+    refused("bullshift_auto_start", toggle(w))
     equal(w.job.claimant, "player", "rollback")
     equal(w.job.claimEpoch, w.epoch + 2, "fresh player claim")
     equal(Auto.vehicle(w.auto), w.rig, "cleanup")
-    refusal(w, "fae_auto_busy", w.shell, "player", w.rig)
+    refusal(w, "bullshift_auto_busy", w.shell, "player", w.rig)
     w.failStop = false
     tick(w)
     equal(Auto.vehicle(w.auto), nil, "cleanup complete")
@@ -550,13 +550,13 @@ case("restore reopens a saved helper claim without driver calls", function()
 end)
 
 case("bad boards and incomplete drivers refuse construction", function()
-    equal(Auto, FaeAutoShell, "global")
-    refused("fae_auto_board", Auto.new({}, nil))
-    refused("fae_auto_driver", Auto.new(Board.new(), nil))
+    equal(Auto, BullShiftAutoShell, "global")
+    refused("bullshift_auto_board", Auto.new({}, nil))
+    refused("bullshift_auto_driver", Auto.new(Board.new(), nil))
     for _, field in ipairs({ "name", "check", "start", "poll", "stop" }) do -- bound: five driver fields
         local w = fixture()
         w.driver[field] = nil
-        refused("fae_auto_driver", Auto.new(w.board, { w.driver }))
+        refused("bullshift_auto_driver", Auto.new(w.board, { w.driver }))
     end
 end)
 
@@ -571,7 +571,7 @@ case("guidance failure reaches the caller after polling", function()
     equal(problem, failure, "same error")
     equal(w.stops, 1, "stopped")
     equal(w.job.state, "open", "handed back")
-    equal(Auto.line(w.auto), "fae_auto_gone", "exit observed")
+    equal(Auto.line(w.auto), "bullshift_auto_gone", "exit observed")
 end)
 
 case("each helper trip gets a fresh wait and reason", function()
@@ -580,13 +580,13 @@ case("each helper trip gets a fresh wait and reason", function()
     w.status = "ended"
     tick(w, 0)
     tick(w, 3)
-    equal(Auto.line(w.auto), "fae_auto_ended", "first reason")
+    equal(Auto.line(w.auto), "bullshift_auto_ended", "first reason")
     w.player, w.epoch = w.rig, assert(Board.claim(w.board, "j", "player"))
     begin(w)
     tick(w, 2.99)
     equal(w.stops, 1, "second wait")
-    equal(Auto.line(w.auto), "fae_auto_driving", "new trip")
-    w.detail = "fae_auto_limit"
+    equal(Auto.line(w.auto), "bullshift_auto_driving", "new trip")
+    w.detail = "bullshift_auto_limit"
     tick(w, 0.01)
     equal(w.stops, 2, "second deadline")
     equal(Auto.line(w.auto), w.detail, "new reason")
@@ -607,7 +607,7 @@ end
 --- Identify the second driver by its claim while sharing the driving text.
 case("check refusal offers the same plan to the next driver and names it", function()
     local w, other = pair()
-    w.reject = "fae_auto_limit"
+    w.reject = "bullshift_auto_limit"
     assert(toggle(w))
     equal(w.logs, 1, "one refusal")
     assert(w.warning:find("native", 1, true) and w.warning:find(w.reject, 1, true))
@@ -616,7 +616,7 @@ case("check refusal offers the same plan to the next driver and names it", funct
     equal(other.starts, 1, "second started")
     equal(w.job.claimant, "helper:second", "second claim")
     equal(w.job.claimEpoch, w.epoch + 1, "one handoff")
-    equal(Auto.line(w.auto), "fae_auto_driving", "second driver")
+    equal(Auto.line(w.auto), "bullshift_auto_driving", "second driver")
     assert(toggle(w))
     equal(other.stops, 1, "stopped second")
 end)
@@ -624,21 +624,21 @@ end)
 case("failed start never offers the job to another driver", function()
     local w, other = pair()
     w.failStart = true
-    refused("fae_auto_start", toggle(w))
+    refused("bullshift_auto_start", toggle(w))
     equal(w.job.claimEpoch, w.epoch + 2, "rolled back")
     equal(other.checks, 0, "no second check")
     equal(w.logs, 0, "no check refusal")
-    equal(Auto.line(w.auto), "fae_auto_start", "start reason")
+    equal(Auto.line(w.auto), "bullshift_auto_start", "start reason")
 end)
 
 --- Each refusal identifies its driver in the log.
 case("all refuse once per toggle and only the last reason shows", function()
     local w, other = pair()
-    w.reject, other.reject = "fae_auto_limit", "fae_auto_vehicle"
+    w.reject, other.reject = "bullshift_auto_limit", "bullshift_auto_vehicle"
     for i = 1, 2 do -- bound: two toggles
         refusal(w, other.reject, w.shell, "player", w.rig)
         equal(w.logs, 2 * i, "one warning per driver per toggle")
-        equal(w.warning, "FAE: second refused: " .. other.reject, "last detail")
+        equal(w.warning, "BullShift: second refused: " .. other.reject, "last detail")
         equal(other.checks, i, "last driver checked")
     end
 end)
@@ -648,21 +648,21 @@ case("native refusal keeps the key and bounds the engine message to one line", f
     tick(w)
     local prefix = string.rep("ä", 79)
     w.reject, w.message = "diagnostic", "\0\r\n\t" .. prefix .. "\127\194\133\226\128\168üX"
-    refusal(w, "fae_auto_check", w.shell, "player", w.rig)
+    refusal(w, "bullshift_auto_check", w.shell, "player", w.rig)
     equal(w.logs, 1, "sole driver logged once")
     local key, message = Auto.line(w.auto)
-    equal(key, "fae_auto_check", "generic key")
+    equal(key, "bullshift_auto_check", "generic key")
     equal(message, prefix .. "ü", "80 whole characters")
-    refusal(w, "fae_auto_vehicle", w.shell, "player", nil)
+    refusal(w, "bullshift_auto_vehicle", w.shell, "player", nil)
     equal(select(2, Auto.line(w.auto)), nil, "no stale text")
     w.message = "\r\n"
-    refusal(w, "fae_auto_check", w.shell, "player", w.rig)
+    refusal(w, "bullshift_auto_check", w.shell, "player", w.rig)
     equal(select(2, Auto.line(w.auto)), nil, "nothing printable")
     w.message = "incomplete \226\128"
-    refusal(w, "fae_auto_check", w.shell, "player", w.rig)
+    refusal(w, "bullshift_auto_check", w.shell, "player", w.rig)
     equal(select(2, Auto.line(w.auto)), nil, "no truncated character")
-    w.reject, w.message = "fae_auto_manual", "fae_auto_manual"
-    refusal(w, "fae_auto_check", w.shell, "player", w.rig)
+    w.reject, w.message = "bullshift_auto_manual", "bullshift_auto_manual"
+    refusal(w, "bullshift_auto_check", w.shell, "player", w.rig)
     equal(select(2, Auto.line(w.auto)), w.message, "engine text is never a key")
 end)
 
@@ -673,7 +673,7 @@ case("a changed claim on refusal prevents fallback", function()
         return false
     end
     w.auto = assert(Auto.new(w.board, { w.driver, other.driver }))
-    refused("fae_auto_check", toggle(w))
+    refused("bullshift_auto_check", toggle(w))
     equal(other.checks, 0, "claim lost")
 end)
 
@@ -685,16 +685,16 @@ case("a finished job retaining its claimant and epoch gets no second check", fun
         return false
     end
     w.auto = assert(Auto.new(w.board, { w.driver, other.driver }))
-    refused("fae_auto_check", toggle(w))
+    refused("bullshift_auto_check", toggle(w))
     equal(other.checks, 0, "finished during check")
     equal(Auto.line(w.auto), nil, "no stale refusal")
 end)
 
 case("board refusal after a successful check never falls back", function()
     local w, other = pair()
-    w.job.claimEpoch = FaeJobLifecycle.MAX_EPOCH
+    w.job.claimEpoch = BullShiftJobLifecycle.MAX_EPOCH
     tick(w)
-    refused("fae_auto_board", toggle(w))
+    refused("bullshift_auto_board", toggle(w))
     equal(w.checks, 1, "check succeeded")
     equal(other.checks, 0, "board refusal")
     equal(w.logs, 0, "no check refused")
@@ -702,10 +702,10 @@ end)
 
 case("empty lists single objects and duplicate or incomplete entries refuse", function()
     local w = fixture()
-    refused("fae_auto_driver", Auto.new(w.board, {}))
-    refused("fae_auto_driver", Auto.new(w.board, w.driver))
-    refused("fae_auto_driver", Auto.new(w.board, { w.driver, fixture().driver }))
-    refused("fae_auto_driver", Auto.new(w.board, { w.driver, { name = "other" } }))
+    refused("bullshift_auto_driver", Auto.new(w.board, {}))
+    refused("bullshift_auto_driver", Auto.new(w.board, w.driver))
+    refused("bullshift_auto_driver", Auto.new(w.board, { w.driver, fixture().driver }))
+    refused("bullshift_auto_driver", Auto.new(w.board, { w.driver, { name = "other" } }))
 end)
 
 Spec.run()

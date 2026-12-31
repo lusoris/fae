@@ -11,8 +11,8 @@ local View = dofile(arg[6])
 local Events = dofile(arg[7])
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
 local case, equal, refused = Spec.case, Spec.expectEqual, Spec.expectRefused
-local ASK, PART, ANSWER = "FaeBoardAskEvent", "FaeBoardEvent", "FaeBoardAnswerEvent"
-local BAD, empty = "fae_shared_bad", assert(Receipts.new("fae"))
+local ASK, PART, ANSWER = "BullShiftBoardAskEvent", "BullShiftBoardEvent", "BullShiftBoardAnswerEvent"
+local BAD, empty = "bullshift_shared_bad", assert(Receipts.new("bullshift"))
 
 local function read(queue)
     queue.reads = (queue.reads or 0) + 1
@@ -136,7 +136,7 @@ case("VS08 two hellos and a claim race converge on the first connection", functi
     equal(job.claimEpoch, 1, "one grant")
     equal(a.answers[1], "", "done")
     equal(#a.refusals, 0, "winner")
-    equal(b.refusals[1], "fae_shared_taken", "loser")
+    equal(b.refusals[1], "bullshift_shared_taken", "loser")
     equal(a.board.order[1].state, "open", "wait for tick")
     tick(w, 1)
     matches(w, a)
@@ -445,7 +445,7 @@ case("wrong direction drops ask board and answer before dispatch", function()
 end)
 
 case("new names every missing registration stream or hook dependency", function()
-    equal(FaeBoardEvents, Events, "global")
+    equal(BullShiftBoardEvents, Events, "global")
     refused("env", Events.new(nil, {}))
     local names = { "Class", "Event", "InitEventClass", "streamWriteUInt8", "streamReadUInt8",
         "streamWriteString", "streamReadString" }

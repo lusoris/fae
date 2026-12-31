@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Specification of lua/fae/Units.lua, run outside the game.
+--- Specification of lua/bullshift/Units.lua, run outside the game.
 -- usage: lua5.1 units_spec.lua <path to Units.lua>
 -- Output and exit status come from tests/lua/spec_harness.lua. The frames below are spec fixtures, not claims about
 -- the game: its axes and scale stay unknown until a P01 probe.
@@ -282,7 +282,7 @@ case("no function raises on bad input", function()
 end)
 
 case("loading defines the global the game's source() relies on", function()
-    expectEqual(FaeUnits, Units, "global")
+    expectEqual(BullShiftUnits, Units, "global")
 end)
 
 case("editing the axes of one frame leaves other frames unchanged", function()

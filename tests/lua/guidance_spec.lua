@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Specification of lua/fae/Guidance.lua, run outside the game.
+--- Specification of lua/bullshift/Guidance.lua, run outside the game.
 -- usage: lua5.1 guidance_spec.lua <path to Units.lua> <RoadGraph.lua> <RoadImport.lua> <Guidance.lua>
 -- Load the modules in game order. Output and exit status come from spec_harness.lua.
 
@@ -56,7 +56,7 @@ local function buildNetwork(nodes, edges, customShapes)
 end
 
 case("guidance indexes a full spline with both endpoints merged", function()
-    local import = FaeRoadImport
+    local import = BullShiftRoadImport
     local length = 5 * (4096 - 1)
     local engine = {
         getSplineLength = function() return length end,
@@ -66,7 +66,7 @@ case("guidance indexes a full spline with both endpoints merged", function()
     }
     local roads = assert(import.read(engine, { 1, 2 }, { width = 6, height = 5 }))
     expectEqual(#roads[2].points, 4096, "full sample count")
-    local frame = assert(FaeUnits.frame({ east = "x", north = "z", metresPerUnit = 1, source = "fixture" }))
+    local frame = assert(BullShiftUnits.frame({ east = "x", north = "z", metresPerUnit = 1, source = "fixture" }))
     local graph, report = assert(import.build("map-1", roads, { frame = frame, direction = "forward" }))
     local shape = report.shapes[roads[2].id]
     expectEqual(#shape, 4098, "two distinct node positions")
@@ -539,8 +539,8 @@ case("index with 2000 edges visits only nearby grid cells in locate", function()
     assert(visited.edges >= 1 and visited.edges <= 8, "visited too many edges: " .. tostring(visited.edges))
 end)
 
-case("loading defines FaeGuidance and refuses non-guidance values", function()
-    expectEqual(FaeGuidance, Guidance, "global")
+case("loading defines BullShiftGuidance and refuses non-guidance values", function()
+    expectEqual(BullShiftGuidance, Guidance, "global")
     local graph, index = straightCorridor()
     local otherGraph = assert(Roads.new("map-2"))
     for _, bad in ipairs({ 42, "bad", {} }) do -- bound: three non-graph values

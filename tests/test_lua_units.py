@@ -8,7 +8,7 @@ import unittest
 
 import lua_spec
 
-UNITS = lua_spec.ROOT / "lua" / "fae" / "Units.lua"
+UNITS = lua_spec.ROOT / "lua" / "bullshift" / "Units.lua"
 
 # Each mutant plants one defect in Units.lua the spec must catch: (name, original text, replacement).
 # The first five plant a wrong unit.

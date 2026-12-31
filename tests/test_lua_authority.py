@@ -8,8 +8,8 @@ import unittest
 
 import lua_spec
 
-CLOCKS = lua_spec.ROOT / "lua" / "fae" / "Clocks.lua"
-AUTHORITY = lua_spec.ROOT / "lua" / "fae" / "Authority.lua"
+CLOCKS = lua_spec.ROOT / "lua" / "bullshift" / "Clocks.lua"
+AUTHORITY = lua_spec.ROOT / "lua" / "bullshift" / "Authority.lua"
 
 # Each mutant plants one defect in Authority.lua the spec must catch: (name, original text, replacement).
 AUTHORITY_MUTANTS = (

@@ -73,11 +73,11 @@ EXPECTED_SUFFIXLESS_TEXT = (
     ".windsurfrules",
     "LICENSE",
     "Makefile",
-    "handoff/evidence/recent/FAE-v0.43-delta/SHA256SUMS",
-    "handoff/evidence/recent/FAE-v0.44-delta/SHA256SUMS",
-    "handoff/evidence/recent/FAE-v0.45-delta/SHA256SUMS",
-    "handoff/evidence/recent/FAE-v0.46-delta/SHA256SUMS",
-    "handoff/evidence/recent/FAE-v0.47-delta/SHA256SUMS",
+    "handoff/evidence/recent/BullShift-v0.43-delta/SHA256SUMS",
+    "handoff/evidence/recent/BullShift-v0.44-delta/SHA256SUMS",
+    "handoff/evidence/recent/BullShift-v0.45-delta/SHA256SUMS",
+    "handoff/evidence/recent/BullShift-v0.46-delta/SHA256SUMS",
+    "handoff/evidence/recent/BullShift-v0.47-delta/SHA256SUMS",
 )
 
 
@@ -316,11 +316,11 @@ class SemgrepScopeTests(unittest.TestCase):
     def test_setup_clears_every_import_setting_and_cleanup_restores_them(self) -> None:
         """Every setting in IMPORT_SETTINGS is removed for the case, restored on cleanup, and bounded."""
         planted = {name: f"planted-{name}" for name in IMPORT_SETTINGS}
-        with mock.patch.dict(os.environ, {**planted, "FAE_KEEP_VAR": "kept"}):
+        with mock.patch.dict(os.environ, {**planted, "BULLSHIFT_KEEP_VAR": "kept"}):
             probe = unittest.FunctionTestCase(lambda: None)
             scope_helpers.clear_import_settings(probe, IMPORT_SETTINGS)
             self.assertEqual(set(IMPORT_SETTINGS) & set(os.environ), set())
-            self.assertEqual(os.environ["FAE_KEEP_VAR"], "kept")
+            self.assertEqual(os.environ["BULLSHIFT_KEEP_VAR"], "kept")
             probe.doCleanups()
             self.assertEqual({name: os.environ[name] for name in IMPORT_SETTINGS}, planted)
         over_limit = tuple(f"V_{idx}" for idx in range(scope_helpers.MAX_SETTINGS + 1))
@@ -502,19 +502,19 @@ class SemgrepScopeTests(unittest.TestCase):
             actions_rules = root / "yaml" / "github-actions"
             python_rules.mkdir()
             actions_rules.mkdir(parents=True)
-            setting = {"FAE_SEMGREP_RULES": temp}
+            setting = {"BULLSHIFT_SEMGREP_RULES": temp}
             with mock.patch.object(os.environ, "get", setting.get):
                 self.assertEqual(self.semgrep_rules_dir(), root.resolve())
 
     def test_unset_or_empty_rules_setting_is_only_optional_outside_ci(self) -> None:
         """An unset or empty rules setting skips locally and fails in CI."""
-        message = "Set FAE_SEMGREP_RULES to the pinned Semgrep rules directory"
+        message = "Set BULLSHIFT_SEMGREP_RULES to the pinned Semgrep rules directory"
         # There are two cases without a configured path.
-        for setting in ({}, {"FAE_SEMGREP_RULES": ""}):
+        for setting in ({}, {"BULLSHIFT_SEMGREP_RULES": ""}):
             with self.subTest(setting=setting), mock.patch.object(os.environ, "get", setting.get):
                 with self.assertRaisesRegex(unittest.SkipTest, message):
                     self.semgrep_rules_dir()
-                with mock.patch.object(os.environ, "get", dict(setting, FAE_REQUIRE_SEMGREP="1").get):
+                with mock.patch.object(os.environ, "get", dict(setting, BULLSHIFT_REQUIRE_SEMGREP="1").get):
                     with self.assertRaises((AssertionError, unittest.SkipTest)) as raised:
                         self.semgrep_rules_dir()
                     self.assertEqual((type(raised.exception), str(raised.exception)), (AssertionError, message))
@@ -527,10 +527,10 @@ class SemgrepScopeTests(unittest.TestCase):
             actions_only = root / "actions-only"
             (python_only / "python").mkdir(parents=True)
             (actions_only / "yaml" / "github-actions").mkdir(parents=True)
-            directory_fault = "FAE_SEMGREP_RULES must contain the python and yaml/github-actions directories"
+            directory_fault = "BULLSHIFT_SEMGREP_RULES must contain the python and yaml/github-actions directories"
             # There are three invalid configured roots.
             for value in (root / "missing", python_only, actions_only):
-                setting = {"FAE_SEMGREP_RULES": str(value), "FAE_REQUIRE_SEMGREP": "0"}
+                setting = {"BULLSHIFT_SEMGREP_RULES": str(value), "BULLSHIFT_REQUIRE_SEMGREP": "0"}
                 with self.subTest(value=value), mock.patch.object(os.environ, "get", setting.get):
                     with self.assertRaises((AssertionError, unittest.SkipTest)) as raised:
                         self.semgrep_rules_dir()
@@ -567,10 +567,10 @@ class SemgrepScopeTests(unittest.TestCase):
     def test_missing_scanner_is_only_optional_outside_ci(self) -> None:
         """A missing dependency raises a skip locally and fails explicitly in CI."""
         reason = "Semgrep executable is missing"
-        with mock.patch.dict(os.environ, {"FAE_REQUIRE_SEMGREP": "0"}):
+        with mock.patch.dict(os.environ, {"BULLSHIFT_REQUIRE_SEMGREP": "0"}):
             with self.assertRaises(unittest.SkipTest) as skipped:
                 self.missing_semgrep(reason)
-        with mock.patch.dict(os.environ, {"FAE_REQUIRE_SEMGREP": "1"}):
+        with mock.patch.dict(os.environ, {"BULLSHIFT_REQUIRE_SEMGREP": "1"}):
             with self.assertRaises(AssertionError) as failed:
                 self.missing_semgrep(reason)
         self.assertEqual(str(skipped.exception), reason)
@@ -657,7 +657,7 @@ class SemgrepScopeTests(unittest.TestCase):
             )
             stub.chmod(0o755)
             runtime = {"PATH": temp, "HOME": temp, "LANG": "C", "LC_ALL": "C", "TMPDIR": temp, "NO_COLOR": "1"}
-            with mock.patch.dict(os.environ, dict(runtime, GIT_DIR="unwanted", FAE_EXTRA="unwanted")):
+            with mock.patch.dict(os.environ, dict(runtime, GIT_DIR="unwanted", BULLSHIFT_EXTRA="unwanted")):
                 with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV):
                     with mock.patch.object(scan, "checkout_paths", return_value=({"p.py"}, [])):
                         with contextlib.redirect_stdout(io.StringIO()):
@@ -668,7 +668,7 @@ class SemgrepScopeTests(unittest.TestCase):
     def test_install_step_uses_isolated_python(self) -> None:
         """The venv, pip install, pip list and child pip check all use Python isolated mode."""
         step = install_step()
-        self.assertIn('python3 -I -m venv "$RUNNER_TEMP/fae-semgrep"', step)
+        self.assertIn('python3 -I -m venv "$RUNNER_TEMP/bullshift-semgrep"', step)
         self.assertIn('"$venv_python" -I -m pip install', step)
         self.assertIn(
             '[sys.argv[1], "-I", "-m", "pip", "list", "--format=json", "--disable-pip-version-check"]',
@@ -1471,13 +1471,13 @@ class SemgrepScopeTests(unittest.TestCase):
 
     def semgrep_rules_dir(self) -> pathlib.Path:
         """Require both pinned directories when a rules path is configured."""
-        configured = os.getenv("FAE_SEMGREP_RULES")
+        configured = os.getenv("BULLSHIFT_SEMGREP_RULES")
         if not configured:
-            self.missing_semgrep("Set FAE_SEMGREP_RULES to the pinned Semgrep rules directory")
+            self.missing_semgrep("Set BULLSHIFT_SEMGREP_RULES to the pinned Semgrep rules directory")
         rules_dir = pathlib.Path(configured).resolve()
         # RULE_DIRS contains two pinned config directories.
         if not all((rules_dir / directory).is_dir() for directory in scan.RULE_DIRS):
-            self.fail("FAE_SEMGREP_RULES must contain the python and yaml/github-actions directories")
+            self.fail("BULLSHIFT_SEMGREP_RULES must contain the python and yaml/github-actions directories")
         return rules_dir
 
     def live_semgrep(self) -> tuple[str, pathlib.Path]:
@@ -1510,6 +1510,6 @@ class SemgrepScopeTests(unittest.TestCase):
 
     def missing_semgrep(self, reason: str) -> NoReturn:
         """Require the scanner in CI and give a skip reason on an incomplete local setup."""
-        if os.environ.get("FAE_REQUIRE_SEMGREP") == "1":
+        if os.environ.get("BULLSHIFT_REQUIRE_SEMGREP") == "1":
             self.fail(reason)
         self.skipTest(reason)

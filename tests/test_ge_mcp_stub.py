@@ -11,7 +11,7 @@ Skipped when the checkout or the venv is absent
 (``python3 -I tools/ge_mcp/fetch.py`` makes both).
 
 Positive: clean listing and an answered ping. Negative: an unset
-FAE_GE_APPDATA stops the launcher; an off-list tool never reaches the
+BULLSHIFT_GE_APPDATA stops the launcher; an off-list tool never reaches the
 mailbox. Boundary: the call deadline starts after listing, and the probe
 also has a separate whole-session deadline.
 """
@@ -130,8 +130,8 @@ class StubReplay(unittest.TestCase):
 
     def editor_environment(self, appdata: str | None = None) -> dict[str, str]:
         """Set the synthetic AppData path without reading outside the fixture."""
-        env = {key: value for key, value in os.environ.items() if not key.startswith(("FAE_GE_", "GE_"))}
-        env["FAE_GE_APPDATA"] = str(self.box) if appdata is None else appdata
+        env = {key: value for key, value in os.environ.items() if not key.startswith(("BULLSHIFT_GE_", "GE_"))}
+        env["BULLSHIFT_GE_APPDATA"] = str(self.box) if appdata is None else appdata
         return env
 
     def test_listing_and_ping_through_stub(self) -> None:
@@ -160,7 +160,7 @@ class StubReplay(unittest.TestCase):
             with self.subTest(name=name):
                 rc, report, err = self.probe("--call", name, "--args", '{"code": "return 1"}')
                 self.assertEqual((rc, report), (2, None))
-                self.assertIn("not on the fae allow-list", err)
+                self.assertIn("not on the bullshift allow-list", err)
         self.assertEqual(self.seen, [])
 
     def test_unanswered_mailbox_ends_on_deadline(self) -> None:
@@ -208,7 +208,7 @@ class StubReplay(unittest.TestCase):
             self.fail("launcher did not reply on request 3 within its ping deadline")
         self.assertEqual(reply["content"], [{
             "type": "text",
-            "text": "fae launcher tool ping_editor: upstream reported an error (details withheld)",
+            "text": "bullshift launcher tool ping_editor: upstream reported an error (details withheld)",
         }])
         self.assertEqual(reply["isError"], False)
 
@@ -364,7 +364,7 @@ class StubReplay(unittest.TestCase):
             await stop_launcher(process, preserve_error=True)
             raise
         self.assertIn("WARNING mcp.server.lowlevel.server: message withheld\n", stderr.decode())
-        self.assertEqual(result["content"][0]["text"], "fae launcher: unknown tool")
+        self.assertEqual(result["content"][0]["text"], "bullshift launcher: unknown tool")
         for output in (result["content"][0]["text"], stderr.decode()):
             self.assertNotIn(str(home), output)
             self.assertNotIn(steam, output)
@@ -391,7 +391,7 @@ class StubLauncherCleanupTests(unittest.TestCase):
             replay.editor_environment = mock.Mock(return_value={})
             replay._write_rpc = mock.AsyncMock()
             replay._read_rpc = mock.AsyncMock(side_effect=[{}, {
-                "isError": True, "content": [{"text": "fae launcher: unknown tool"}],
+                "isError": True, "content": [{"text": "bullshift launcher: unknown tool"}],
             }])
             process = mock.Mock(returncode=0)
             process.communicate = mock.AsyncMock(side_effect=[

@@ -101,7 +101,7 @@ def _finite_float(raw: str) -> float:
 def parse_call(name: str, args_json: str, allow: Iterable[str]) -> dict:
     """Refuse a tool off the allow-list, non-finite numbers or deep nesting; decode ``args_json`` to a JSON object."""
     if name not in set(allow):
-        raise ProbeError("requested tool is not on the fae allow-list")
+        raise ProbeError("requested tool is not on the bullshift allow-list")
     try:
         arguments = json.loads(args_json, parse_constant=_reject_constant, parse_float=_finite_float)
     except RecursionError as exc:

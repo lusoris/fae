@@ -34,7 +34,7 @@ DISABLED_ALLOW_RULES = (
     "dist-info", "tests", "examples", "vendor", "usr-dirs", "locale-dir", "markdown",
     "node.js", "golang", "python", "rubygems", "wordpress", "anaconda-log",
 )
-SECRET_CONFIG_NAME = "fae-trivy-secret.yaml"
+SECRET_CONFIG_NAME = "bullshift-trivy-secret.yaml"
 PIP_LOCK_NAMES = ("requirements-test.txt",)
 PIP_LOCK_OPTIONS = ("--requirement", "--constraint")
 PIP_SCRIPT_OPTION = "--requirements-from-script"
@@ -75,8 +75,8 @@ TRIVY_ERROR_LOG = re.compile(
 URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s?#]*@")
 TRIVY_LOG_LINES = 5
 TRIVY_LOG_WIDTH = 300
-BINARY_PATHS = ("handoff/registries/research.sqlite3", "mod/icon_fae.dds")
-COVERAGE_RULE = "fae-coverage"
+BINARY_PATHS = ("handoff/registries/research.sqlite3", "mod/icon_bullshift.dds")
+COVERAGE_RULE = "bullshift-coverage"
 MIN_SECRET_BYTES = 10
 MAX_FAULT_LINES = 50
 TRIVY_TIMEOUT = 120
@@ -551,9 +551,9 @@ def main(root: Path | None = None, *, scanners: str = "vuln,secret", git_env: di
     """Reject inherited overrides before using the configured cache and scanner."""
     if not trivy_environment_ok(os.environ):
         return 1
-    cache = os.environ.get("FAE_TRIVY_CACHE")
+    cache = os.environ.get("BULLSHIFT_TRIVY_CACHE")
     if not cache:
-        error("FAE_TRIVY_CACHE must name a cache directory")
+        error("BULLSHIFT_TRIVY_CACHE must name a cache directory")
         return 1
     try:
         return scan_checkout(root or Path.cwd(), Path(cache).resolve(), scanners, git_env)

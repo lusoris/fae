@@ -13,3 +13,9 @@ path = ["**"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Lusoris"
 SPDX-License-Identifier = "EUPL-1.2"
+
+[[annotations]]
+path = ["mod/icon_bullshift.dds", "docs/assets/bullshift/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Lusoris"
+SPDX-License-Identifier = "LicenseRef-BullShift-Brand"

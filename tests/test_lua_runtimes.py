@@ -1,18 +1,18 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Check FAE_LUA_REQUIRED runtime selection, the Lua CI workflow and ruleset, and Lua spec class bases.
+"""Check BULLSHIFT_LUA_REQUIRED runtime selection, the Lua CI workflow and ruleset, and Lua spec class bases.
 
-LuaRuntimeTests check FAE_LUA_REQUIRED="1" against unset and seven non-"1" strings in Lua54SpecCase, plus
+LuaRuntimeTests check BULLSHIFT_LUA_REQUIRED="1" against unset and seven non-"1" strings in Lua54SpecCase, plus
 isolated test_lua_units.py discovery with lua5.4 hidden from PATH.
 LuaMutantTests check parallel planted-defect runs with a stand-in for Lua.
-CiRuleTests check the main ruleset entry for the lua job, Make dry-run FAE_LUA_REQUIRED forwarding,
+CiRuleTests check the main ruleset entry for the lua job, Make dry-run BULLSHIFT_LUA_REQUIRED forwarding,
 import-free active_pins extraction, parsed jobs.lua.steps verification and fault checks on
 .github/workflows/lua.yml (including child-process import with a bad workflow pin), parsed
-.github/workflows/lua.yml against tests/fixtures/lua_workflow.json (including FAE_SCOPE_BASE, rotated
+.github/workflows/lua.yml against tests/fixtures/lua_workflow.json (including BULLSHIFT_SCOPE_BASE, rotated
 40-lowercase-hex checkout and LuaJIT commits, planted edits, type/key/NaN/bound checks, and duplicate JSON
 key refusal), Trivy pip lock resolution, independent LUA_SHA256 and ACTIONLINT_SHA256 step checks, and
 AST checks of spec classes in tests/test_lua_*.py.
-WrapperLuaRequiredTests check WrapperLua in tests/test_ge_mcp_editor.py for FAE_LUA_REQUIRED in ("1", None, "0").
+WrapperLuaRequiredTests check WrapperLua in tests/test_ge_mcp_editor.py for BULLSHIFT_LUA_REQUIRED in ("1", None, "0").
 """
 
 from __future__ import annotations
@@ -194,7 +194,7 @@ LUA51_SPEC_CLASSES = (
     "HelperDriverSpecTest",
     "SharedAddSpecTest",
     "SharedBoardSpecTest",
-    "FaeModSpecTest",
+    "BullShiftModSpecTest",
     "BoardViewSpecTest",
     "BoardSaveSpecTest",
     "BoardDialogSpecTest",
@@ -208,7 +208,7 @@ _ENTER_VENV = '          python3 -m venv "$RUNNER_TEMP/test"\n'
 _FETCH_DEPTH = "          fetch-depth: 0\n"
 _READY_LINE = f"        if: {ON_READY}\n"
 _DRAFT_SUMMARY = '          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"\n'
-_SCOPE_BASE_LINE = "          FAE_SCOPE_BASE: ${{ github.base_ref || github.event.merge_group.base_ref }}\n"
+_SCOPE_BASE_LINE = "          BULLSHIFT_SCOPE_BASE: ${{ github.base_ref || github.event.merge_group.base_ref }}\n"
 STATIC_WORKFLOW_EDITS: tuple[tuple[str, str, list[str]], ...] = (
     (_STRICT_BUILD, _STRICT_BUILD.replace("bin=", "set +e\n          bin="), ["jobs.lua.steps[5].run"]),
     (_STRICT_BUILD, "          bin=", ["jobs.lua.steps[5].run"]),
@@ -283,9 +283,9 @@ STATIC_WORKFLOW_EDITS: tuple[tuple[str, str, list[str]], ...] = (
         ["on.pull_request.types[4]"],
     ),
     (_FETCH_DEPTH, "          fetch-depth: false\n", ["jobs.lua.steps[1].with.fetch-depth"]),
-    ("          FAE_LUA_REQUIRED: '1'\n", "          FAE_LUA_REQUIRED: 1\n",
-     ["jobs.lua.steps[7].env.FAE_LUA_REQUIRED"]),
-    (_SCOPE_BASE_LINE, "          FAE_SCOPE_BASE: main\n", ["jobs.lua.steps[7].env.FAE_SCOPE_BASE"]),
+    ("          BULLSHIFT_LUA_REQUIRED: '1'\n", "          BULLSHIFT_LUA_REQUIRED: 1\n",
+     ["jobs.lua.steps[7].env.BULLSHIFT_LUA_REQUIRED"]),
+    (_SCOPE_BASE_LINE, "          BULLSHIFT_SCOPE_BASE: main\n", ["jobs.lua.steps[7].env.BULLSHIFT_SCOPE_BASE"]),
 )
 
 
@@ -389,7 +389,7 @@ def run_checks(present: tuple[str, ...], value: str | None) -> tuple[unittest.Te
         Dummy("test_lua54_spec_and_mutants"),
     )
     found = {name: f"/bin/{name}" for name in present}
-    environment = {} if value is None else {"FAE_LUA_REQUIRED": value}
+    environment = {} if value is None else {"BULLSHIFT_LUA_REQUIRED": value}
     result = unittest.TestResult()
     with (
         mock.patch.object(lua_spec, "os", environ=environment),
@@ -537,7 +537,7 @@ class LuaRuntimeTests(unittest.TestCase):
                 self.assertEqual(len(result.failures), 1)
                 message = result.failures[0][1].splitlines()[-1]
                 self.assertIn(missing, message)
-                self.assertIn("FAE_LUA_REQUIRED=1", message)
+                self.assertIn("BULLSHIFT_LUA_REQUIRED=1", message)
                 self.assertEqual(runs, list(present))
 
     def test_required_without_lua_fails_every_runtime_check(self) -> None:
@@ -550,7 +550,7 @@ class LuaRuntimeTests(unittest.TestCase):
         for case, trace in result.failures:
             names = ("lua5.4",) if case.id().endswith("test_lua54_spec_and_mutants") else ("lua5.1", "luajit")
             message = trace.splitlines()[-1]
-            for name in (*names, "FAE_LUA_REQUIRED=1"):
+            for name in (*names, "BULLSHIFT_LUA_REQUIRED=1"):
                 self.assertIn(name, message)
 
     def test_optional_keeps_skip_reasons(self) -> None:
@@ -569,7 +569,7 @@ class LuaRuntimeTests(unittest.TestCase):
                     self.assertEqual(mutant_runs, list(present))
 
     def test_units_with_lua54_hidden(self) -> None:
-        """Only FAE_LUA_REQUIRED=1 makes a missing fixture runtime or hidden lua5.4 fail instead of skip."""
+        """Only BULLSHIFT_LUA_REQUIRED=1 makes a missing fixture runtime or hidden lua5.4 fail instead of skip."""
         with tempfile.TemporaryDirectory() as folder:
             missing = []
             for name in ("lua5.1", "luajit"):
@@ -585,9 +585,9 @@ class LuaRuntimeTests(unittest.TestCase):
                 with self.subTest(required=required):
                     env = dict(os.environ, PATH=folder)
                     if required:
-                        env["FAE_LUA_REQUIRED"] = "1"
+                        env["BULLSHIFT_LUA_REQUIRED"] = "1"
                     else:
-                        env.pop("FAE_LUA_REQUIRED", None)
+                        env.pop("BULLSHIFT_LUA_REQUIRED", None)
                     result = subprocess.run(
                         command, cwd=lua_spec.ROOT, env=env, capture_output=True, text=True,
                         timeout=lua_spec.RUN_SECONDS, check=False,
@@ -596,7 +596,7 @@ class LuaRuntimeTests(unittest.TestCase):
                     if required:
                         self.assertNotEqual(result.returncode, 0, output)
                         self.assertIn("lua5.4", output)
-                        self.assertIn("FAE_LUA_REQUIRED=1", output)
+                        self.assertIn("BULLSHIFT_LUA_REQUIRED=1", output)
                     else:
                         self.assertEqual(result.returncode, 0, output)
                         self.assertIn("OK (skipped=1)", output)
@@ -868,23 +868,23 @@ class CiRuleTests(unittest.TestCase):
 
     @unittest.skipIf(shutil.which("make") is None, "make is not installed")
     def test_make_targets_pass_required(self) -> None:
-        """make -n test and make -n verify-all pass FAE_LUA_REQUIRED="1" when unset; make -n test forwards "0"."""
+        """make -n test and make -n verify-all pass BULLSHIFT_LUA_REQUIRED="1" when unset; make -n test forwards "0"."""
         base = {key: value for key, value in os.environ.items()  # bound: inherited environment variables
-                if key not in ("FAE_LUA_REQUIRED", "MAKEFLAGS", "MAKELEVEL")}
-        cases = (("test", "1", base), ("verify-all", "1", base), ("test", "0", dict(base, FAE_LUA_REQUIRED="0")))
+                if key not in ("BULLSHIFT_LUA_REQUIRED", "MAKEFLAGS", "MAKELEVEL")}
+        cases = (("test", "1", base), ("verify-all", "1", base), ("test", "0", dict(base, BULLSHIFT_LUA_REQUIRED="0")))
         for target, value, env in cases:  # bound: three cases
             with self.subTest(target=target, value=value):
                 result = subprocess.run(["make", "-n", target], cwd=ROOT, env=env, capture_output=True,
                                         text=True, timeout=60, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f'FAE_LUA_REQUIRED="{value}" python3 -I -m', result.stdout)
+                self.assertIn(f'BULLSHIFT_LUA_REQUIRED="{value}" python3 -I -m', result.stdout)
 
     def test_workflow_equals_reviewed_copy(self) -> None:
         """Parsed .github/workflows/lua.yml has no differences against tests/fixtures/lua_workflow.json."""
         self.assertEqual(workflow_differences(workflow(), reviewed_workflow()), [])
 
     def test_workflow_pip_locks_resolve_in_checkout(self) -> None:
-        """Trivy resolves both pip locks to tracked paths and rejects both under a planted fae directory."""
+        """Trivy resolves both pip locks to tracked paths and rejects both under a planted bullshift directory."""
         scan = tool_loader.load_tool("tools/trivy_scan/scan.py")
         consumer = WORKFLOW.relative_to(ROOT).as_posix()
         locks = {"requirements-test.txt", ".config/reuse/requirements.txt"}
@@ -895,8 +895,8 @@ class CiRuleTests(unittest.TestCase):
 
         text = WORKFLOW.read_text(encoding="utf-8")
         install = "      - name: Install test dependencies\n"
-        planted = text.replace(_FETCH_DEPTH, _FETCH_DEPTH + "          path: fae\n", 1)
-        planted = planted.replace(install, install + "        working-directory: fae\n", 1)
+        planted = text.replace(_FETCH_DEPTH, _FETCH_DEPTH + "          path: bullshift\n", 1)
+        planted = planted.replace(install, install + "        working-directory: bullshift\n", 1)
         self.assertEqual(
             workflow_differences(load_unique_yaml(planted), workflow()),
             ["jobs.lua.steps[1].with.path", "jobs.lua.steps[2].working-directory"],
@@ -908,7 +908,7 @@ class CiRuleTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertFalse(scan.consumer_locks_ok(root, tracked, locks))
             for lock in locks:  # bound: two pip locks
-                self.assertIn(f"pip lock 'fae/{lock}' must be tracked and reported as a pip target", output.getvalue())
+                self.assertIn(f"pip lock 'bullshift/{lock}' must be tracked and reported as a pip target", output.getvalue())
 
     def test_active_pins_reads_moved_pins_and_refuses_faults(self) -> None:
         """active_pins reads live and moved workflow pins, refuses each planted pin fault, and bounds line count."""
@@ -1156,7 +1156,7 @@ class CiRuleTests(unittest.TestCase):
 
 
 class WrapperLuaRequiredTests(unittest.TestCase):
-    """The wrapper behaviour tests of tests/test_ge_mcp_editor.py fail without Lua 5.1 only for FAE_LUA_REQUIRED=1."""
+    """The wrapper behaviour tests of tests/test_ge_mcp_editor.py fail without Lua 5.1 only for BULLSHIFT_LUA_REQUIRED=1."""
 
     def test_wrapper_without_lua_follows_required(self) -> None:
         """With no lua5.1 or luajit, a wrapper test fails naming the variable when it is 1 and skips otherwise."""
@@ -1166,7 +1166,7 @@ class WrapperLuaRequiredTests(unittest.TestCase):
             from tests import test_ge_mcp_editor as editor_tests  # type: ignore[no-redef]
         for value in ("1", None, "0"):  # bound: three values
             with self.subTest(value=value):
-                environment = {} if value is None else {"FAE_LUA_REQUIRED": value}
+                environment = {} if value is None else {"BULLSHIFT_LUA_REQUIRED": value}
                 result = unittest.TestResult()
                 case = editor_tests.WrapperLua("test_waits_for_hooks_then_arms_on_each_open")
                 with (
@@ -1177,7 +1177,7 @@ class WrapperLuaRequiredTests(unittest.TestCase):
                 self.assertEqual(result.errors, [])
                 if value == "1":
                     self.assertEqual(len(result.failures), 1)
-                    self.assertIn("FAE_LUA_REQUIRED=1", result.failures[0][1])
+                    self.assertIn("BULLSHIFT_LUA_REQUIRED=1", result.failures[0][1])
                     self.assertEqual(result.skipped, [])
                 else:
                     self.assertEqual(result.failures, [])

@@ -86,9 +86,9 @@ only the `include` sequence. Its rows allow string `language` and
 allow string `build-mode`, `category`, `languages`, `path`, `python-version`,
 `ref` and `repository`, integer `fetch-depth` and boolean
 `allow-unsafe-pr-checkout` and `persist-credentials`. Step environment keys
-allow string `ARCHIVE_SHA256`, `FAE_LUA_REQUIRED`, `FAE_REQUIRE_GITLEAKS`,
-`FAE_REQUIRE_SEMGREP`, `FAE_REQUIRE_TRIVY`, `FAE_SCOPE_BASE`,
-`FAE_SECRET_SCAN_ROOT`, `FAE_TRIVY_CACHE`, `MESSAGE`, `RULES_COMMIT`,
+allow string `ARCHIVE_SHA256`, `BULLSHIFT_LUA_REQUIRED`, `BULLSHIFT_REQUIRE_GITLEAKS`,
+`BULLSHIFT_REQUIRE_SEMGREP`, `BULLSHIFT_REQUIRE_TRIVY`, `BULLSHIFT_SCOPE_BASE`,
+`BULLSHIFT_SECRET_SCAN_ROOT`, `BULLSHIFT_TRIVY_CACHE`, `MESSAGE`, `RULES_COMMIT`,
 `RULES_SHA256`, `SCAN_REFS`, `SITE_REVISION` and `TITLE`. In a required
 workflow, a sibling job whose rendered name matches no required check also
 allows job string `if`, string or string-sequence `needs`, mapped `outputs`
@@ -929,9 +929,9 @@ _STEP_KEYS: dict[str, _Schema] = {
         "repository": _STRING,
     }),
     "env": _Schema((dict,), keys={
-        "ARCHIVE_SHA256": _STRING, "FAE_LUA_REQUIRED": _STRING, "FAE_REQUIRE_GITLEAKS": _STRING,
-        "FAE_REQUIRE_SEMGREP": _STRING, "FAE_REQUIRE_TRIVY": _STRING, "FAE_SCOPE_BASE": _STRING,
-        "FAE_SECRET_SCAN_ROOT": _STRING, "FAE_TRIVY_CACHE": _STRING,
+        "ARCHIVE_SHA256": _STRING, "BULLSHIFT_LUA_REQUIRED": _STRING, "BULLSHIFT_REQUIRE_GITLEAKS": _STRING,
+        "BULLSHIFT_REQUIRE_SEMGREP": _STRING, "BULLSHIFT_REQUIRE_TRIVY": _STRING, "BULLSHIFT_SCOPE_BASE": _STRING,
+        "BULLSHIFT_SECRET_SCAN_ROOT": _STRING, "BULLSHIFT_TRIVY_CACHE": _STRING,
         "MESSAGE": _STRING, "RULES_COMMIT": _STRING, "RULES_SHA256": _STRING, "SCAN_REFS": _STRING,
         "TITLE": _STRING, "SITE_REVISION": _STRING,
     }),
@@ -1617,13 +1617,13 @@ jobs:
       - run: echo scan
         working-directory: data
         env:
-          FAE_SECRET_SCAN_ROOT: data
-          FAE_TRIVY_CACHE: cache
+          BULLSHIFT_SECRET_SCAN_ROOT: data
+          BULLSHIFT_TRIVY_CACHE: cache
           SCAN_REFS: main
           RULES_COMMIT: c
           RULES_SHA256: d
-          FAE_REQUIRE_SEMGREP: '1'
-          FAE_REQUIRE_TRIVY: '1'
+          BULLSHIFT_REQUIRE_SEMGREP: '1'
+          BULLSHIFT_REQUIRE_TRIVY: '1'
 """
 
 
@@ -1793,14 +1793,14 @@ class RequiredTriggerTest(unittest.TestCase):
 
     def test_lua_required_environment_scope_and_type(self) -> None:
         """Check the live Lua workflow and refuse job env and integer step flags."""
-        job = FIXTURE_JOB | {"env": {"FAE_LUA_REQUIRED": "1"}}
+        job = FIXTURE_JOB | {"env": {"BULLSHIFT_LUA_REQUIRED": "1"}}
         self.assertEqual(_schema_walk_faults(_workflow_source(jobs={"lua": job})), [
             f"fixture.yml:1: jobs.lua.env: key is {OUTSIDE_ALLOW_LIST}",
         ])
-        step = {"run": "make test", "env": {"FAE_LUA_REQUIRED": 1}}
+        step = {"run": "make test", "env": {"BULLSHIFT_LUA_REQUIRED": 1}}
         job = FIXTURE_JOB | {"steps": [step]}
         self.assertEqual(_schema_walk_faults(_workflow_source(jobs={"lua": job})), [
-            f"fixture.yml:1: jobs.lua.steps[0].env.FAE_LUA_REQUIRED: integer is {OUTSIDE_ALLOW_LIST}; "
+            f"fixture.yml:1: jobs.lua.steps[0].env.BULLSHIFT_LUA_REQUIRED: integer is {OUTSIDE_ALLOW_LIST}; "
             "the schema lists string",
         ])
         self.assertEqual(_schema_walk_faults(_read_workflow_text(WORKFLOWS / "lua.yml"), "lua.yml"), [])
@@ -1925,10 +1925,10 @@ class RequiredTriggerTest(unittest.TestCase):
         env = self._pages_git_env()
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp).resolve()
-            repo = root / "fae"
+            repo = root / "bullshift"
             old, new = self._init_pages_repo(repo, env, "main")
             out = root / "output"
-            env.update(GITHUB_OUTPUT=str(out), GITHUB_SERVER_URL=root.as_uri(), GITHUB_REPOSITORY="fae")
+            env.update(GITHUB_OUTPUT=str(out), GITHUB_SERVER_URL=root.as_uri(), GITHUB_REPOSITORY="bullshift")
             for changed in (False, True):
                 work = root / str(changed)
                 for args in (["clone", "-q", str(repo), str(work)], ["-C", str(work), "switch", "--detach", old]):
@@ -2172,16 +2172,16 @@ class RequiredTriggerTest(unittest.TestCase):
         git_env = self._pages_git_env()
         with tempfile.TemporaryDirectory() as tmp:
             parent = pathlib.Path(tmp).resolve()
-            older_sha, head_sha = self._init_pages_repo(parent / "owner" / "fae", git_env, "main")
+            older_sha, head_sha = self._init_pages_repo(parent / "owner" / "bullshift", git_env, "main")
             self._init_pages_repo(parent / "owner" / "no-main", git_env, "other")
-            for repo in ("fae", "no-main"):
+            for repo in ("bullshift", "no-main"):
                 subprocess.run(
                     ["git", "branch", "a/refs/heads/main", "HEAD~1"],
                     cwd=parent / "owner" / repo, env=git_env, check=True, timeout=30, capture_output=True,
                 )
             cases = (
-                ("head", "owner/fae", head_sha, True, "current=true\n", False),
-                ("older", "owner/fae", older_sha, True, "current=false\n", True),
+                ("head", "owner/bullshift", head_sha, True, "current=true\n", False),
+                ("older", "owner/bullshift", older_sha, True, "current=false\n", True),
                 ("missing_repo", "owner/missing", head_sha, False, "", False),
                 ("missing_main", "owner/no-main", head_sha, False, "", False),
             )

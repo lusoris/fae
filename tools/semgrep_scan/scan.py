@@ -55,11 +55,11 @@ REVIEWED_SUFFIXLESS_TEXT = (
     ".windsurfrules",
     "LICENSE",
     "Makefile",
-    "handoff/evidence/recent/FAE-v0.43-delta/SHA256SUMS",
-    "handoff/evidence/recent/FAE-v0.44-delta/SHA256SUMS",
-    "handoff/evidence/recent/FAE-v0.45-delta/SHA256SUMS",
-    "handoff/evidence/recent/FAE-v0.46-delta/SHA256SUMS",
-    "handoff/evidence/recent/FAE-v0.47-delta/SHA256SUMS",
+    "handoff/evidence/recent/BullShift-v0.43-delta/SHA256SUMS",
+    "handoff/evidence/recent/BullShift-v0.44-delta/SHA256SUMS",
+    "handoff/evidence/recent/BullShift-v0.45-delta/SHA256SUMS",
+    "handoff/evidence/recent/BullShift-v0.46-delta/SHA256SUMS",
+    "handoff/evidence/recent/BullShift-v0.47-delta/SHA256SUMS",
 )
 
 
@@ -487,7 +487,7 @@ def scan_checkout(rules_dir: Path, entries: object, inline_entries: object, *, c
 def main() -> int:
     """Read the CI scan inputs and report any failure to verify the scan."""
     try:
-        rules_dir = Path(os.environ["FAE_SEMGREP_RULES"])
+        rules_dir = Path(os.environ["BULLSHIFT_SEMGREP_RULES"])
         entries = Path(".config/semgrep/exceptions.json")
         inline_entries = Path(".config/semgrep/inline-exceptions.json")
         return scan_checkout(rules_dir.resolve(), entries, inline_entries)

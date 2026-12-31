@@ -8,9 +8,9 @@ import unittest
 
 import lua_spec
 
-UNITS = lua_spec.ROOT / "lua" / "fae" / "Units.lua"
-ROADS = lua_spec.ROOT / "lua" / "fae" / "RoadGraph.lua"
-IMPORT = lua_spec.ROOT / "lua" / "fae" / "RoadImport.lua"
+UNITS = lua_spec.ROOT / "lua" / "bullshift" / "Units.lua"
+ROADS = lua_spec.ROOT / "lua" / "bullshift" / "RoadGraph.lua"
+IMPORT = lua_spec.ROOT / "lua" / "bullshift" / "RoadImport.lua"
 
 # Each mutant plants one defect in RoadImport.lua the spec must catch: (name, original text, replacement).
 IMPORT_MUTANTS = (

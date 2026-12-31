@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 import lua_spec
 
-LUA = lua_spec.ROOT / "lua" / "fae"
+LUA = lua_spec.ROOT / "lua" / "bullshift"
 DRIVE = LUA / "JobDrive.lua"
 
 # Each row names the defect, its anchor, its replacement and the case that must fail.
@@ -89,8 +89,8 @@ DEFECTS = (
     ),
     (
         "U-turn called a right turn",
-        'u_turn = "fae_drive_u_turn"',
-        'u_turn = "fae_drive_turn_right"',
+        'u_turn = "bullshift_drive_u_turn"',
+        'u_turn = "bullshift_drive_turn_right"',
         "a U-turn spells out the manoeuvre and distance in both languages",
     ),
     (
@@ -496,7 +496,7 @@ class JobDriveSpecTest(lua_spec.Lua54SpecCase):
         )
         for key, english, german in texts:  # bound: three guidance lines
             with self.subTest(key=key):
-                path = f"l10n/text[@name='fae_drive_{key}']"
+                path = f"l10n/text[@name='bullshift_drive_{key}']"
                 self.assertEqual(root.findtext(f"{path}/en"), english)
                 self.assertEqual(root.findtext(f"{path}/de"), german)
 

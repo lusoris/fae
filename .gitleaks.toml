@@ -3,7 +3,7 @@
 # Secret leak detection policy: the gitleaks defaults plus allow-list entries
 # that each excuse one known non-secret value in one file for one rule
 # (tests/test_secret_scope.py). Never a path-only or rule-only exclusion.
-title = "fae gitleaks policy"
+title = "bullshift gitleaks policy"
 
 [extend]
 useDefault = true

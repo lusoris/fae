@@ -69,10 +69,10 @@ class Message(Enum):
     WITHHELD = "diagnostic withheld"
     LOG_WITHHELD = "message withheld"
     STDERR_WITHHELD = "upstream stderr line withheld"
-    UPSTREAM_REPLY = "fae launcher tool {tool}: upstream reported {tag} (details withheld)"
-    UPSTREAM_UNTAGGED = "fae launcher tool {tool}: upstream reported an error (details withheld)"
-    TOOL_FAILURE = "fae launcher tool {tool}: {kind}"
-    UNKNOWN_TOOL = "fae launcher: unknown tool"
+    UPSTREAM_REPLY = "bullshift launcher tool {tool}: upstream reported {tag} (details withheld)"
+    UPSTREAM_UNTAGGED = "bullshift launcher tool {tool}: upstream reported an error (details withheld)"
+    TOOL_FAILURE = "bullshift launcher tool {tool}: {kind}"
+    UNKNOWN_TOOL = "bullshift launcher: unknown tool"
     LAUNCH_FAILURE = "ge-mcp launch: "
     PROBE_FAILURE = "ge-mcp probe: "
     FETCH_FAILURE = "ge-mcp fetch: "
@@ -105,17 +105,17 @@ class Message(Enum):
     STDIN_LIMIT = "ge-mcp launch: stdio input frame or pending queue exceeds its limit"
     STDIN_CLOSED = "ge-mcp launch: stdio input closed unexpectedly"
     REMOVE_CLONE = "cannot remove incomplete clone: {kind}"
-    SCENE_UNVERIFIED = "[ERR] fae launcher: open scene could not be verified before and after the read"
-    MOD_PATH = "[ERR] fae launcher: mod_ops reads fae-owned files inside the checkout only"
-    EVENTS_LIMIT = "[ERR] fae launcher: get_events limit must be an integer of 0 or more"
-    HISTORY_UNAVAILABLE = "[ERR] fae launcher: editor history withheld until a fae scene session is verified"
-    SHOT_BUSY = "[ERR] fae launcher: screenshot busy: "
-    SHOT_LOCK = "[ERR] fae launcher: cannot take the screenshot lock: {kind}"
-    BIND = "[ERR] fae launcher: cannot bind tool arguments: {kind}"
-    MOD_ACTIONS = "[ERR] fae launcher allows mod_ops actions: desc, validate, placeable_validate"
+    SCENE_UNVERIFIED = "[ERR] bullshift launcher: open scene could not be verified before and after the read"
+    MOD_PATH = "[ERR] bullshift launcher: mod_ops reads bullshift-owned files inside the checkout only"
+    EVENTS_LIMIT = "[ERR] bullshift launcher: get_events limit must be an integer of 0 or more"
+    HISTORY_UNAVAILABLE = "[ERR] bullshift launcher: editor history withheld until a bullshift scene session is verified"
+    SHOT_BUSY = "[ERR] bullshift launcher: screenshot busy: "
+    SHOT_LOCK = "[ERR] bullshift launcher: cannot take the screenshot lock: {kind}"
+    BIND = "[ERR] bullshift launcher: cannot bind tool arguments: {kind}"
+    MOD_ACTIONS = "[ERR] bullshift launcher allows mod_ops actions: desc, validate, placeable_validate"
     NO_PROMPTS = "This server serves no prompts"
     NO_RESOURCES = "This server serves no resources"
-    TOOL_BUSY = "fae launcher: tool admission is busy; retry after an outstanding call completes"
+    TOOL_BUSY = "bullshift launcher: tool admission is busy; retry after an outstanding call completes"
 
 
 class CheckedText(str):
@@ -221,7 +221,7 @@ def is_untagged_failure(head: str) -> bool:
 def is_tool_refusal(head: str) -> bool:
     """Recognize the launcher representation of an upstream tool refusal."""
     return re.fullmatch(
-        r"fae launcher tool [A-Za-z0-9_]{1,64}: upstream reported "
+        r"bullshift launcher tool [A-Za-z0-9_]{1,64}: upstream reported "
         r"(?:\[[A-Z]+\]|an error) \(details withheld\)", head.partition("\n")[0].strip(),
     ) is not None
 

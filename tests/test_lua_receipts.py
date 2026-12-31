@@ -8,7 +8,7 @@ import unittest
 
 import lua_spec
 
-RECEIPTS = lua_spec.ROOT / "lua" / "fae" / "Receipts.lua"
+RECEIPTS = lua_spec.ROOT / "lua" / "bullshift" / "Receipts.lua"
 
 # Each mutant plants one defect in Receipts.lua (name, original text, replacement).
 RECEIPTS_MUTANTS = (

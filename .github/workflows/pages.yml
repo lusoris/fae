@@ -79,7 +79,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          venv="$RUNNER_TEMP/fae-docs"
+          venv="$RUNNER_TEMP/bullshift-docs"
           python3 -I -m venv "$venv"
           "$venv/bin/python" -I -m pip install \
             --require-hashes --only-binary=:all: -r .config/docs/requirements.txt

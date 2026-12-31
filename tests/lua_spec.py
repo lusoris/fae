@@ -11,7 +11,7 @@ Use ``Lua54SpecCase`` and set ``LUA54_MUTANTS`` for additional integer-subtype c
 Planted-defect runs go side by side in separate directories, with at most four workers
 and no more than the available processors. Results are checked in mutant table order.
 
-Only FAE_LUA_REQUIRED=1 turns missing-runtime skips into failures. It requires lua5.1 and luajit
+Only BULLSHIFT_LUA_REQUIRED=1 turns missing-runtime skips into failures. It requires lua5.1 and luajit
 for every spec and lua5.4 for Lua54SpecCase. Unset or any other value keeps the skips and runs
 the installed runtimes.
 """
@@ -46,14 +46,14 @@ def available_processors() -> int:
 
 
 def lua_required() -> bool:
-    """Only FAE_LUA_REQUIRED=1 turns skips into failures. Unset and other values keep skips."""
-    return os.environ.get("FAE_LUA_REQUIRED") == "1"
+    """Only BULLSHIFT_LUA_REQUIRED=1 turns skips into failures. Unset and other values keep skips."""
+    return os.environ.get("BULLSHIFT_LUA_REQUIRED") == "1"
 
 
 def missing_runtime(case: unittest.TestCase, reason: str) -> NoReturn:
-    """Fail with the reason for FAE_LUA_REQUIRED=1, or skip with it when unset or set to any other value."""
+    """Fail with the reason for BULLSHIFT_LUA_REQUIRED=1, or skip with it when unset or set to any other value."""
     if lua_required():
-        case.fail(f"{reason} (FAE_LUA_REQUIRED=1)")
+        case.fail(f"{reason} (BULLSHIFT_LUA_REQUIRED=1)")
     case.skipTest(reason)
 
 
@@ -95,7 +95,7 @@ class LuaSpecCase(unittest.TestCase):
         return [replacement if path == self.MUTATED else path for path in self.MODULES]
 
     def first_runtime(self) -> str:
-        """Use the first installed runtime. If neither exists, fail for FAE_LUA_REQUIRED=1 or skip otherwise."""
+        """Use the first installed runtime. If neither exists, fail for BULLSHIFT_LUA_REQUIRED=1 or skip otherwise."""
         installed = installed_runtimes()
         if not installed:
             missing_runtime(self, NO_RUNTIME)
@@ -169,7 +169,7 @@ class LuaSpecCase(unittest.TestCase):
     def test_missing_module_is_an_error_not_a_pass(self) -> None:
         """A wrong module path fails the run instead of reporting ok."""
         runtime = self.first_runtime()
-        result = run_spec(runtime, self.SPEC, self.modules_with(ROOT / "lua" / "fae" / "Missing.lua"))
+        result = run_spec(runtime, self.SPEC, self.modules_with(ROOT / "lua" / "bullshift" / "Missing.lua"))
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("ok ", result.stdout)
 

@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MOD_DESC = ROOT / "mod" / "modDesc.xml"
-SOURCE = ROOT / "lua" / "fae"
+SOURCE = ROOT / "lua" / "bullshift"
 LANGUAGES = ("en", "de")
 LUA_KEYWORDS = frozenset({"and", "or", "not", "true", "false", "nil"})
 
@@ -33,14 +33,14 @@ def code_of(path: pathlib.Path) -> str:
 
 
 def prefix_bindings(code: str) -> dict[str, str]:
-    """Return local constant names bound to a fae_*_ key prefix literal."""
+    """Return local constant names bound to a bullshift_*_ key prefix literal."""
     prefixes: dict[str, str] = {}
     declarations = re.findall(r"(?m)^\s*local\s+(?!function\b)([A-Za-z_][\w,\s]*)=\s*(.+)$", code)
     for lhs, rhs in declarations:  # bound: local declarations in file
         names = [part.strip() for part in lhs.split(",")]
         values = [part.strip() for part in rhs.split(",")]
         for name, value in zip(names, values):  # bound: bindings in declaration
-            match = re.fullmatch(r'"(fae_[a-z_]+_)"', value)
+            match = re.fullmatch(r'"(bullshift_[a-z_]+_)"', value)
             if match:
                 prefixes[name] = match.group(1)
     return prefixes
@@ -65,8 +65,8 @@ def expr_suffixes(expr: str, scope: str) -> set[str]:
 
 
 def lua_keys_in(code: str) -> set[str]:
-    """Return literal and prefix-concatenated fae_ l10n keys referenced by uncommented Lua code."""
-    keys = set(re.findall(r'"(fae_[a-z_]*[a-z])"', code))
+    """Return literal and prefix-concatenated bullshift_ l10n keys referenced by uncommented Lua code."""
+    keys = set(re.findall(r'"(bullshift_[a-z_]*[a-z])"', code))
     prefixes = prefix_bindings(code)
     if not prefixes:
         return keys
@@ -103,7 +103,7 @@ def l10n_texts(root: ET.Element) -> dict[str, ET.Element]:
 
 
 def check_l10n_entries(root: ET.Element, lua_keys: set[str]) -> list[str]:
-    """Return faults for duplicate, empty or unused fae_ l10n entries in root."""
+    """Return faults for duplicate, empty or unused bullshift_ l10n entries in root."""
     faults: list[str] = []
     seen: set[str] = set()
     actions = {f"input_{node.get('name', '')}" for node in root.findall("actions/action")}
@@ -111,7 +111,7 @@ def check_l10n_entries(root: ET.Element, lua_keys: set[str]) -> list[str]:
         if name in seen:
             faults.append(f"duplicate l10n entry: {name}")
         seen.add(name)
-        if name.startswith("fae_") and name not in lua_keys:
+        if name.startswith("bullshift_") and name not in lua_keys:
             faults.append(f"unused l10n entry: {name}")
         if name.startswith("input_") and name not in actions:
             faults.append(f"orphan action text: {name}")
@@ -128,7 +128,7 @@ class ModDescTest(unittest.TestCase):
         self.assertEqual(root.get("descVersion"), "104")
         self.assertEqual(root.findtext("author"), "Lusoris")
         self.assertEqual(root.findtext("version"), "0.1.0.0")
-        self.assertEqual(root.findtext("iconFilename"), "icon_fae.dds")
+        self.assertEqual(root.findtext("iconFilename"), "icon_bullshift.dds")
         multiplayer = root.find("multiplayer")
         self.assertIsNotNone(multiplayer)
         self.assertEqual(multiplayer.get("supported"), "false")
@@ -140,12 +140,14 @@ class ModDescTest(unittest.TestCase):
         """The file iconFilename names lies in mod/, carries the DDS magic and is 512 by 512."""
         icon = MOD_DESC.parent / (parse().findtext("iconFilename") or "")
         self.assertTrue(icon.is_file(), str(icon))
-        header = icon.read_bytes()[:20]
+        header = icon.read_bytes()[:88]
         self.assertEqual(header[:4], b"DDS ")
+        self.assertEqual(header[84:88], b"DXT1")
+        self.assertEqual(struct.unpack_from("<I", header, 28)[0], 10)
         self.assertEqual(struct.unpack_from("<II", header, 12), (512, 512))
 
     def test_every_source_file_exists_and_every_lua_file_is_listed(self) -> None:
-        """The listed files are exactly the files of lua/fae, each once."""
+        """The listed files are exactly the files of lua/bullshift, each once."""
         listed = source_files(parse())
         present = sorted(path.relative_to(ROOT).as_posix() for path in SOURCE.glob("*.lua"))
         self.assertEqual(sorted(listed), present)
@@ -156,7 +158,7 @@ class ModDescTest(unittest.TestCase):
         names = [pathlib.PurePosixPath(path).stem for path in listed]
         needs = 0
         for index, path in enumerate(listed):  # bound: listed files
-            for name in set(re.findall(r"\bFae(\w+)", code_of(ROOT / path))):  # bound: globals named
+            for name in set(re.findall(r"\bBullShift(\w+)", code_of(ROOT / path))):  # bound: globals named
                 if name in names and name != names[index]:
                     needs += 1
                     self.assertLess(names.index(name), index, f"{path} needs {name}")
@@ -166,7 +168,7 @@ class ModDescTest(unittest.TestCase):
         """Each action the Lua registers is declared, bound on the keyboard and named."""
         root = parse()
         actions = [node.get("name", "") for node in root.findall("actions/action")]
-        asked = set(re.findall(r'"(FAE_[A-Z_]+)"', code_of(SOURCE / "FaeMod.lua")))
+        asked = set(re.findall(r'"(BULLSHIFT_[A-Z_]+)"', code_of(SOURCE / "BullShiftMod.lua")))
         self.assertEqual(sorted(actions), sorted(asked))
         bindings = {
             node.get("action"): node.findall("binding[@device='KB_MOUSE_DEFAULT']")
@@ -188,7 +190,7 @@ class ModDescTest(unittest.TestCase):
 
     def test_u_turn_instructions(self) -> None:
         """The turn-around line names the distance in English and German."""
-        turn = l10n_texts(parse())["fae_drive_u_turn"]
+        turn = l10n_texts(parse())["bullshift_drive_u_turn"]
         self.assertEqual(turn.findtext("en"), "Turn around in %s")
         self.assertEqual(turn.findtext("de"), "In %s wenden")
 
@@ -208,45 +210,45 @@ class ModDescTest(unittest.TestCase):
                 self.assertNotRegex(line, unsupported, path.name)
 
     def test_every_key_the_lua_asks_for_exists(self) -> None:
-        """Each literal or concatenated fae_ key of the Lua files is an l10n entry, without duplicates or unused."""
+        """Each literal or concatenated bullshift_ key of the Lua files is an l10n entry, without duplicates or unused."""
         asked: set[str] = set()
         for path in SOURCE.glob("*.lua"):  # bound: Lua files
             code = code_of(path)
             asked.update(lua_keys_in(code))
-        self.assertIn("fae_title", asked)
-        self.assertIn("fae_dialog_title", asked)
-        self.assertIn("fae_job", asked)
-        self.assertIn("fae_auto_driving", asked)
-        self.assertIn("fae_auto_ended", asked)
+        self.assertIn("bullshift_title", asked)
+        self.assertIn("bullshift_dialog_title", asked)
+        self.assertIn("bullshift_job", asked)
+        self.assertIn("bullshift_auto_driving", asked)
+        self.assertIn("bullshift_auto_ended", asked)
         root = parse()
         texts = l10n_texts(root)
         self.assertEqual(sorted(asked - set(texts)), [])
         self.assertEqual(check_l10n_entries(root, asked), [])
-        driving = texts["fae_auto_driving"]
+        driving = texts["bullshift_auto_driving"]
         self.assertEqual(driving.findtext("en"), "Helper is driving the job")
         self.assertEqual(driving.findtext("de"), "Helfer fährt den Auftrag")
-        self.assertEqual(texts["fae_job"].findtext("en"), "job")
-        self.assertEqual(texts["fae_job"].findtext("de"), "Auftrag")
+        self.assertEqual(texts["bullshift_job"].findtext("en"), "job")
+        self.assertEqual(texts["bullshift_job"].findtext("de"), "Auftrag")
         snippet = (
-            'local AUTO = "fae_auto_"\n'
+            'local AUTO = "bullshift_auto_"\n'
             "local function reason(d, fb)\n    return AUTO .. fb\nend\n"
             'local function run(s)\n    local ok = s == "ended"\n'
             '    return AUTO .. (s == "skip" and "idle" or "busy"), reason(s, ok and s or "poll")\nend\n'
         )
         collected = lua_keys_in(snippet)
-        self.assertEqual(collected, {"fae_auto_idle", "fae_auto_busy", "fae_auto_ended", "fae_auto_poll"})
-        duplicate = ET.fromstring('<modDesc><l10n><text name="fae_a"/><text name="fae_a"/></l10n></modDesc>')
-        self.assertIn("duplicate l10n entry: fae_a", check_l10n_entries(duplicate, {"fae_a"}))
-        unused = ET.fromstring('<modDesc><l10n><text name="fae_unused"/></l10n></modDesc>')
-        self.assertIn("unused l10n entry: fae_unused", check_l10n_entries(unused, set()))
-        unused_auto = ET.fromstring('<modDesc><l10n><text name="fae_auto_unused"/></l10n></modDesc>')
-        self.assertIn("unused l10n entry: fae_auto_unused", check_l10n_entries(unused_auto, collected))
+        self.assertEqual(collected, {"bullshift_auto_idle", "bullshift_auto_busy", "bullshift_auto_ended", "bullshift_auto_poll"})
+        duplicate = ET.fromstring('<modDesc><l10n><text name="bullshift_a"/><text name="bullshift_a"/></l10n></modDesc>')
+        self.assertIn("duplicate l10n entry: bullshift_a", check_l10n_entries(duplicate, {"bullshift_a"}))
+        unused = ET.fromstring('<modDesc><l10n><text name="bullshift_unused"/></l10n></modDesc>')
+        self.assertIn("unused l10n entry: bullshift_unused", check_l10n_entries(unused, set()))
+        unused_auto = ET.fromstring('<modDesc><l10n><text name="bullshift_auto_unused"/></l10n></modDesc>')
+        self.assertIn("unused l10n entry: bullshift_auto_unused", check_l10n_entries(unused_auto, collected))
 
-    def test_board_dialog_loads_between_board_view_and_fae_mod(self) -> None:
-        """BoardDialog.lua loads after BoardView.lua and before FaeMod.lua, and names no game globals."""
+    def test_board_dialog_loads_between_board_view_and_bullshift_mod(self) -> None:
+        """BoardDialog.lua loads after BoardView.lua and before BullShiftMod.lua, and names no game globals."""
         listed = source_files(parse())
-        self.assertLess(listed.index("lua/fae/BoardView.lua"), listed.index("lua/fae/BoardDialog.lua"))
-        self.assertLess(listed.index("lua/fae/BoardDialog.lua"), listed.index("lua/fae/FaeMod.lua"))
+        self.assertLess(listed.index("lua/bullshift/BoardView.lua"), listed.index("lua/bullshift/BoardDialog.lua"))
+        self.assertLess(listed.index("lua/bullshift/BoardDialog.lua"), listed.index("lua/bullshift/BullShiftMod.lua"))
         dialog_code = code_of(SOURCE / "BoardDialog.lua")
         for global_name in ("g_gui", "g_i18n", "g_currentModDirectory", "g_inputBinding"):  # bound: four globals
             self.assertIsNone(re.search(rf"\b{global_name}\b", dialog_code), global_name)

@@ -103,7 +103,7 @@ class ReleaseBuildJobsTests(unittest.TestCase):
         steps = (
             {"run": f"python3 -m pip install -r {RELEASE_LOCK}"},
             {"run": "python3 -m pip install defusedxml"},
-            {"run": "python3 -I tools/release_pack/mod_desc.py dist/FS25_FAE.zip"},
+            {"run": "python3 -I tools/release_pack/mod_desc.py dist/FS25_BullShift.zip"},
             {"uses": "actions/download-artifact@0000000000000000000000000000000000000000"},
         )
         for step in steps:  # bound: four steps

@@ -14,13 +14,13 @@ The workflow runs pull request checks on pull_request_target, where the checkout
 branch and the scanned commit sits in scan-target/ as data. The scan-target/ checkout sets
 allow-unsafe-pr-checkout: true so actions/checkout checks out fork pull request heads under pull_request_target;
 workflow_extra_faults refuses allow-unsafe-pr-checkout anywhere else (a second occurrence, a value other than true,
-another step, a run block or a comment). The files read as data come from the scan root: FAE_SECRET_SCAN_ROOT when
+another step, a run block or a comment). The files read as data come from the scan root: BULLSHIFT_SECRET_SCAN_ROOT when
 set (an absolute directory that is not a symbolic link), else the repository root. Those are .gitleaks.toml (parsed,
 and written to a temporary file that replay tests pass to gitleaks as its configuration) and .standards.yaml. Both are
 read once at import through read_scan_file (a regular file, no symbolic link, at most MAX_SCAN_FILE_BYTES, strict
 UTF-8) into GITLEAKS_TEXT and STANDARDS_TEXT, before any test or gitleaks call, so gitleaks never opens a link of the
 scanned commit. The test code, .github/workflows/secrets.yml and the rulesets come from the trusted checkout. Nothing
-under the scan root is executed or imported. A bad FAE_SECRET_SCAN_ROOT or an unreadable data file raises at import,
+under the scan root is executed or imported. A bad BULLSHIFT_SECRET_SCAN_ROOT or an unreadable data file raises at import,
 so the scope step fails closed. A platform without os.O_NOFOLLOW or os.O_NONBLOCK skips this module with that reason
 (HISS-21), because read_scan_file cannot open a data file there without following a link or blocking.
 
@@ -211,7 +211,7 @@ OTHER_DIGEST_PARTS = (
 PLANTED_VALUE_CHUNKS = ("zx9Qm7Lp", "4vBn8kRt", "2wYc6hJf", "3gDs5pWz")
 GITLEAKS_TIMEOUT_S = 120
 AUDIT_CHILD_TIMEOUT_S = 120
-RECURSION_ENV = "FAE_SECRET_SCOPE_AUDIT_CHILD"
+RECURSION_ENV = "BULLSHIFT_SECRET_SCOPE_AUDIT_CHILD"
 AUDIT_SKIP_REASON = "audit child process: the full run is not started again from inside itself"
 # One child program serves three modes: run (discover and run this module), plant (two cwd-relative opens, by open()
 # with a str and by pathlib) and alias (in a temporary directory, one symbolic link to each trusted data path, read by
@@ -336,7 +336,7 @@ SCAN_BLOCKS = (
     (TRUSTED_BLOCK_FAULT, SCAN_STEP_NAME, SCAN_STEP_CMD),
     (HEAD_BLOCK_FAULT, HEAD_SCAN_STEP_NAME, HEAD_SCAN_STEP_CMD),
 )
-SCOPE_ENV_LINE = "          FAE_SECRET_SCAN_ROOT: ${{ github.workspace }}/scan-target"
+SCOPE_ENV_LINE = "          BULLSHIFT_SECRET_SCAN_ROOT: ${{ github.workspace }}/scan-target"
 TRUSTED_WITH = ("          fetch-depth: 1", "          persist-credentials: false")
 DATA_WITH = (
     "          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}",
@@ -408,7 +408,7 @@ SCOPE_STEP_LINES = (
     STEP_GUARD_LINE,
     "        shell: bash",
     "        env:",
-    "          FAE_REQUIRE_GITLEAKS: '1'",
+    "          BULLSHIFT_REQUIRE_GITLEAKS: '1'",
     SCOPE_ENV_LINE,
     "        run: |",
     f"          {SCOPE_STEP_CMD}",
@@ -502,8 +502,8 @@ STEPS_UNREAD_FAULTS = (
     "secrets.yml: missing draft pull request stop step at steps[0]",
     "secrets.yml: the job must hold exactly two checkout steps",
     "secrets.yml: install step must invoke tools/release_install/install.sh for gitleaks v8.30.1 and check its version",
-    "secrets.yml: scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1' "
-    "and FAE_SECRET_SCAN_ROOT in scan-target",
+    "secrets.yml: scope step must run test_secret_scope.py with BULLSHIFT_REQUIRE_GITLEAKS: '1' "
+    "and BULLSHIFT_SECRET_SCAN_ROOT in scan-target",
     "secrets.yml: missing full-history gitleaks git step",
     "secrets.yml: missing the gitleaks git step with the scanned commit's .gitleaks.toml "
     "(catches a removed allowlist entry)",
@@ -704,7 +704,7 @@ def valid_item(**overrides: object) -> dict:
 def valid_config(items: list[dict] | None = None, **top_overrides: object) -> dict:
     """Return a valid parsed .gitleaks.toml dict with optional item list and top-level overrides."""
     config: dict[str, object] = {
-        "title": "fae gitleaks policy",
+        "title": "bullshift gitleaks policy",
         "extend": {"useDefault": True},
         "allowlists": [valid_item()] if items is None else items,
     }
@@ -1162,12 +1162,12 @@ def secrets_step_faults(steps: list[str]) -> list[str]:
         faults.append("secrets.yml: install step must carry the expected 64-hex archive sha256")
     if (
         scope is None
-        or "FAE_REQUIRE_GITLEAKS: '1'" not in steps[scope]
+        or "BULLSHIFT_REQUIRE_GITLEAKS: '1'" not in steps[scope]
         or SCOPE_ENV_LINE not in steps[scope].splitlines()
     ):
         faults.append(
-            "secrets.yml: scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1' "
-            "and FAE_SECRET_SCAN_ROOT in scan-target"
+            "secrets.yml: scope step must run test_secret_scope.py with BULLSHIFT_REQUIRE_GITLEAKS: '1' "
+            "and BULLSHIFT_SECRET_SCAN_ROOT in scan-target"
         )
     scan_faults, scan, head = scan_step_faults(steps)
     faults.extend(scan_faults)
@@ -1442,12 +1442,12 @@ def gitleaks_dir_args(
 
 
 def require_tool(case: unittest.TestCase, name: str, hint: str) -> str:
-    """Return the path of name on PATH; fail case when FAE_REQUIRE_GITLEAKS=1, else skip it with hint."""
+    """Return the path of name on PATH; fail case when BULLSHIFT_REQUIRE_GITLEAKS=1, else skip it with hint."""
     binary = shutil.which(name, path=os.environ.get("PATH", ""))
     if binary is not None:
         return binary
-    if os.environ.get("FAE_REQUIRE_GITLEAKS") == "1":
-        case.fail(f"{hint} (FAE_REQUIRE_GITLEAKS=1)")
+    if os.environ.get("BULLSHIFT_REQUIRE_GITLEAKS") == "1":
+        case.fail(f"{hint} (BULLSHIFT_REQUIRE_GITLEAKS=1)")
     raise unittest.SkipTest(hint)
 
 
@@ -1477,7 +1477,7 @@ class GitleaksReplayTests(unittest.TestCase):
     and do not depend on the entry the scanned commit carries."""
 
     def resolve_gitleaks(self) -> str:
-        """Return the gitleaks binary on PATH, skipping unless FAE_REQUIRE_GITLEAKS=1 demands failure."""
+        """Return the gitleaks binary on PATH, skipping unless BULLSHIFT_REQUIRE_GITLEAKS=1 demands failure."""
         return require_tool(self, "gitleaks", GITLEAKS_INSTALL_HINT)
 
     def assert_planted_settings_finding(self, rc: int, findings: list[dict], value: str) -> None:
@@ -1639,32 +1639,32 @@ class GitleaksReplayTests(unittest.TestCase):
         self.assertEqual(findings, [])
 
     def test_missing_gitleaks_skips_without_require_env(self) -> None:
-        """With PATH patched to an empty directory and FAE_REQUIRE_GITLEAKS unset, replay skips with hint."""
+        """With PATH patched to an empty directory and BULLSHIFT_REQUIRE_GITLEAKS unset, replay skips with hint."""
         digest = "".join(KNOWN_DIGEST_PARTS)
         with tempfile.TemporaryDirectory() as empty_dir, mock.patch.dict(os.environ, {"PATH": empty_dir}):
-            os.environ.pop("FAE_REQUIRE_GITLEAKS", None)
+            os.environ.pop("BULLSHIFT_REQUIRE_GITLEAKS", None)
             try:
                 self.scan_digest(MANIFEST_REL_PATH, digest)
             except unittest.SkipTest as skipped:
                 self.assertIn("gitleaks not on PATH;", str(skipped))
             else:
-                self.fail("expected SkipTest when gitleaks is absent and FAE_REQUIRE_GITLEAKS is unset")
+                self.fail("expected SkipTest when gitleaks is absent and BULLSHIFT_REQUIRE_GITLEAKS is unset")
 
     def test_missing_gitleaks_fails_when_require_env_is_set(self) -> None:
-        """With PATH patched to an empty directory and FAE_REQUIRE_GITLEAKS=1, replay fails instead of skipping."""
+        """With PATH patched to an empty directory and BULLSHIFT_REQUIRE_GITLEAKS=1, replay fails instead of skipping."""
         digest = "".join(KNOWN_DIGEST_PARTS)
-        env_patch = {"PATH": "", "FAE_REQUIRE_GITLEAKS": "1"}
+        env_patch = {"PATH": "", "BULLSHIFT_REQUIRE_GITLEAKS": "1"}
         with tempfile.TemporaryDirectory() as empty_dir:
             env_patch["PATH"] = empty_dir
             with mock.patch.dict(os.environ, env_patch):
                 try:
                     self.scan_digest(MANIFEST_REL_PATH, digest)
                 except unittest.SkipTest as skipped:
-                    self.fail(f"FAE_REQUIRE_GITLEAKS=1 skipped instead of failing: {skipped}")
+                    self.fail(f"BULLSHIFT_REQUIRE_GITLEAKS=1 skipped instead of failing: {skipped}")
                 except AssertionError as error:
                     self.assertIn("gitleaks not on PATH;", str(error))
                 else:
-                    self.fail("expected failure when gitleaks is absent and FAE_REQUIRE_GITLEAKS=1")
+                    self.fail("expected failure when gitleaks is absent and BULLSHIFT_REQUIRE_GITLEAKS=1")
 
 
 GIT_TIMEOUT_S = 30
@@ -1837,10 +1837,10 @@ class ScanRunReplayTests(unittest.TestCase):
 
 
 class ScanRootTests(unittest.TestCase):
-    """scan_root names the directory read as data: the repository root, or a checked FAE_SECRET_SCAN_ROOT."""
+    """scan_root names the directory read as data: the repository root, or a checked BULLSHIFT_SECRET_SCAN_ROOT."""
 
     def test_absent_value_gives_repository_root(self) -> None:
-        """Without FAE_SECRET_SCAN_ROOT the scan root is the repository root, whatever else the mapping holds."""
+        """Without BULLSHIFT_SECRET_SCAN_ROOT the scan root is the repository root, whatever else the mapping holds."""
         self.assertEqual(scan_root({}), ROOT)
         self.assertEqual(scan_root({"PATH": "/usr/bin"}), ROOT)
 
@@ -2091,7 +2091,7 @@ class ScanInputSourceTests(unittest.TestCase):
 
         argv of the child: tests directory, both data file names, mode, both trusted data paths (the child maps their
         device and inode, so a read through another name is recorded as the trusted path). In run mode the child sees
-        FAE_SECRET_SCAN_ROOT naming a temporary directory with byte copies of both data files and the recursion guard
+        BULLSHIFT_SECRET_SCAN_ROOT naming a temporary directory with byte copies of both data files and the recursion guard
         variable, so it never starts a child of its own."""
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp).resolve()
@@ -2210,7 +2210,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         self.assertNotIn("          # yamllint", text)
 
     def test_secrets_workflow_refuses_missing_or_misordered_steps(self) -> None:
-        """Removing the scope check, FAE_REQUIRE_GITLEAKS, fetch-depth or install helper/archive, or swapping steps, fails.
+        """Removing the scope check, BULLSHIFT_REQUIRE_GITLEAKS, fetch-depth or install helper/archive, or swapping steps, fails.
 
         Archive sha256sum and extraction checks moved to tests/test_release_install.py. Each plant in steps 0-4 also
         differs from its exact block, so it gives the step-block fault as well (step block exact); a removed step gives
@@ -2222,8 +2222,8 @@ class SecretsWorkflowTests(unittest.TestCase):
         swapped = base.replace(scope_block + "\n" + scan_block, scan_block + "\n" + scope_block)
         self.assertNotEqual(swapped, base)
         scope_fault = (
-            "scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1' "
-            "and FAE_SECRET_SCAN_ROOT in scan-target"
+            "scope step must run test_secret_scope.py with BULLSHIFT_REQUIRE_GITLEAKS: '1' "
+            "and BULLSHIFT_SECRET_SCAN_ROOT in scan-target"
         )
         trusted_fault = "trusted checkout must set only fetch-depth: 1 and persist-credentials: false"
         data_fault = "data checkout must check out the pull request head into scan-target"
@@ -2232,7 +2232,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         )
         mutations = (
             ("missing_scope_step", base.replace(scope_block, ""), (scope_fault, STEP_COUNT_FAULT)),
-            ("disabled_require_env", base.replace("FAE_REQUIRE_GITLEAKS: '1'", "FAE_REQUIRE_GITLEAKS: '0'"),
+            ("disabled_require_env", base.replace("BULLSHIFT_REQUIRE_GITLEAKS: '1'", "BULLSHIFT_REQUIRE_GITLEAKS: '0'"),
              (scope_fault, step_block_fault(4))),
             ("shallow_data_checkout", base.replace("fetch-depth: 0", "fetch-depth: 1"),
              (data_fault, step_block_fault(2))),
@@ -2280,8 +2280,8 @@ class SecretsWorkflowTests(unittest.TestCase):
         trusted_fault = TRUSTED_CHECKOUT_FAULT
         data_fault = DATA_CHECKOUT_FAULT
         scope_fault = (
-            "secrets.yml: scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1' "
-            "and FAE_SECRET_SCAN_ROOT in scan-target"
+            "secrets.yml: scope step must run test_secret_scope.py with BULLSHIFT_REQUIRE_GITLEAKS: '1' "
+            "and BULLSHIFT_SECRET_SCAN_ROOT in scan-target"
         )
         order_fault = (
             "secrets.yml: step order must be trusted checkout < data checkout < install < scope < scan "
@@ -2510,7 +2510,7 @@ class SecretsWorkflowTests(unittest.TestCase):
             [CANCEL_FAULT],
         )
         group_plain = "-${{ github.event_name }}-${{\n    github.event.pull_request.number }}"
-        env_line = "          FAE_REQUIRE_GITLEAKS: '1'\n"
+        env_line = "          BULLSHIFT_REQUIRE_GITLEAKS: '1'\n"
         data_tail = "          path: scan-target\n"
         cases = [
             ("group_without_event_name", base.replace(group_plain, "-${{\n    github.event.pull_request.number }}"),

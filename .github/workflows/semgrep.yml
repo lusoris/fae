@@ -63,8 +63,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -I -m venv "$RUNNER_TEMP/fae-semgrep"
-          venv_python="$RUNNER_TEMP/fae-semgrep/bin/python"
+          python3 -I -m venv "$RUNNER_TEMP/bullshift-semgrep"
+          venv_python="$RUNNER_TEMP/bullshift-semgrep/bin/python"
           # .config/semgrep/overrides.txt selects mcp 1.30.0 (CVE-2026-115563) and wcmatch 13.0 (CVE-2026-132276)
           # over Semgrep's mcp==1.29.0 and wcmatch~=8.3 requirements.
           # The install uses --no-deps because pip's resolver rejects overriding Semgrep's requirements.
@@ -226,7 +226,7 @@ jobs:
               )
           raise SystemExit(f"Unexpected pip check result (exit {result.returncode}): {lines!r}")
           PY
-          printf '%s\n' "$RUNNER_TEMP/fae-semgrep/bin" >> "$GITHUB_PATH"
+          printf '%s\n' "$RUNNER_TEMP/bullshift-semgrep/bin" >> "$GITHUB_PATH"
 
       - name: Fetch and verify the Semgrep rules
         if: github.event.pull_request.draft != true
@@ -254,13 +254,13 @@ jobs:
             echo "::error::Semgrep rule set digest mismatch"
             exit 1
           fi
-          printf 'FAE_SEMGREP_RULES=%s\n' "$rules" >> "$GITHUB_ENV"
+          printf 'BULLSHIFT_SEMGREP_RULES=%s\n' "$rules" >> "$GITHUB_ENV"
 
       - name: Check Semgrep planted findings, exception scope and expiry
         if: github.event.pull_request.draft != true
         shell: bash
         env:
-          FAE_REQUIRE_SEMGREP: '1'
+          BULLSHIFT_REQUIRE_SEMGREP: '1'
         run: |
           python3 -I -B -m unittest discover -s tests -p test_semgrep_scope.py
           python3 -I -B -m unittest discover -s tests -p test_checkout_scope.py

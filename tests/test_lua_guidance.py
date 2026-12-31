@@ -8,9 +8,9 @@ import unittest
 
 import lua_spec
 
-UNITS = lua_spec.ROOT / "lua" / "fae" / "Units.lua"
-ROADS = lua_spec.ROOT / "lua" / "fae" / "RoadGraph.lua"
-GUIDANCE = lua_spec.ROOT / "lua" / "fae" / "Guidance.lua"
+UNITS = lua_spec.ROOT / "lua" / "bullshift" / "Units.lua"
+ROADS = lua_spec.ROOT / "lua" / "bullshift" / "RoadGraph.lua"
+GUIDANCE = lua_spec.ROOT / "lua" / "bullshift" / "Guidance.lua"
 
 # Each mutant plants one defect in Guidance.lua the spec must catch: (name, original text, replacement).
 GUIDANCE_MUTANTS = (

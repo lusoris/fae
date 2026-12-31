@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
 ---
-site_name: "FAE"
-site_url: https://lusoris.github.io/fae/
+site_name: "BullShift"
+site_url: https://lusoris.github.io/bullshift/
 site_description: >-
-  FAE is a free Farming Simulator 25 mod that gives you a job board for your
+  BullShift is a free Farming Simulator 25 mod that gives you a job board for your
   transport jobs.
-copyright: 'Licensed under <a href="https://github.com/lusoris/fae/blob/main/LICENSE">EUPL-1.2</a>.'
+copyright: 'Artwork rights reserved. Code licensed under <a href="https://github.com/lusoris/bullshift/blob/main/LICENSE">EUPL-1.2</a>.'
 
 docs_dir: docs
 site_dir: build/site
@@ -19,6 +19,8 @@ exclude_docs: |
 
 theme:
   name: material
+  logo: assets/bullshift/mark-dark-micro.svg
+  favicon: assets/bullshift/app-icon.svg
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
@@ -82,13 +84,13 @@ validation:
 
 extra_css:
   - stylesheets/theme.css
-  - stylesheets/fae.css
+  - stylesheets/bullshift.css
 
 extra:
   social:
     - icon: fontawesome/brands/github
-      link: https://github.com/lusoris/fae
-      name: lusoris/fae on GitHub
+      link: https://github.com/lusoris/bullshift
+      name: lusoris/bullshift on GitHub
 
 nav:
   - Home: index.md

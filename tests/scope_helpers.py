@@ -17,7 +17,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MAX_SETTINGS = 32
-SCAN_ROOT_ENV = "FAE_SECRET_SCAN_ROOT"
+SCAN_ROOT_ENV = "BULLSHIFT_SECRET_SCAN_ROOT"
 ROOT_VALUE_RULE = "must name an absolute directory that is not a symbolic link"
 
 
@@ -38,7 +38,7 @@ def clear_import_settings(case: unittest.TestCase, settings: tuple[str, ...]) ->
 def scan_root(environ: Mapping[str, str], variable: str = SCAN_ROOT_ENV) -> pathlib.Path:
     """Return the directory that holds the files read as data: the variable's value, else the repository root.
 
-    variable is FAE_SECRET_SCAN_ROOT unless the caller names another; the fault text names it. A set value must be a
+    variable is BULLSHIFT_SECRET_SCAN_ROOT unless the caller names another; the fault text names it. A set value must be a
     non-empty absolute path whose own entry is a directory and not a symbolic link (a trailing slash is dropped
     first, so it cannot make a link look like a directory); anything else raises ValueError."""
     value = environ.get(variable)

@@ -281,7 +281,7 @@ class Output(unittest.TestCase):
         """Classify a known untagged upstream error without exposing its path."""
         value = "Scene file not found on disk: /outside-home/map.i3d"
         text = emit.tool_result(value, self.mask, "i3d_query", launch.ALLOW)
-        self.assertEqual(text, "fae launcher tool i3d_query: upstream reported an error (details withheld)")
+        self.assertEqual(text, "bullshift launcher tool i3d_query: upstream reported an error (details withheld)")
         self.assertEqual(emit.is_tool_refusal(text), True)
 
     def test_stderr_only_allows_the_pinned_print_shape(self) -> None:

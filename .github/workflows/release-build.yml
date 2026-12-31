@@ -28,7 +28,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          venv="$RUNNER_TEMP/fae-release-pack"
+          venv="$RUNNER_TEMP/bullshift-release-pack"
           python3 -I -m venv "$venv"
           "$venv/bin/python" -I -m pip install \
             --require-hashes --no-deps --only-binary=:all: \
@@ -36,7 +36,7 @@ jobs:
           out="$RUNNER_TEMP/mod-check"
           "$venv/bin/python" -I tools/release_pack/pack.py --out "$out"
           "$venv/bin/python" -I tools/release_pack/mod_desc.py \
-            "$out/FS25_FAE.zip"
+            "$out/FS25_BullShift.zip"
 
   build:
     name: Build release artefacts
@@ -77,7 +77,7 @@ jobs:
         with:
           path: .
           format: cyclonedx-json
-          output-file: dist/fae.cdx.json
+          output-file: dist/bullshift.cdx.json
           upload-artifact: false
           upload-release-assets: false
 
@@ -85,7 +85,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          (cd dist && sha256sum fae.cdx.json) >> dist/SHA256SUMS
+          (cd dist && sha256sum bullshift.cdx.json) >> dist/SHA256SUMS
           LC_ALL=C sort -b -k 2,2 -o dist/SHA256SUMS dist/SHA256SUMS
 
       - name: Install Cosign
@@ -100,7 +100,7 @@ jobs:
         shell: bash
         env:
           CERT_IDENTITY_RE: >-
-            ^https://github\.com/lusoris/fae/\.github/workflows/release-build\.yml@refs/tags/v.+$
+            ^https://github\.com/lusoris/bullshift/\.github/workflows/release-build\.yml@refs/tags/v.+$
         run: |
           set -euo pipefail
           cosign verify-blob \

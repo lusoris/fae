@@ -7,481 +7,481 @@ SPDX-License-Identifier: EUPL-1.2
     <author>Lusoris</author>
     <version>0.1.0.0</version>
     <title>
-        <en>FAE Job Board</en>
-        <de>FAE Auftragstafel</de>
+        <en>BullShift Job Board</en>
+        <de>BullShift Auftragstafel</de>
     </title>
     <description>
-        <en><![CDATA[A manual job board for single player.
-Add jobs, then claim, start, finish or hand back each one yourself.
+        <en><![CDATA[Single-player transport jobs with route guidance and delivery records.
+Close the board and press Left Ctrl+K to hand a guided job to the game’s helper or take it back.
 The board opens as a menu dialog and is saved with the savegame.
 
 Left Ctrl+J opens the menu board (keyboard and mouse);
 text fallback uses Left Ctrl with Up/Down, Return, Backspace, N and Delete.]]></en>
-        <de><![CDATA[Eine Auftragstafel von Hand für den Einzelspieler. Lege Aufträge an und übernimm,
-starte, beende oder gib jeden selbst zurück. Die Tafel öffnet als Menüdialog und wird mitgespeichert.
+        <de><![CDATA[Transportaufträge mit Routenführung und Lieferbelegen im Einzelspielermodus.
+Schließe die Tafel und drücke die linke Strg-Taste und K, um einen Auftrag mit Routenführung an den Helfer zu übergeben oder zurückzunehmen. Die Tafel wird mit dem Spielstand gespeichert.
 
 Linke Strg+J öffnet den Menüdialog (Tastatur und Maus);
 die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.]]></de>
     </description>
-    <iconFilename>icon_fae.dds</iconFilename>
+    <iconFilename>icon_bullshift.dds</iconFilename>
     <multiplayer supported="false"/>
 
     <extraSourceFiles>
-        <sourceFile filename="lua/fae/Clocks.lua"/>
-        <sourceFile filename="lua/fae/Authority.lua"/>
-        <sourceFile filename="lua/fae/Units.lua"/>
-        <sourceFile filename="lua/fae/JobLifecycle.lua"/>
-        <sourceFile filename="lua/fae/RoadGraph.lua"/>
-        <sourceFile filename="lua/fae/RoadImport.lua"/>
-        <sourceFile filename="lua/fae/Guidance.lua"/>
-        <sourceFile filename="lua/fae/JobBoard.lua"/>
-        <sourceFile filename="lua/fae/Handover.lua"/>
-        <sourceFile filename="lua/fae/HelperDriver.lua"/>
-        <sourceFile filename="lua/fae/Receipts.lua"/>
-        <sourceFile filename="lua/fae/BoardSave.lua"/>
-        <sourceFile filename="lua/fae/SharedBoard.lua"/>
-        <sourceFile filename="lua/fae/Journal.lua"/>
-        <sourceFile filename="lua/fae/BoardView.lua"/>
-        <sourceFile filename="lua/fae/BoardEvents.lua"/>
-        <sourceFile filename="lua/fae/BoardDialog.lua"/>
-        <sourceFile filename="lua/fae/GameCargo.lua"/>
-        <sourceFile filename="lua/fae/Haul.lua"/>
-        <sourceFile filename="lua/fae/JobDrive.lua"/>
-        <sourceFile filename="lua/fae/DriveShell.lua"/>
-        <sourceFile filename="lua/fae/AutoShell.lua"/>
-        <sourceFile filename="lua/fae/FaeMod.lua"/>
+        <sourceFile filename="lua/bullshift/Clocks.lua"/>
+        <sourceFile filename="lua/bullshift/Authority.lua"/>
+        <sourceFile filename="lua/bullshift/Units.lua"/>
+        <sourceFile filename="lua/bullshift/JobLifecycle.lua"/>
+        <sourceFile filename="lua/bullshift/RoadGraph.lua"/>
+        <sourceFile filename="lua/bullshift/RoadImport.lua"/>
+        <sourceFile filename="lua/bullshift/Guidance.lua"/>
+        <sourceFile filename="lua/bullshift/JobBoard.lua"/>
+        <sourceFile filename="lua/bullshift/Handover.lua"/>
+        <sourceFile filename="lua/bullshift/HelperDriver.lua"/>
+        <sourceFile filename="lua/bullshift/Receipts.lua"/>
+        <sourceFile filename="lua/bullshift/BoardSave.lua"/>
+        <sourceFile filename="lua/bullshift/SharedBoard.lua"/>
+        <sourceFile filename="lua/bullshift/Journal.lua"/>
+        <sourceFile filename="lua/bullshift/BoardView.lua"/>
+        <sourceFile filename="lua/bullshift/BoardEvents.lua"/>
+        <sourceFile filename="lua/bullshift/BoardDialog.lua"/>
+        <sourceFile filename="lua/bullshift/GameCargo.lua"/>
+        <sourceFile filename="lua/bullshift/Haul.lua"/>
+        <sourceFile filename="lua/bullshift/JobDrive.lua"/>
+        <sourceFile filename="lua/bullshift/DriveShell.lua"/>
+        <sourceFile filename="lua/bullshift/AutoShell.lua"/>
+        <sourceFile filename="lua/bullshift/BullShiftMod.lua"/>
     </extraSourceFiles>
 
     <actions>
-        <action name="FAE_BOARD_TOGGLE" category="ONFOOT VEHICLE"/>
-        <action name="FAE_BOARD_UP" category="ONFOOT VEHICLE"/>
-        <action name="FAE_BOARD_DOWN" category="ONFOOT VEHICLE"/>
-        <action name="FAE_BOARD_ACT" category="ONFOOT VEHICLE"/>
-        <action name="FAE_BOARD_RELEASE" category="ONFOOT VEHICLE"/>
-        <action name="FAE_BOARD_ADD" category="ONFOOT VEHICLE"/>
-        <action name="FAE_BOARD_CLEAR" category="ONFOOT VEHICLE"/>
-        <action name="FAE_HELPER" category="ONFOOT VEHICLE"/>
+        <action name="BULLSHIFT_BOARD_TOGGLE" category="ONFOOT VEHICLE"/>
+        <action name="BULLSHIFT_BOARD_UP" category="ONFOOT VEHICLE"/>
+        <action name="BULLSHIFT_BOARD_DOWN" category="ONFOOT VEHICLE"/>
+        <action name="BULLSHIFT_BOARD_ACT" category="ONFOOT VEHICLE"/>
+        <action name="BULLSHIFT_BOARD_RELEASE" category="ONFOOT VEHICLE"/>
+        <action name="BULLSHIFT_BOARD_ADD" category="ONFOOT VEHICLE"/>
+        <action name="BULLSHIFT_BOARD_CLEAR" category="ONFOOT VEHICLE"/>
+        <action name="BULLSHIFT_HELPER" category="ONFOOT VEHICLE"/>
     </actions>
 
     <inputBinding>
-        <actionBinding action="FAE_BOARD_TOGGLE">
+        <actionBinding action="BULLSHIFT_BOARD_TOGGLE">
             <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_j"/>
         </actionBinding>
-        <actionBinding action="FAE_BOARD_UP">
+        <actionBinding action="BULLSHIFT_BOARD_UP">
             <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_up"/>
         </actionBinding>
-        <actionBinding action="FAE_BOARD_DOWN">
+        <actionBinding action="BULLSHIFT_BOARD_DOWN">
             <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_down"/>
         </actionBinding>
-        <actionBinding action="FAE_BOARD_ACT">
+        <actionBinding action="BULLSHIFT_BOARD_ACT">
             <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_return"/>
         </actionBinding>
-        <actionBinding action="FAE_BOARD_RELEASE">
+        <actionBinding action="BULLSHIFT_BOARD_RELEASE">
             <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_backspace"/>
         </actionBinding>
-        <actionBinding action="FAE_BOARD_ADD">
+        <actionBinding action="BULLSHIFT_BOARD_ADD">
             <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_n"/>
         </actionBinding>
-        <actionBinding action="FAE_BOARD_CLEAR">
+        <actionBinding action="BULLSHIFT_BOARD_CLEAR">
             <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_delete"/>
         </actionBinding>
-        <actionBinding action="FAE_HELPER">
+        <actionBinding action="BULLSHIFT_HELPER">
             <binding device="KB_MOUSE_DEFAULT" input="KEY_lctrl KEY_k"/>
         </actionBinding>
     </inputBinding>
 
     <l10n>
-        <text name="fae_haul_ground">
+        <text name="bullshift_haul_ground">
             <en>Tipped on the ground: not counted</en>
             <de>Auf den Boden gekippt: nicht gezählt</de>
         </text>
-        <text name="fae_haul_disputed">
+        <text name="bullshift_haul_disputed">
             <en>Amounts disagree: not counted</en>
             <de>Mengen stimmen nicht überein: nicht gezählt</de>
         </text>
-        <text name="fae_haul_refused">
+        <text name="bullshift_haul_refused">
             <en>Transfer not counted</en>
             <de>Umladung nicht gezählt</de>
         </text>
-        <text name="fae_drive_no_place">
+        <text name="bullshift_drive_no_place">
             <en>Station not found</en>
             <de>Station nicht gefunden</de>
         </text>
-        <text name="fae_drive_place_twice">
+        <text name="bullshift_drive_place_twice">
             <en>Several stations match</en>
             <de>Mehrere Stationen passen</de>
         </text>
-        <text name="fae_drive_wrong_cargo">
+        <text name="bullshift_drive_wrong_cargo">
             <en>Wrong cargo for this station</en>
             <de>Falsche Ladung für diese Station</de>
         </text>
-        <text name="fae_drive_no_position">
+        <text name="bullshift_drive_no_position">
             <en>Position unknown</en>
             <de>Position unbekannt</de>
         </text>
-        <text name="fae_drive_no_road">
+        <text name="bullshift_drive_no_road">
             <en>No road nearby</en>
             <de>Keine Straße in der Nähe</de>
         </text>
-        <text name="fae_drive_no_route">
+        <text name="bullshift_drive_no_route">
             <en>No route</en>
             <de>Keine Route</de>
         </text>
-        <text name="fae_drive_to_source">
+        <text name="bullshift_drive_to_source">
             <en>Pick up at %s · %s · %s l left to load</en>
             <de>Abholen bei %s · %s · noch %s l laden</de>
         </text>
-        <text name="fae_drive_loading">
+        <text name="bullshift_drive_loading">
             <en>Load at %s · %s · %s l left to load</en>
             <de>Beladen bei %s · %s · noch %s l laden</de>
         </text>
-        <text name="fae_drive_to_destination">
+        <text name="bullshift_drive_to_destination">
             <en>Deliver to %s · %s · %s l aboard</en>
             <de>Liefern an %s · %s · %s l geladen</de>
         </text>
-        <text name="fae_drive_unloading">
+        <text name="bullshift_drive_unloading">
             <en>Unload at %s · %s · %s l aboard</en>
             <de>Entladen bei %s · %s · %s l geladen</de>
         </text>
-        <text name="fae_drive_done">
+        <text name="bullshift_drive_done">
             <en>Delivery complete</en>
             <de>Lieferung abgeschlossen</de>
         </text>
-        <text name="fae_drive_turn_left">
+        <text name="bullshift_drive_turn_left">
             <en>Turn left in %s</en>
             <de>In %s links abbiegen</de>
         </text>
-        <text name="fae_drive_turn_right">
+        <text name="bullshift_drive_turn_right">
             <en>Turn right in %s</en>
             <de>In %s rechts abbiegen</de>
         </text>
-        <text name="fae_drive_u_turn">
+        <text name="bullshift_drive_u_turn">
             <en>Turn around in %s</en>
             <de>In %s wenden</de>
         </text>
-        <text name="fae_drive_turn_around">
+        <text name="bullshift_drive_turn_around">
             <en>Turn around</en>
             <de>Wenden</de>
         </text>
-        <text name="fae_drive_straight">
+        <text name="bullshift_drive_straight">
             <en>Straight ahead</en>
             <de>Geradeaus</de>
         </text>
-        <text name="fae_drive_direct">
+        <text name="bullshift_drive_direct">
             <en>Direct · %d°</en>
             <de>Luftlinie · %d°</de>
         </text>
-        <text name="input_FAE_BOARD_TOGGLE">
+        <text name="input_BULLSHIFT_BOARD_TOGGLE">
             <en>Job board</en>
             <de>Auftragstafel</de>
         </text>
-        <text name="input_FAE_BOARD_UP">
+        <text name="input_BULLSHIFT_BOARD_UP">
             <en>Job board: job above</en>
             <de>Auftragstafel: Auftrag darüber</de>
         </text>
-        <text name="input_FAE_BOARD_DOWN">
+        <text name="input_BULLSHIFT_BOARD_DOWN">
             <en>Job board: job below</en>
             <de>Auftragstafel: Auftrag darunter</de>
         </text>
-        <text name="input_FAE_BOARD_ACT">
+        <text name="input_BULLSHIFT_BOARD_ACT">
             <en>Job board: next step of the job</en>
             <de>Auftragstafel: nächster Schritt des Auftrags</de>
         </text>
-        <text name="input_FAE_BOARD_RELEASE">
+        <text name="input_BULLSHIFT_BOARD_RELEASE">
             <en>Job board: hand the job back</en>
             <de>Auftragstafel: Auftrag zurückgeben</de>
         </text>
-        <text name="input_FAE_BOARD_ADD">
+        <text name="input_BULLSHIFT_BOARD_ADD">
             <en>Job board: add a job</en>
             <de>Auftragstafel: Auftrag anlegen</de>
         </text>
-        <text name="input_FAE_BOARD_CLEAR">
+        <text name="input_BULLSHIFT_BOARD_CLEAR">
             <en>Job board: remove finished jobs</en>
             <de>Auftragstafel: erledigte Aufträge entfernen</de>
         </text>
-        <text name="input_FAE_HELPER">
+        <text name="input_BULLSHIFT_HELPER">
             <en>Helper: hand over or take back the job</en>
             <de>Helfer: Auftrag übergeben oder übernehmen</de>
         </text>
-        <text name="fae_title">
+        <text name="bullshift_title">
             <en>Job board</en>
             <de>Auftragstafel</de>
         </text>
-        <text name="fae_dialog_title">
+        <text name="bullshift_dialog_title">
             <en>Job board</en>
             <de>Auftragstafel</de>
         </text>
-        <text name="fae_job">
+        <text name="bullshift_job">
             <en>job</en>
             <de>Auftrag</de>
         </text>
-        <text name="fae_jobs">
+        <text name="bullshift_jobs">
             <en>jobs</en>
             <de>Aufträge</de>
         </text>
-        <text name="fae_empty_board">
+        <text name="bullshift_empty_board">
             <en>No jobs on the board.</en>
             <de>Keine Aufträge auf der Tafel.</de>
         </text>
-        <text name="fae_hint">
+        <text name="bullshift_hint">
             <en>Ctrl+Up/Down select, Return next step, Backspace hand back, N add, Delete clear</en>
             <de>Strg+Hoch/Runter wählen, Eingabe weiter, Rücktaste zurückgeben, N anlegen, Entf aufräumen</de>
         </text>
-        <text name="fae_column_cargo">
+        <text name="bullshift_column_cargo">
             <en>Cargo</en>
             <de>Ladung</de>
         </text>
-        <text name="fae_column_quantity">
+        <text name="bullshift_column_quantity">
             <en>Quantity</en>
             <de>Menge</de>
         </text>
-        <text name="fae_column_source">
+        <text name="bullshift_column_source">
             <en>Source</en>
             <de>Von</de>
         </text>
-        <text name="fae_column_destination">
+        <text name="bullshift_column_destination">
             <en>Destination</en>
             <de>Nach</de>
         </text>
-        <text name="fae_column_state">
+        <text name="bullshift_column_state">
             <en>State</en>
             <de>Status</de>
         </text>
-        <text name="fae_column_claimant">
+        <text name="bullshift_column_claimant">
             <en>Claimant</en>
             <de>Bearbeiter</de>
         </text>
-        <text name="fae_button_claim">
+        <text name="bullshift_button_claim">
             <en>Claim</en>
             <de>Übernehmen</de>
         </text>
-        <text name="fae_button_start">
+        <text name="bullshift_button_start">
             <en>Start</en>
             <de>Starten</de>
         </text>
-        <text name="fae_button_finish">
+        <text name="bullshift_button_finish">
             <en>Finish</en>
             <de>Beenden</de>
         </text>
-        <text name="fae_button_act">
+        <text name="bullshift_button_act">
             <en>Next step</en>
             <de>Nächster Schritt</de>
         </text>
-        <text name="fae_button_release">
+        <text name="bullshift_button_release">
             <en>Hand back</en>
             <de>Zurückgeben</de>
         </text>
-        <text name="fae_button_add">
+        <text name="bullshift_button_add">
             <en>Add job</en>
             <de>Auftrag anlegen</de>
         </text>
-        <text name="fae_button_clear">
+        <text name="bullshift_button_clear">
             <en>Remove finished</en>
             <de>Erledigte entfernen</de>
         </text>
-        <text name="fae_button_back">
+        <text name="bullshift_button_back">
             <en>Back</en>
             <de>Zurück</de>
         </text>
-        <text name="fae_state_open">
+        <text name="bullshift_state_open">
             <en>open</en>
             <de>offen</de>
         </text>
-        <text name="fae_state_claimed">
+        <text name="bullshift_state_claimed">
             <en>claimed</en>
             <de>übernommen</de>
         </text>
-        <text name="fae_state_active">
+        <text name="bullshift_state_active">
             <en>active</en>
             <de>in Arbeit</de>
         </text>
-        <text name="fae_state_finished">
+        <text name="bullshift_state_finished">
             <en>finished</en>
             <de>erledigt</de>
         </text>
-        <text name="fae_claimant_player">
+        <text name="bullshift_claimant_player">
             <en>you</en>
             <de>du</de>
         </text>
-        <text name="fae_claimant_helper">
+        <text name="bullshift_claimant_helper">
             <en>helper</en>
             <de>Helfer</de>
         </text>
-        <text name="fae_auto_board">
+        <text name="bullshift_auto_board">
             <en>Board refused the handover, check the job on the board</en>
             <de>Tafel hat die Übergabe abgelehnt, Auftrag prüfen</de>
         </text>
-        <text name="fae_auto_driver">
+        <text name="bullshift_auto_driver">
             <en>Helper is unavailable, drive the job yourself</en>
             <de>Helfer nicht verfügbar, Auftrag selbst fahren</de>
         </text>
-        <text name="fae_auto_busy">
+        <text name="bullshift_auto_busy">
             <en>Helper is still stopping, wait a moment</en>
             <de>Helfer hält noch an, kurz warten</de>
         </text>
-        <text name="fae_auto_check">
+        <text name="bullshift_auto_check">
             <en>Helper cannot take this vehicle or route</en>
             <de>Helfer kann Fahrzeug oder Strecke nicht fahren</de>
         </text>
-        <text name="fae_auto_start">
+        <text name="bullshift_auto_start">
             <en>Helper could not start, try again on a clear road</en>
             <de>Helfer konnte nicht starten, auf freier Straße erneut versuchen</de>
         </text>
-        <text name="fae_auto_idle">
+        <text name="bullshift_auto_idle">
             <en>No helper is driving right now</en>
             <de>Gerade fährt kein Helfer</de>
         </text>
-        <text name="fae_auto_stale">
+        <text name="bullshift_auto_stale">
             <en>Job changed on the board, check the board</en>
             <de>Auftrag auf der Tafel geändert, Tafel prüfen</de>
         </text>
-        <text name="fae_auto_manual">
+        <text name="bullshift_auto_manual">
             <en>You have the job again</en>
             <de>Du hast den Auftrag wieder</de>
         </text>
-        <text name="fae_auto_returned">
+        <text name="bullshift_auto_returned">
             <en>Helper handed the job back, claim it on the board</en>
             <de>Helfer hat den Auftrag zurückgegeben, auf der Tafel übernehmen</de>
         </text>
-        <text name="fae_auto_ended">
+        <text name="bullshift_auto_ended">
             <en>Helper stopped early, claim the job again</en>
             <de>Helfer hat vorzeitig gehalten, Auftrag erneut übernehmen</de>
         </text>
-        <text name="fae_auto_blocked">
+        <text name="bullshift_auto_blocked">
             <en>Helper is blocked, clear the way and claim the job again</en>
             <de>Helfer ist blockiert, Weg räumen und Auftrag erneut übernehmen</de>
         </text>
-        <text name="fae_auto_gone">
+        <text name="bullshift_auto_gone">
             <en>Helper left the job, claim it again</en>
             <de>Helfer hat den Auftrag verlassen, erneut übernehmen</de>
         </text>
-        <text name="fae_auto_poll">
+        <text name="bullshift_auto_poll">
             <en>Lost track of the helper, claim the job again</en>
             <de>Helferstatus verloren, Auftrag erneut übernehmen</de>
         </text>
-        <text name="fae_auto_job">
+        <text name="bullshift_auto_job">
             <en>Claim a job on the board first</en>
             <de>Übernimm zuerst einen Auftrag auf der Tafel</de>
         </text>
-        <text name="fae_auto_vehicle">
+        <text name="bullshift_auto_vehicle">
             <en>Get into the vehicle first</en>
             <de>Steige zuerst in das Fahrzeug</de>
         </text>
-        <text name="fae_auto_driving">
+        <text name="bullshift_auto_driving">
             <en>Helper is driving the job</en>
             <de>Helfer fährt den Auftrag</de>
         </text>
-        <text name="fae_field_cargo">
+        <text name="bullshift_field_cargo">
             <en>Cargo</en>
             <de>Ladung</de>
         </text>
-        <text name="fae_field_quantity">
+        <text name="bullshift_field_quantity">
             <en>Quantity (no thousands separator)</en>
             <de>Menge (ohne Tausendertrennzeichen)</de>
         </text>
-        <text name="fae_field_source">
+        <text name="bullshift_field_source">
             <en>Source</en>
             <de>Von</de>
         </text>
-        <text name="fae_field_destination">
+        <text name="bullshift_field_destination">
             <en>Destination</en>
             <de>Nach</de>
         </text>
-        <text name="fae_confirm">
+        <text name="bullshift_confirm">
             <en>OK</en>
             <de>OK</de>
         </text>
-        <text name="fae_reason_view">
+        <text name="bullshift_reason_view">
             <en>The job board view is not usable</en>
             <de>Die Ansicht der Auftragstafel ist nicht nutzbar</de>
         </text>
-        <text name="fae_reason_step">
+        <text name="bullshift_reason_step">
             <en>The selection cannot move like that</en>
             <de>So kann die Auswahl nicht verschoben werden</de>
         </text>
-        <text name="fae_reason_translate">
+        <text name="bullshift_reason_translate">
             <en>No translation is available</en>
             <de>Keine Übersetzung verfügbar</de>
         </text>
-        <text name="fae_reason_no_job">
+        <text name="bullshift_reason_no_job">
             <en>There is no job</en>
             <de>Es gibt keinen Auftrag</de>
         </text>
-        <text name="fae_reason_finished">
+        <text name="bullshift_reason_finished">
             <en>This job is already finished</en>
             <de>Dieser Auftrag ist schon erledigt</de>
         </text>
-        <text name="fae_reason_not_held">
+        <text name="bullshift_reason_not_held">
             <en>Only a claimed or active job can be handed back</en>
             <de>Nur ein übernommener oder laufender Auftrag kann zurückgegeben werden</de>
         </text>
-        <text name="fae_reason_not_adding">
+        <text name="bullshift_reason_not_adding">
             <en>No job is being added</en>
             <de>Es wird kein Auftrag angelegt</de>
         </text>
-        <text name="fae_reason_blank">
+        <text name="bullshift_reason_blank">
             <en>Please enter a text</en>
             <de>Bitte einen Text eingeben</de>
         </text>
-        <text name="fae_reason_quantity">
+        <text name="bullshift_reason_quantity">
             <en>Please enter a number above zero, without a thousands separator</en>
             <de>Bitte eine Zahl größer als null ohne Tausendertrennzeichen eingeben</de>
         </text>
-        <text name="fae_reason_ids_used_up">
+        <text name="bullshift_reason_ids_used_up">
             <en>No job number is left</en>
             <de>Es ist keine Auftragsnummer mehr frei</de>
         </text>
-        <text name="fae_reason_no_dialog">
+        <text name="bullshift_reason_no_dialog">
             <en>Adding jobs is not available in this game version</en>
             <de>Aufträge anlegen ist in dieser Spielversion nicht verfügbar</de>
         </text>
-        <text name="fae_reason_full">
+        <text name="bullshift_reason_full">
             <en>The board is full: 256 jobs. Finish jobs and remove them first.</en>
             <de>Die Auftragstafel ist voll: 256 Aufträge. Erst erledigte Aufträge entfernen.</de>
         </text>
-        <text name="fae_shared_taken">
+        <text name="bullshift_shared_taken">
             <en>Another player has this job now</en>
             <de>Ein anderer Spieler hat diesen Auftrag jetzt</de>
         </text>
-        <text name="fae_shared_changed">
+        <text name="bullshift_shared_changed">
             <en>The job has changed. Look again and retry</en>
             <de>Der Auftrag hat sich geändert. Sieh nach und versuche es erneut</de>
         </text>
-        <text name="fae_shared_gone">
+        <text name="bullshift_shared_gone">
             <en>This job is no longer on the board</en>
             <de>Dieser Auftrag steht nicht mehr auf der Tafel</de>
         </text>
-        <text name="fae_shared_bad">
+        <text name="bullshift_shared_bad">
             <en>Invalid job board message</en>
             <de>Ungültige Nachricht für die Auftragstafel</de>
         </text>
-        <text name="fae_notice_waiting">
+        <text name="bullshift_notice_waiting">
             <en>Waiting for the job board of the host</en>
             <de>Warte auf die Auftragstafel des Gastgebers</de>
         </text>
-        <text name="fae_notice_no_answer">
+        <text name="bullshift_notice_no_answer">
             <en>The host sent no job board</en>
             <de>Der Gastgeber hat keine Auftragstafel geschickt</de>
         </text>
-        <text name="fae_notice_host_only">
+        <text name="bullshift_notice_host_only">
             <en>Only the host can use the helper so far</en>
             <de>Den Helfer kann bisher nur der Gastgeber nutzen</de>
         </text>
-        <text name="fae_notice_not_saved">
-            <en>FAE: job board NOT saved. Save again or into another slot; see log.txt.</en>
-            <de>FAE: Auftragstafel NICHT gespeichert. Erneut oder in anderen Spielstand speichern; siehe log.txt.</de>
+        <text name="bullshift_notice_not_saved">
+            <en>BullShift: job board NOT saved. Save again or into another slot; see log.txt.</en>
+            <de>BullShift: Auftragstafel NICHT gespeichert. Erneut oder in anderen Spielstand speichern; siehe log.txt.</de>
         </text>
-        <text name="fae_notice_save_off">
-            <en>FAE: the job board cannot be saved in this session; log.txt names the reason.</en>
-            <de>FAE: Die Auftragstafel kann in dieser Sitzung nicht gespeichert werden; Grund in log.txt.</de>
+        <text name="bullshift_notice_save_off">
+            <en>BullShift: the job board cannot be saved in this session; log.txt names the reason.</en>
+            <de>BullShift: Die Auftragstafel kann in dieser Sitzung nicht gespeichert werden; Grund in log.txt.</de>
         </text>
-        <text name="fae_notice_not_loaded">
-            <en>FAE: saved board not read. Back up any board files; see log.txt.</en>
-            <de>FAE: Tafel nicht gelesen. Vorhandene Tafeldateien sichern; siehe log.txt.</de>
+        <text name="bullshift_notice_not_loaded">
+            <en>BullShift: saved board not read. Back up any board files; see log.txt.</en>
+            <de>BullShift: Tafel nicht gelesen. Vorhandene Tafeldateien sichern; siehe log.txt.</de>
         </text>
-        <text name="fae_notice_previous">
-            <en>FAE: saved board missing or damaged, loaded the board of the save before; see log.txt.</en>
-            <de>FAE: Gespeicherte Tafel fehlt oder ist beschädigt, Stand davor geladen; siehe log.txt.</de>
+        <text name="bullshift_notice_previous">
+            <en>BullShift: saved board missing or damaged, loaded the board of the save before; see log.txt.</en>
+            <de>BullShift: Gespeicherte Tafel fehlt oder ist beschädigt, Stand davor geladen; siehe log.txt.</de>
         </text>
     </l10n>
 </modDesc>

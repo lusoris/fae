@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Build the installable mod zip FS25_FAE.zip from the tar that pack.py captured from git archive.
+"""Build the installable mod zip FS25_BullShift.zip from the tar that pack.py captured from git archive.
 
-The zip holds every file under ``mod/`` at its root, every ``lua/fae/*.lua`` under
-``lua/fae/`` and the licence text ``LICENSES/EUPL-1.2.txt`` as ``LICENSE.txt``, read from
+The zip holds every file under ``mod/`` at its root, every ``lua/bullshift/*.lua`` under
+``lua/bullshift/`` and the licence text ``LICENSES/EUPL-1.2.txt`` as ``LICENSE.txt``, read from
 the committed tree in that tar, never from working files. The name carries no version
 because the game takes the mod name from the file name. Entries are
 sorted by name with timestamp 1980-01-01 00:00:00, mode 0644, create_system 3, deflate,
@@ -11,8 +11,8 @@ no directory entries and no extra fields; equal bytes hold for one commit packed
 same zlib build.
 
 Raises ``PackError`` for: no ``mod/modDesc.xml`` or no licence text; a symlink, submodule or other
-non-regular entry at or under ``mod/``, ``lua/fae/`` or the licence path; a ``.lua`` file in a folder below
-``lua/fae/``, which the zip would drop; two sources for one zip path; more than 512 entries or 64 MiB uncompressed.
+non-regular entry at or under ``mod/``, ``lua/bullshift/`` or the licence path; a ``.lua`` file in a folder below
+``lua/bullshift/``, which the zip would drop; two sources for one zip path; more than 512 entries or 64 MiB uncompressed.
 
 The content of ``modDesc.xml`` is not read here: ``release_pack/mod_desc.py`` checks it on the packed zip, so
 that this module, and with it pack.py in the signing job, needs the standard library only.
@@ -26,9 +26,9 @@ import tarfile
 from typing import BinaryIO
 import zipfile
 
-ZIP_NAME = "FS25_FAE.zip"
+ZIP_NAME = "FS25_BullShift.zip"
 MOD_DIR = "mod"
-LUA_DIR = "lua/fae"
+LUA_DIR = "lua/bullshift"
 DESC_NAME = "modDesc.xml"
 LICENSE_SOURCE = "LICENSES/EUPL-1.2.txt"
 LICENSE_NAME = "LICENSE.txt"
@@ -44,7 +44,7 @@ class PackError(Exception):
 
 
 def _zip_path(rel: str) -> str | None:
-    """Return the zip path for the licence text or a repository path under mod/ or lua/fae/, else None."""
+    """Return the zip path for the licence text or a repository path under mod/ or lua/bullshift/, else None."""
     if rel == LICENSE_SOURCE:
         return LICENSE_NAME
     if rel.startswith(f"{MOD_DIR}/"):
@@ -55,14 +55,14 @@ def _zip_path(rel: str) -> str | None:
 
 
 def _is_zipped(rel: str) -> bool:
-    """Return True for the licence text, every file under mod/ and the direct *.lua children of lua/fae/."""
+    """Return True for the licence text, every file under mod/ and the direct *.lua children of lua/bullshift/."""
     if rel == LICENSE_SOURCE or rel.startswith(f"{MOD_DIR}/"):
         return True
     return rel.endswith(".lua") and rel.rpartition("/")[0] == LUA_DIR
 
 
 def _source_members(archive: tarfile.TarFile, prefix: str) -> dict[str, tarfile.TarInfo]:
-    """Return {repository path: regular member} for mod/, lua/fae/ and the licence, refusing other entry types."""
+    """Return {repository path: regular member} for mod/, lua/bullshift/ and the licence, refusing other entry types."""
     files: dict[str, tarfile.TarInfo] = {}
     directories: list[str] = []
     # One pass over the members; pack.py caps the tar at MAX_ARCHIVE_BYTES, 512 bytes or more each.

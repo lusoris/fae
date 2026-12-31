@@ -1,0 +1,87 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Lusoris
+ * SPDX-License-Identifier: EUPL-1.2
+ *
+ * BullShift-specific layout rules layered on top of docs/stylesheets/theme.css.
+ */
+
+/* Honest status bar directly below the landing hero. */
+.md-typeset .bullshift-status {
+  background-color: color-mix(in srgb, var(--vx-amber) 9%, var(--vx-bg));
+  border: 0.05rem solid color-mix(in srgb, var(--vx-amber) 36%, var(--vx-bg));
+  border-left: 0.2rem solid var(--vx-amber);
+  border-radius: var(--vx-radius-m);
+  color: var(--vx-fg);
+  font-size: var(--vx-text-small);
+  line-height: 1.55;
+  margin: 0 0 var(--vx-space-6);
+  max-width: none;
+  padding: var(--vx-space-3) var(--vx-space-4);
+}
+
+.md-typeset .bullshift-status p {
+  margin: 0;
+  max-width: none;
+}
+
+/* Two-column status cards on the landing page ("Today" and "Not yet"). */
+.md-typeset .bullshift-cards.grid.cards {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
+
+.md-typeset .bullshift-cards.grid.cards > ul > li,
+.md-typeset .bullshift-cards.grid.cards > ul > li li {
+  max-width: none;
+}
+
+/* Figure container at full column width. */
+.md-typeset figure.bullshift-figure {
+  display: block;
+  margin: 1.6em 0;
+  max-width: 100%;
+  text-align: left;
+  width: 100%;
+}
+
+.md-typeset figure.bullshift-figure > p {
+  margin: 0;
+  max-width: none;
+}
+
+/* No display value here: it would override the theme rule that hides the figure of the other colour scheme. */
+.md-typeset figure.bullshift-figure img {
+  border-radius: var(--vx-radius-m);
+  height: auto;
+  max-width: 100%;
+  width: 100%;
+}
+
+.md-typeset figure.bullshift-figure figcaption {
+  color: var(--vx-fg-2);
+  font-size: var(--vx-text-small);
+  font-style: normal;
+  margin: var(--vx-space-3) 0 0;
+  max-width: var(--vx-measure);
+  text-align: left;
+}
+
+/* Start cards hold plain text, so they stay blocks where theme.css switches to a two-column grid. */
+@media screen and (max-width: 44.9375em) {
+  .md-typeset .vx-steps > ol {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .md-typeset .vx-steps > ol > li {
+    display: block;
+  }
+
+  .md-typeset .vx-steps > ol > li::before {
+    margin-bottom: var(--vx-space-2);
+  }
+}
+
+/* Keep names such as BULLSHIFT_BOARD_TOGGLE whole in narrow tables; the table scrolls sideways instead. */
+.md-typeset table:not([class]) td code {
+  overflow-wrap: normal;
+  word-break: normal;
+}

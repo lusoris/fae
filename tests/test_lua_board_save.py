@@ -8,10 +8,10 @@ import unittest
 
 import lua_spec
 
-LIFECYCLE = lua_spec.ROOT / "lua" / "fae" / "JobLifecycle.lua"
-BOARD = lua_spec.ROOT / "lua" / "fae" / "JobBoard.lua"
-RECEIPTS = lua_spec.ROOT / "lua" / "fae" / "Receipts.lua"
-SAVE = lua_spec.ROOT / "lua" / "fae" / "BoardSave.lua"
+LIFECYCLE = lua_spec.ROOT / "lua" / "bullshift" / "JobLifecycle.lua"
+BOARD = lua_spec.ROOT / "lua" / "bullshift" / "JobBoard.lua"
+RECEIPTS = lua_spec.ROOT / "lua" / "bullshift" / "Receipts.lua"
+SAVE = lua_spec.ROOT / "lua" / "bullshift" / "BoardSave.lua"
 
 # Each mutant plants one defect in BoardSave.lua the spec must catch: (name, original text, replacement).
 SAVE_MUTANTS = (

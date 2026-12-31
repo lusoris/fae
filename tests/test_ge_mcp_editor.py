@@ -4,7 +4,7 @@
 
 A temporary folder holds a repo root with a fake pinned checkout, a fake
 Wine prefix (AppData folder, editor.exe, a Z: link to /), a fake home with
-two Steam libraries and a fae-owned scene. systemctl and systemd-run go
+two Steam libraries and a bullshift-owned scene. systemctl and systemd-run go
 through a fake runner that prints the state words systemd prints; the wait
 loop gets a fake sleep and clock that write the editor log.
 
@@ -61,7 +61,7 @@ FILES = {"LICENSE": "MIT fixture\n", "lua/ge_mcp_poller.lua": POLLER, "ge_mcp/__
 OLD_ARMED = "[GE-MCP] bridge armed. listener id=1  loop playing=true"
 NEW_ARMED = "[GE-MCP] bridge armed. listener id=7  loop playing=true"
 STOPPED = "[GE-MCP] bridge armed. listener id=8  loop playing=false"
-FIXTURE_BIN = pathlib.Path(tempfile.gettempdir(), "fae-fixture-bin").absolute()
+FIXTURE_BIN = pathlib.Path(tempfile.gettempdir(), "bullshift-fixture-bin").absolute()
 UMU = str(FIXTURE_BIN / "umu-run")
 ENV = str(FIXTURE_BIN / "env")
 WHICH = {"umu-run": UMU, "env": ENV}
@@ -333,11 +333,11 @@ class Fixture(unittest.TestCase):
         self.proton = self.base / "lib2" / "steamapps" / "common" / "Proton 10.0"
         write_files(self.proton, {"proton": PROTON_SCRIPT})
         write_files(self.home, {".steam/root/steamapps/libraryfolders.vdf": vdf([self.base / "lib1", self.base / "lib2"])})
-        self.scene = self.root / ".cache" / "fae-scenes" / "s.i3d"
+        self.scene = self.root / ".cache" / "bullshift-scenes" / "s.i3d"
         write_files(self.scene.parent, {"s.i3d": "<i3D/>\n"})
         self.log = self.appdata / editor.LOG_NAME
         self.log.write_text(f"old line\n{OLD_ARMED}\n", encoding="utf-8")
-        self.env = {"FAE_GE_APPDATA": str(self.appdata), "DISPLAY": ":0", "FAE_PLANTED_SECRET": "planted"}
+        self.env = {"BULLSHIFT_GE_APPDATA": str(self.appdata), "DISPLAY": ":0", "BULLSHIFT_PLANTED_SECRET": "planted"}
         self.runtime = self.base / "run"
         self.runtime.mkdir()
 
@@ -374,7 +374,7 @@ class Wrapper(unittest.TestCase):
 
     def test_header_marks_always_loaded_and_hidden(self) -> None:
         """The wrapper header loads it at editor start, hides it from the menu and carries the licence."""
-        for line in ("-- AlwaysLoaded: yes", "-- Hide: yes", "-- Name:fae GE-MCP autoload",
+        for line in ("-- AlwaysLoaded: yes", "-- Hide: yes", "-- Name:bullshift GE-MCP autoload",
                      "-- SPDX-" + "License-Identifier: EUPL-1.2"):  # split so reuse lint skips it
             self.assertIn(line + "\n", self.TEXT)
 
@@ -387,13 +387,13 @@ class Wrapper(unittest.TestCase):
         """The wrapper registers one scene-open listener, guarded against a second load."""
         self.assertEqual(self.TEXT.count("addEventListener("), 1)
         self.assertIn("HookType.ON_FILE_OPEN", self.TEXT)
-        self.assertIn('rawget(_G, "__faeGeMcpOpenHandle") ~= nil', self.TEXT)
+        self.assertIn('rawget(_G, "__bullshiftGeMcpOpenHandle") ~= nil', self.TEXT)
 
     def test_arms_nothing_while_loading(self) -> None:
         """No top-level statement arms or sources the poller; only the scene-open listener does."""
         top = [line for line in self.TEXT.splitlines() if line and not line[0].isspace() and not line.startswith("--")]
-        self.assertFalse([line for line in top if "faeGeMcpArm(" in line and "function" not in line or "source(" in line])
-        self.assertIn("addEventListener(HookType.ON_FILE_OPEN, faeGeMcpArm)", self.TEXT)
+        self.assertFalse([line for line in top if "bullshiftGeMcpArm(" in line and "function" not in line or "source(" in line])
+        self.assertIn("addEventListener(HookType.ON_FILE_OPEN, bullshiftGeMcpArm)", self.TEXT)
 
     def test_never_touches_the_mailbox(self) -> None:
         """The wrapper never opens files, reads the mailbox or runs loaded code itself."""
@@ -407,7 +407,7 @@ class Install(Fixture):
         appdata = self.appdata.with_name(self.appdata.name + "\n")
         with self.assertRaises(editor.EditorError) as caught:
             editor.editor_exe(self.prefix, appdata)
-        self.assertEqual(str(caught.exception), "FAE_GE_APPDATA folder name carries no editor version")
+        self.assertEqual(str(caught.exception), "BULLSHIFT_GE_APPDATA folder name carries no editor version")
 
     def test_copies_pinned_bytes(self) -> None:
         """Install copies the pinned poller and the committed wrapper byte for byte, nothing else."""
@@ -489,14 +489,14 @@ class Install(Fixture):
         self.assertIn("does not list lua/ge_mcp_poller.lua", report["error"])
 
     def test_missing_appdata_refused(self) -> None:
-        """Install without FAE_GE_APPDATA is refused and names the variable."""
+        """Install without BULLSHIFT_GE_APPDATA is refused and names the variable."""
         rc, report = self.main(["install"], env={})
         self.assertEqual(rc, 1)
-        self.assertIn("FAE_GE_APPDATA", report["error"])
+        self.assertIn("BULLSHIFT_GE_APPDATA", report["error"])
 
     def test_stale_game_dir_does_not_block(self) -> None:
-        """A FAE_GE_GAME_DIR that no longer exists blocks neither install nor status: only the launcher reads it."""
-        self.env["FAE_GE_GAME_DIR"] = str(self.base / "gone")
+        """A BULLSHIFT_GE_GAME_DIR that no longer exists blocks neither install nor status: only the launcher reads it."""
+        self.env["BULLSHIFT_GE_GAME_DIR"] = str(self.base / "gone")
         self.assertEqual(self.main(["install"])[0], 0)
         rc, report = self.main(["status"])
         self.assertEqual((rc, report["scripts"]), (0, editor.INSTALLED))
@@ -533,13 +533,13 @@ class Install(Fixture):
         self.assertEqual(editor.installed_state(self.appdata, self.pin), editor.INSTALLED)
 
     def test_copy_ignores_symlink_at_fixed_temp_name(self) -> None:
-        """A symlink at <target>.fae-tmp leaves its outside target untouched while _copy writes target."""
+        """A symlink at <target>.bullshift-tmp leaves its outside target untouched while _copy writes target."""
         outside = self.base / "outside.lua"
         outside.write_bytes(b"outside bytes untouched\n")
         scripts = self.appdata / "scripts"
         scripts.mkdir()
         target = scripts / "ge_mcp_poller.lua"
-        self.symlink(scripts / "ge_mcp_poller.lua.fae-tmp", outside)
+        self.symlink(scripts / "ge_mcp_poller.lua.bullshift-tmp", outside)
         source = self.checkout / editor.POLLER_REL
         editor._copy(source.read_bytes(), target)
         self.assertEqual(outside.read_bytes(), b"outside bytes untouched\n")
@@ -547,7 +547,7 @@ class Install(Fixture):
         self.assertFalse(target.is_symlink())
 
     def test_copy_cleans_temp_on_failure_and_sets_posix_mode(self) -> None:
-        """A failed _copy leaves no *.fae-tmp entry or leaked fd, and POSIX installs use mode 0600."""
+        """A failed _copy leaves no *.bullshift-tmp entry or leaked fd, and POSIX installs use mode 0600."""
         folder = self.base / "stage"
         folder.mkdir()
         leaked: list[int] = []
@@ -566,7 +566,7 @@ class Install(Fixture):
         self.assertEqual(len(leaked), 1)
         with self.assertRaises(OSError):
             os.fstat(leaked[0])
-        self.assertEqual([entry.name for entry in folder.iterdir() if entry.name.endswith(".fae-tmp")], [])
+        self.assertEqual([entry.name for entry in folder.iterdir() if entry.name.endswith(".bullshift-tmp")], [])
         self.install()
         if os.name == "posix":
             scripts = self.appdata / "scripts"
@@ -787,7 +787,7 @@ class Start(Fixture):
         self.assertIn(f"PROTONPATH={self.proton}", argv)
         self.assertIn("DISPLAY=:0", argv)
         self.assertEqual(argv[-3:], [UMU, str(self.exe), "Z:" + str(self.scene).replace("/", "\\")])
-        self.assertFalse([word for word in argv if "PLANTED" in word or "FAE_GE_APPDATA" in word or "--setenv" in word])
+        self.assertFalse([word for word in argv if "PLANTED" in word or "BULLSHIFT_GE_APPDATA" in word or "--setenv" in word])
         self.assertEqual(
             [timeout for _, timeout in run.calls],
             [10.0, 10.0, 10.0, 8, 6, 6],
@@ -831,7 +831,7 @@ class Start(Fixture):
         argv = next(argv for argv, _ in run.calls if argv[:2] == ["systemd-run", "--user"])
         command = argv[argv.index(ENV):-3]
         child = [real_env, *command[1:], sys.executable, "-I", "-c", "import os; print(' '.join(sorted(os.environ)))"]
-        parent = {"FAE_PLANTED_SECRET": "planted", "FAE_GE_APPDATA": str(self.appdata), "PATH": "/usr/bin:/bin"}
+        parent = {"BULLSHIFT_PLANTED_SECRET": "planted", "BULLSHIFT_GE_APPDATA": str(self.appdata), "PATH": "/usr/bin:/bin"}
         done = subprocess.run(child, env=parent, capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         # PEP 538: CPython itself sets LC_CTYPE when the child starts under the C locale.
@@ -994,7 +994,7 @@ class Start(Fixture):
         self.install()
         outside = self.base / "elsewhere.i3d"
         outside.write_text("<i3D/>\n", encoding="utf-8")
-        cases = {str(outside): "outside the fae checkout", str(self.scene) + ".xml": "must be an .i3d",
+        cases = {str(outside): "outside the bullshift checkout", str(self.scene) + ".xml": "must be an .i3d",
                  str(self.scene.with_name("gone.i3d")): "does not exist"}
         for raw, text in cases.items():
             with self.subTest(raw=raw):
@@ -1013,16 +1013,16 @@ class Start(Fixture):
         self.symlink(link, outside)
         rc, report = self.main(["start", "--scene", str(link)])
         self.assertEqual(rc, 1)
-        self.assertIn("outside the fae checkout", report["error"])
+        self.assertIn("outside the bullshift checkout", report["error"])
 
-    def test_fae_scene_resolves_before_suffix_and_accepts_valid_alias(self) -> None:
-        """fae_scene rejects an in-checkout .i3d alias to non-.i3d and returns the resolved path for a valid alias."""
+    def test_bullshift_scene_resolves_before_suffix_and_accepts_valid_alias(self) -> None:
+        """bullshift_scene rejects an in-checkout .i3d alias to non-.i3d and returns the resolved path for a valid alias."""
         notes = self.scene.with_name("notes.xml")
         notes.write_text("<notes/>\n", encoding="utf-8")
         bad_alias = self.scene.with_name("alias.i3d")
         self.symlink(bad_alias, notes)
         with self.assertRaises(editor.EditorError) as caught:
-            editor.fae_scene(str(bad_alias), self.root)
+            editor.bullshift_scene(str(bad_alias), self.root)
         self.assertEqual(str(caught.exception), "the scene must be an .i3d file")
         self.install()
         run = Units()
@@ -1032,7 +1032,7 @@ class Start(Fixture):
         self.assertEqual(run.calls, [])
         good_alias = self.scene.with_name("valid-alias.i3d")
         self.symlink(good_alias, self.scene)
-        self.assertEqual(editor.fae_scene(str(good_alias), self.root), self.scene.resolve())
+        self.assertEqual(editor.bullshift_scene(str(good_alias), self.root), self.scene.resolve())
 
     def test_windows_path_maps_nested_ordinary_path(self) -> None:
         """windows_path maps a nested ordinary host path to Z:\\... exactly."""
@@ -2228,7 +2228,7 @@ class Failures(Fixture):
             return digest(path)
 
         with mock.patch.object(editor.pinlib, "sha256_file", side_effect=unreadable):
-            result = self.main(["status"], env={"FAE_GE_APPDATA": str(home)}, home=home)
+            result = self.main(["status"], env={"BULLSHIFT_GE_APPDATA": str(home)}, home=home)
         self.assertEqual(result, (1, {"ok": False, "error":
             "editor.py status: filesystem or process operation failed: PermissionError (EACCES)"}))
 
@@ -2451,8 +2451,8 @@ class SymlinkHomeMask(Fixture):
         with tempfile.TemporaryDirectory() as link_tmp:
             link_home = pathlib.Path(link_tmp).resolve() / "u"
             self.symlink(link_home, self.base)
-            sym_scene = link_home / "repo" / ".cache" / "fae-scenes" / "s.i3d"
-            env = {**self.env, "FAE_GE_PROTONPATH": str(self.proton)}
+            sym_scene = link_home / "repo" / ".cache" / "bullshift-scenes" / "s.i3d"
+            env = {**self.env, "BULLSHIFT_GE_PROTONPATH": str(self.proton)}
             rc, report = self.main(
                 ["start", "--scene", str(sym_scene), "--wait", "10"],
                 run=Units(),
@@ -2460,7 +2460,7 @@ class SymlinkHomeMask(Fixture):
                 env=env,
                 home=link_home,
             )
-        self.assertEqual((rc, report["scene"]), (0, "~/repo/.cache/fae-scenes/s.i3d"))
+        self.assertEqual((rc, report["scene"]), (0, "~/repo/.cache/bullshift-scenes/s.i3d"))
         self.assertNotIn(str(self.base), self.raw)
         self.assertNotIn(str(link_home), self.raw)
 
@@ -2498,9 +2498,9 @@ class Proton(Fixture):
         """A missing named Proton home produces the fixed JSON error."""
         if self.no_symlink is not None:
             self.skipTest(self.no_symlink)  # without the Z: link, start_plan stops at windows_path first
-        env = {**self.env, "FAE_GE_PROTONPATH": "~fae-ge-test-nonexistent-user/Proton"}
+        env = {**self.env, "BULLSHIFT_GE_PROTONPATH": "~bullshift-ge-test-nonexistent-user/Proton"}
         rc, report = self.main(["start", "--scene", str(self.scene)], env=env)
-        self.assertEqual((rc, report), (1, {"ok": False, "error": "FAE_GE_PROTONPATH could not expand its home folder"}))
+        self.assertEqual((rc, report), (1, {"ok": False, "error": "BULLSHIFT_GE_PROTONPATH could not expand its home folder"}))
         self.assertNotIn("Traceback", self.raw)
 
 
@@ -2525,20 +2525,20 @@ class Proton(Fixture):
             editor.proton_path({}, self.home)
 
     def test_explicit_path_wins_and_is_checked(self) -> None:
-        """FAE_GE_PROTONPATH wins and must hold a proton script."""
-        self.assertEqual(editor.proton_path({"FAE_GE_PROTONPATH": str(self.proton)}, self.home), self.proton)
+        """BULLSHIFT_GE_PROTONPATH wins and must hold a proton script."""
+        self.assertEqual(editor.proton_path({"BULLSHIFT_GE_PROTONPATH": str(self.proton)}, self.home), self.proton)
         with self.assertRaisesRegex(editor.EditorError, "no proton script"):
-            editor.proton_path({"FAE_GE_PROTONPATH": str(self.base)}, self.home)
+            editor.proton_path({"BULLSHIFT_GE_PROTONPATH": str(self.base)}, self.home)
 
     def test_relative_protonpath_becomes_absolute(self) -> None:
-        """A relative FAE_GE_PROTONPATH resolves against cwd to an absolute path in proton_path and unit_argv."""
+        """A relative BULLSHIFT_GE_PROTONPATH resolves against cwd to an absolute path in proton_path and unit_argv."""
         before = pathlib.Path.cwd()
-        env = {**self.env, "FAE_GE_PROTONPATH": self.proton.name}
+        env = {**self.env, "BULLSHIFT_GE_PROTONPATH": self.proton.name}
         with _chdir(self.proton.parent):
-            got = editor.proton_path({"FAE_GE_PROTONPATH": self.proton.name}, self.home)
+            got = editor.proton_path({"BULLSHIFT_GE_PROTONPATH": self.proton.name}, self.home)
             self.assertTrue(got.is_absolute())
             self.assertEqual(got, self.proton)
-            self.assertEqual(editor.proton_path({"FAE_GE_PROTONPATH": self.proton.name}, self.base / "nohome"),
+            self.assertEqual(editor.proton_path({"BULLSHIFT_GE_PROTONPATH": self.proton.name}, self.base / "nohome"),
                              self.proton)
             if self.no_symlink is None:
                 with mock.patch.object(editor.shutil, "which", side_effect=WHICH.get):
@@ -2553,8 +2553,8 @@ class Proton(Fixture):
 
     def test_unknown_name_refused(self) -> None:
         """A Proton name found in no library is refused."""
-        with self.assertRaisesRegex(editor.EditorError, "FAE_GE_PROTON was not found in the Steam libraries"):
-            editor.proton_path({"FAE_GE_PROTON": "Proton 9.0"}, self.home)
+        with self.assertRaisesRegex(editor.EditorError, "BULLSHIFT_GE_PROTON was not found in the Steam libraries"):
+            editor.proton_path({"BULLSHIFT_GE_PROTON": "Proton 9.0"}, self.home)
 
     def test_library_cap(self) -> None:
         """Only the first MAX_LIBRARIES libraries are read, so a later Proton is not found."""
@@ -2592,7 +2592,7 @@ class Proton(Fixture):
         self.assertTrue(str(caught.exception).startswith(required), str(caught.exception))
         if os.name != "nt":  # Windows adds ": <error kind>" for a directory it refuses to open.
             self.assertEqual(str(caught.exception), required)
-        self.assertEqual(editor.proton_path({"FAE_GE_PROTONPATH": str(self.proton)}, self.home), self.proton)
+        self.assertEqual(editor.proton_path({"BULLSHIFT_GE_PROTONPATH": str(self.proton)}, self.home), self.proton)
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "POSIX mkfifo is required to test a named pipe at libraryfolders.vdf")
     def test_steam_libraries_fifo_refused_without_blocking(self) -> None:
@@ -2603,7 +2603,7 @@ class Proton(Fixture):
         threads: list[threading.Thread] = []
         self.addCleanup(_release_fifo_threads, vdf_path, threads)
         with mock.patch.object(editor, "steam_libraries", side_effect=AssertionError("override must not read the vdf")):
-            self.assertEqual(editor.proton_path({"FAE_GE_PROTONPATH": str(self.proton)}, self.home), self.proton)
+            self.assertEqual(editor.proton_path({"BULLSHIFT_GE_PROTONPATH": str(self.proton)}, self.home), self.proton)
         outcome: list[object] = []
         thread = threading.Thread(
             target=lambda: _capture_call(lambda h: editor.proton_path({}, h), self.home, outcome), daemon=True
@@ -2631,7 +2631,7 @@ class Exe(Fixture):
         with self.assertRaises(editor.EditorError) as caught:
             editor.wine_prefix(appdata)
         self.assertEqual(
-            str(caught.exception), "FAE_GE_APPDATA is not inside a Wine prefix (drive_c next to dosdevices)"
+            str(caught.exception), "BULLSHIFT_GE_APPDATA is not inside a Wine prefix (drive_c next to dosdevices)"
         )
 
     def test_version_from_appdata_name(self) -> None:
@@ -2661,7 +2661,7 @@ class StatusStop(Fixture):
 import pathlib, runpy, sys
 api = runpy.run_path(sys.argv[1])
 root, home, appdata = map(pathlib.Path, sys.argv[2:])
-sys.exit(api['main'](['status'], environ={'FAE_GE_APPDATA': str(appdata)}, root=root,
+sys.exit(api['main'](['status'], environ={'BULLSHIFT_GE_APPDATA': str(appdata)}, root=root,
                     run=lambda *_: (3, 'inactive\\n', ''), home=home))
 """
         command = [sys.executable, "-I", "-B", "-c", script, str(ROOT / "tools/ge_mcp/editor.py"),
@@ -2724,7 +2724,7 @@ sys.exit(api['main'](['status'], environ={'FAE_GE_APPDATA': str(appdata)}, root=
 
     def test_armed_record_refuses_scene_filename_and_trailing_text(self) -> None:
         """Both readers reject a spoofed load message and any suffix on a valid record."""
-        load = "[fae] scene opened, arming the GE-MCP poller: "
+        load = "[bullshift] scene opened, arming the GE-MCP poller: "
         spoofed = (
             load + "[GE-MCP] bridge armed loop playing=true.i3d",
             load + NEW_ARMED + ".i3d",
@@ -2789,11 +2789,11 @@ sys.exit(api['main'](['status'], environ={'FAE_GE_APPDATA': str(appdata)}, root=
 
     def test_committed_wrapper_is_licensed_and_tracked_path(self) -> None:
         """The wrapper is read from its tracked path under tools/ge_mcp/editor."""
-        self.assertEqual(editor.WRAPPER, ROOT / "tools" / "ge_mcp" / "editor" / "fae_ge_mcp_autoload.lua")
+        self.assertEqual(editor.WRAPPER, ROOT / "tools" / "ge_mcp" / "editor" / "bullshift_ge_mcp_autoload.lua")
 
 
 # Runs the committed wrapper in a Lua 5.1 interpreter with stub editor
-# functions. The harness is fae test code: it loads the wrapper the way the
+# functions. The harness is bullshift test code: it loads the wrapper the way the
 # editor does (user scripts first, the editor's hook globals after), then
 # opens scenes and prints one key=value line per observation.
 HARNESS = r"""
@@ -2831,7 +2831,7 @@ note("sourced_at_load", #sourced)
 note("metatable_while_waiting", getmetatable(_G) ~= nil and getmetatable(_G) ~= foreign)
 if mode == "twice" then dofile(wrapper) end
 if mode ~= "hooks-first" then defineHooks() end
-note("metatable_after_hooks", getmetatable(_G) == nil and "none" or (getmetatable(_G) == foreign and "foreign" or "fae"))
+note("metatable_after_hooks", getmetatable(_G) == nil and "none" or (getmetatable(_G) == foreign and "foreign" or "bullshift"))
 note("listeners", #(listeners[0] or {}))
 openScene("C:/scene.i3d")
 openScene("C:/scene.i3d")
@@ -2848,11 +2848,11 @@ def lua_interpreters() -> list:
     return [path for path in (shutil.which(name) for name in ("lua5.1", "luajit")) if path]
 
 
-# GIANTS Editor 10.0.14 saved this empty scene (2026-11-30, File > New, File > Save As fae-audit.i3d);
+# GIANTS Editor 10.0.14 saved this empty scene (2026-11-30, File > New, File > Save As bullshift-audit.i3d);
 # the Export element naming the editor is left out here, as scene --new leaves it out.
 EDITOR_SAVED = """<?xml version="1.0" encoding="iso-8859-1"?>
 
-<i3D name="fae-audit.i3d" version="1.6" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" \
+<i3D name="bullshift-audit.i3d" version="1.6" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" \
 xsi:noNamespaceSchemaLocation="http://i3d.giants.ch/schema/i3d-1.6.xsd">
   <Asset>
   </Asset>
@@ -2881,16 +2881,16 @@ def xml_shape(root) -> list[tuple]:
 
 
 class NewScene(Fixture):
-    """editor.py scene --new writes an empty scene skeleton into .cache/fae-scenes/ only."""
+    """editor.py scene --new writes an empty scene skeleton into .cache/bullshift-scenes/ only."""
 
-    MOVED_FOLDER_MESSAGE = "the checkout path .cache/fae-scenes no longer leads to the folder scene --new opened"
+    MOVED_FOLDER_MESSAGE = "the checkout path .cache/bullshift-scenes no longer leads to the folder scene --new opened"
     MOVED_AFTER_LINK_MESSAGE = f"{MOVED_FOLDER_MESSAGE}; the scene was linked in the opened folder and left there"
 
     def setUp(self) -> None:
         """Start from a fresh checkout: no .cache folder, a folder outside the checkout to watch."""
         super().setUp()
         shutil.rmtree(self.root / ".cache")
-        self.folder = self.root / ".cache" / "fae-scenes"
+        self.folder = self.root / ".cache" / "bullshift-scenes"
         self.outside = self.base / "outside"
         self.outside.mkdir()
 
@@ -2900,18 +2900,18 @@ class NewScene(Fixture):
         return self.main(["scene", f"--new={name}"], run=self.run, env={}, **kwargs)
 
     def test_new_scene_on_fresh_checkout(self) -> None:
-        """A fresh checkout gets .cache/fae-scenes/<name>.i3d; no settings, pin, lock or systemd call is used."""
+        """A fresh checkout gets .cache/bullshift-scenes/<name>.i3d; no settings, pin, lock or systemd call is used."""
         self.require_unnamed_scene_output()
         self.assertFalse((self.root / ".cache").exists())
         (self.root / "tools" / "ge_mcp" / "pin.json").unlink()
-        rc, report = self.new_scene("fae-audit")
+        rc, report = self.new_scene("bullshift-audit")
         self.assertEqual(rc, 0, report)
-        data = (self.folder / "fae-audit.i3d").read_bytes()
-        self.assertEqual(report, {"ok": True, "scene": ".cache/fae-scenes/fae-audit.i3d", "bytes": len(data)})
-        self.assertEqual(data, editor.scene_skeleton("fae-audit.i3d"))
+        data = (self.folder / "bullshift-audit.i3d").read_bytes()
+        self.assertEqual(report, {"ok": True, "scene": ".cache/bullshift-scenes/bullshift-audit.i3d", "bytes": len(data)})
+        self.assertEqual(data, editor.scene_skeleton("bullshift-audit.i3d"))
         self.assertEqual(self.run.calls, [])
         self.assertFalse((self.runtime / editor.LOCK_NAME).exists())
-        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["fae-audit.i3d"])
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["bullshift-audit.i3d"])
 
     def test_new_scene_in_a_4090_byte_checkout(self) -> None:
         """Publish the complete scene when appending /.cache to the checkout would exceed Linux PATH_MAX."""
@@ -2926,9 +2926,9 @@ class NewScene(Fixture):
         self.root = root
         self.require_unnamed_scene_output()
 
-        rc, report = self.new_scene("fae-audit")
-        expected = editor.scene_skeleton("fae-audit.i3d")
-        scene = ".cache/fae-scenes/fae-audit.i3d"
+        rc, report = self.new_scene("bullshift-audit")
+        expected = editor.scene_skeleton("bullshift-audit.i3d")
+        scene = ".cache/bullshift-scenes/bullshift-audit.i3d"
         self.assertEqual((rc, report), (0, {"ok": True, "scene": scene, "bytes": len(expected)}))
         root_fd = os.open(root, editor.DIR_OPEN)
         self.addCleanup(os.close, root_fd)
@@ -2938,7 +2938,7 @@ class NewScene(Fixture):
 
     def test_new_scene_matches_the_editor_saved_shape(self) -> None:
         """The skeleton parses to the editor-saved scene minus Export: same tags, order, attributes, no text."""
-        data = editor.scene_skeleton("fae-audit.i3d")
+        data = editor.scene_skeleton("bullshift-audit.i3d")
         self.assertTrue(data.startswith(b'<?xml version="1.0" encoding="iso-8859-1"?>\n'))
         made = ET.fromstring(data)
         saved = ET.fromstring(EDITOR_SAVED.encode("iso-8859-1"))
@@ -2948,12 +2948,12 @@ class NewScene(Fixture):
         self.assertNotIn(b"GIANTS", data)
 
     def test_new_scene_passes_the_start_scene_check(self) -> None:
-        """start's own scene check accepts the written file as a fae-owned .i3d scene."""
+        """start's own scene check accepts the written file as a bullshift-owned .i3d scene."""
         self.require_unnamed_scene_output()
-        rc, report = self.new_scene("fae-audit.i3d")
+        rc, report = self.new_scene("bullshift-audit.i3d")
         self.assertEqual(rc, 0, report)
-        self.assertEqual(editor.fae_scene(str(self.root / report["scene"]), self.root),
-                         (self.folder / "fae-audit.i3d").resolve())
+        self.assertEqual(editor.bullshift_scene(str(self.root / report["scene"]), self.root),
+                         (self.folder / "bullshift-audit.i3d").resolve())
 
     def test_new_scene_follows_a_symlink_to_the_checkout_root(self) -> None:
         """A checkout alias yields the scene at the same path under the real root."""
@@ -2961,42 +2961,42 @@ class NewScene(Fixture):
         self.symlink(alias, self.root)
         self.root = alias
         self.require_unnamed_scene_output()
-        rc, report = self.new_scene("fae-audit")
-        self.assertEqual((rc, report.get("scene")), (0, ".cache/fae-scenes/fae-audit.i3d"), report)
-        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+        rc, report = self.new_scene("bullshift-audit")
+        self.assertEqual((rc, report.get("scene")), (0, ".cache/bullshift-scenes/bullshift-audit.i3d"), report)
+        self.assertEqual((self.folder / "bullshift-audit.i3d").read_bytes(), editor.scene_skeleton("bullshift-audit.i3d"))
 
     def test_i3d_suffix_is_optional_and_case_free(self) -> None:
         """NAME.i3d and NAME.I3D write NAME.i3d with the skeleton; mixed case, digits, _ and - are kept."""
         self.require_unnamed_scene_output()
         # Bound: two valid .i3d suffix-case inputs.
-        for name, file_name in (("Fae_Audit-2.i3d", "Fae_Audit-2.i3d"), ("x9.I3D", "x9.i3d")):
+        for name, file_name in (("BullShift_Audit-2.i3d", "BullShift_Audit-2.i3d"), ("x9.I3D", "x9.i3d")):
             with self.subTest(name=name):
                 rc, report = self.new_scene(name)
-                self.assertEqual((rc, report.get("scene")), (0, f".cache/fae-scenes/{file_name}"), report)
+                self.assertEqual((rc, report.get("scene")), (0, f".cache/bullshift-scenes/{file_name}"), report)
                 self.assertEqual((self.folder / file_name).read_bytes(), editor.scene_skeleton(file_name))
 
     def test_existing_scene_is_never_replaced(self) -> None:
         """An existing file of that name stays byte-identical and the command exits 1."""
         self.require_unnamed_scene_output()
         self.folder.mkdir(parents=True)
-        (self.folder / "fae-audit.i3d").write_bytes(b"keep\n")
-        rc, report = self.new_scene("fae-audit")
+        (self.folder / "bullshift-audit.i3d").write_bytes(b"keep\n")
+        rc, report = self.new_scene("bullshift-audit")
         self.assertEqual(rc, 1)
-        self.assertEqual(report["error"], "editor.py scene: the scene fae-audit.i3d already exists; "
+        self.assertEqual(report["error"], "editor.py scene: the scene bullshift-audit.i3d already exists; "
                          "scene --new never replaces a file: FileExistsError (EEXIST)")
-        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), b"keep\n")
+        self.assertEqual((self.folder / "bullshift-audit.i3d").read_bytes(), b"keep\n")
 
     def test_write_new_link_refusals(self) -> None:
         """Refuse an occupied name with its message and EEXIST cause, keep the entry's bytes and create no scene."""
         self.require_unnamed_scene_output()
         fd = editor.scene_folder(self.root)
         self.addCleanup(os.close, fd)
-        occupied = self.folder / "fae-audit.i3d"
+        occupied = self.folder / "bullshift-audit.i3d"
         occupied.write_bytes(b"keep\n")
         with self.assertRaises(editor.EditorError) as raised:
             editor.write_new(fd, self.root, occupied.name, b"new scene")
         self.assertEqual(str(raised.exception),
-                         "the scene fae-audit.i3d already exists; scene --new never replaces a file")
+                         "the scene bullshift-audit.i3d already exists; scene --new never replaces a file")
         self.assertEqual(raised.exception.__cause__.errno, errno.EEXIST)
         self.assertEqual(occupied.read_bytes(), b"keep\n")
         self.assertEqual(list(self.folder.iterdir()), [occupied])
@@ -3187,8 +3187,8 @@ class NewScene(Fixture):
         self.require_unnamed_scene_output()
         self.folder.mkdir(parents=True)
         target = self.outside / "target.i3d"
-        self.symlink(self.folder / "fae-audit.i3d", target)
-        rc, report = self.new_scene("fae-audit")
+        self.symlink(self.folder / "bullshift-audit.i3d", target)
+        rc, report = self.new_scene("bullshift-audit")
         self.assertEqual(rc, 1)
         self.assertIn("already exists", report["error"])
         self.assertFalse(target.exists())
@@ -3207,14 +3207,14 @@ class NewScene(Fixture):
         self.assertEqual([p.name for p in self.base.iterdir() if p.suffix == ".i3d"], [])
 
     def test_symlinked_scene_folder_is_refused(self) -> None:
-        """A .cache or fae-scenes symlink to a folder outside the checkout is refused; nothing is made there."""
+        """A .cache or bullshift-scenes symlink to a folder outside the checkout is refused; nothing is made there."""
         for link in (self.root / ".cache", self.folder):
             with self.subTest(link=link.name):
                 shutil.rmtree(self.root / ".cache", ignore_errors=True)
                 (self.root / ".cache").unlink(missing_ok=True)
                 link.parent.mkdir(parents=True, exist_ok=True)
                 self.symlink(link, self.outside)
-                rc, report = self.new_scene("fae-audit")
+                rc, report = self.new_scene("bullshift-audit")
                 self.assertEqual(rc, 1)
                 self.assertIn("symlink", report["error"])
                 self.assertEqual(list(self.outside.iterdir()), [])
@@ -3233,7 +3233,7 @@ class NewScene(Fixture):
             return real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
 
         with mock.patch.object(editor.os, "stat", side_effect=stat_entry):
-            rc, report = self.new_scene("fae-audit")
+            rc, report = self.new_scene("bullshift-audit")
         self.assertEqual(rc, 1)
         self.assertIn("cannot create .cache: ", report["error"])
         self.assertEqual(list(self.outside.iterdir()), [])
@@ -3252,8 +3252,8 @@ class NewScene(Fixture):
 
         with mock.patch.object(editor.os, "stat", side_effect=stat_entry):
             editor.cmd_scene("trace", self.root)
-        self.assertEqual([(path, follow) for path, _, follow in lookups], [(".cache", False), ("fae-scenes", False)])
-        # Bound: SCENE_DIR holds the two fixed components (.cache and fae-scenes).
+        self.assertEqual([(path, follow) for path, _, follow in lookups], [(".cache", False), ("bullshift-scenes", False)])
+        # Bound: SCENE_DIR holds the two fixed components (.cache and bullshift-scenes).
         for (_, parent, _), expected in zip(lookups, (self.root, self.root / ".cache"), strict=True):
             self.assertIsNotNone(parent)
             self.assertTrue(os.path.samestat(parent, expected.stat()))
@@ -3262,41 +3262,41 @@ class NewScene(Fixture):
         """A cleanup EIO leaves the symlink refusal in force and the symlink target empty."""
         self.symlink(self.root / ".cache", self.outside)
         with self.scene_io(3) as calls, self.assertRaises(editor.EditorError) as raised:
-            editor.cmd_scene("fae-audit", self.root)
+            editor.cmd_scene("bullshift-audit", self.root)
         self.assertEqual(str(raised.exception), ".cache is a symlink; the scene folder must be a plain folder")
         self.assertEqual(calls, ["open", "stat", "close"])
         self.assertEqual(list(self.outside.iterdir()), [])
 
     def test_scene_folder_part_swapped_after_mkdir_is_not_followed(self) -> None:
-        """fae-scenes replaced by a symlink between its mkdir and its open is refused; nothing is made outside."""
+        """bullshift-scenes replaced by a symlink between its mkdir and its open is refused; nothing is made outside."""
         real_mkdir = os.mkdir
 
         def swap(path, mode=0o777, *, dir_fd=None):
-            """Make the part, then swap fae-scenes for a symlink to the outside folder."""
+            """Make the part, then swap bullshift-scenes for a symlink to the outside folder."""
             real_mkdir(path, mode, dir_fd=dir_fd)
-            if path == "fae-scenes":
+            if path == "bullshift-scenes":
                 os.rmdir(self.folder)
                 self.symlink(self.folder, self.outside)
 
         with mock.patch.object(editor.os, "mkdir", swap):
-            rc, report = self.new_scene("fae-audit")
+            rc, report = self.new_scene("bullshift-audit")
         self.assertEqual(rc, 1)
-        self.assertIn("cannot create .cache/fae-scenes: ", report["error"])
+        self.assertIn("cannot create .cache/bullshift-scenes: ", report["error"])
         self.assertEqual(list(self.outside.iterdir()), [])
 
     def test_scene_folder_that_is_a_file_is_refused(self) -> None:
-        """A file named fae-scenes where the folder belongs is a refusal naming the folder, not a traceback."""
+        """A file named bullshift-scenes where the folder belongs is a refusal naming the folder, not a traceback."""
         (self.root / ".cache").mkdir()
         self.folder.write_bytes(b"not a folder\n")
-        rc, report = self.new_scene("fae-audit")
+        rc, report = self.new_scene("bullshift-audit")
         self.assertEqual(rc, 1)
-        self.assertIn("cannot create .cache/fae-scenes", report["error"])
+        self.assertIn("cannot create .cache/bullshift-scenes", report["error"])
 
     def test_failed_write_leaves_no_partial_scene(self) -> None:
         """ENOSPC after a short write leaves no scene and survives an output close EIO."""
         self.require_unnamed_scene_output()
         real_write = os.write
-        size = len(editor.scene_skeleton("fae-audit.i3d"))
+        size = len(editor.scene_skeleton("bullshift-audit.i3d"))
 
         def write(fd, data):
             """Write ten bytes on the full request, then raise ENOSPC on the remaining bytes."""
@@ -3308,10 +3308,10 @@ class NewScene(Fixture):
         for fail_close in (False, True):
             with self.subTest(fail_close=fail_close), self.record_output_closes(fail_close=fail_close) as closed, \
                     mock.patch.object(editor.os, "write", write):
-                rc, report = self.new_scene("fae-audit")
+                rc, report = self.new_scene("bullshift-audit")
                 self.assertEqual(
                     (rc, report.get("error")),
-                    (1, "editor.py scene: writing the scene fae-audit.i3d failed: OSError (ENOSPC)"),
+                    (1, "editor.py scene: writing the scene bullshift-audit.i3d failed: OSError (ENOSPC)"),
                 )
                 self.assertEqual(len(closed), 1)
                 self.assertEqual(list(self.folder.iterdir()), [])
@@ -3320,9 +3320,9 @@ class NewScene(Fixture):
         """A zero-byte write refuses with the fixed message and leaves the scene folder empty."""
         self.require_unnamed_scene_output()
         with mock.patch.object(editor.os, "write", return_value=0) as write:
-            rc, report = self.new_scene("fae-audit")
+            rc, report = self.new_scene("bullshift-audit")
         self.assertEqual((rc, report.get("error")),
-                         (1, "writing the scene fae-audit.i3d failed: os.write returned zero bytes"))
+                         (1, "writing the scene bullshift-audit.i3d failed: os.write returned zero bytes"))
         write.assert_called_once()
         self.assertEqual(list(self.folder.iterdir()), [])
 
@@ -3336,16 +3336,16 @@ class NewScene(Fixture):
             return real_write(fd, data[:1])
 
         with mock.patch.object(editor.os, "write", side_effect=write_byte):
-            rc, report = self.new_scene("fae-audit")
+            rc, report = self.new_scene("bullshift-audit")
         self.assertEqual(rc, 0, report)
-        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+        self.assertEqual((self.folder / "bullshift-audit.i3d").read_bytes(), editor.scene_skeleton("bullshift-audit.i3d"))
 
     def test_one_byte_writes_use_one_call_per_byte(self) -> None:
         """A writer reporting one byte of progress uses exactly the length of the skeleton in calls."""
         self.require_unnamed_scene_output()
-        data = editor.scene_skeleton("fae-audit.i3d")
+        data = editor.scene_skeleton("bullshift-audit.i3d")
         with mock.patch.object(editor.os, "write", return_value=1) as write:
-            rc, report = self.new_scene("fae-audit")
+            rc, report = self.new_scene("bullshift-audit")
         self.assertEqual(write.call_count, len(data))
         self.assertEqual(rc, 0, report)
 
@@ -3354,9 +3354,9 @@ class NewScene(Fixture):
         self.require_unnamed_scene_output()
         with mock.patch.object(editor, "range", return_value=(0,), create=True), \
                 mock.patch.object(editor.os, "write", return_value=1) as write:
-            rc, report = self.new_scene("fae-audit")
+            rc, report = self.new_scene("bullshift-audit")
         self.assertEqual((rc, report.get("error")),
-                         (1, "writing the scene fae-audit.i3d failed: write loop ended with bytes remaining"))
+                         (1, "writing the scene bullshift-audit.i3d failed: write loop ended with bytes remaining"))
         write.assert_called_once()
         self.assertEqual(list(self.folder.iterdir()), [])
 
@@ -3413,38 +3413,38 @@ class NewScene(Fixture):
             yield calls
 
     SCENE_SETUP_IO_CASES = (
-        ("open", "setup checkout", errno.ENFILE, "cannot open the fae checkout"),
+        ("open", "setup checkout", errno.ENFILE, "cannot open the bullshift checkout"),
         ("stat", "setup .cache", errno.EIO, "cannot create .cache"),
         ("mkdir", "setup .cache", errno.ENOSPC, "cannot create .cache"),
         ("open", "setup .cache", errno.ENODEV, "cannot create .cache"),
         ("close", "setup checkout", errno.EBADF, "cannot create .cache"),
-        ("stat", "setup fae-scenes", errno.EIO, "cannot create .cache/fae-scenes"),
-        ("mkdir", "setup fae-scenes", errno.EDQUOT, "cannot create .cache/fae-scenes"),
-        ("open", "setup fae-scenes", errno.EREMOTE, "cannot create .cache/fae-scenes"),
-        ("close", "setup .cache", errno.ESTALE, "cannot create .cache/fae-scenes"),
+        ("stat", "setup bullshift-scenes", errno.EIO, "cannot create .cache/bullshift-scenes"),
+        ("mkdir", "setup bullshift-scenes", errno.EDQUOT, "cannot create .cache/bullshift-scenes"),
+        ("open", "setup bullshift-scenes", errno.EREMOTE, "cannot create .cache/bullshift-scenes"),
+        ("close", "setup .cache", errno.ESTALE, "cannot create .cache/bullshift-scenes"),
     )
     SCENE_WRITE_IO_CASES = (
-        ("open", "unnamed output", errno.EFBIG, "cannot create the scene fae-audit.i3d"),
-        ("write", "unnamed output first part", errno.ECOMM, "writing the scene fae-audit.i3d failed"),
-        ("write", "unnamed output remainder", errno.ENOSPC, "writing the scene fae-audit.i3d failed"),
+        ("open", "unnamed output", errno.EFBIG, "cannot create the scene bullshift-audit.i3d"),
+        ("write", "unnamed output first part", errno.ECOMM, "writing the scene bullshift-audit.i3d failed"),
+        ("write", "unnamed output remainder", errno.ENOSPC, "writing the scene bullshift-audit.i3d failed"),
         ("fstat", "before: held folder", errno.EOVERFLOW, editor.UNCHECKED_BEFORE),
         ("open", "before: lookup checkout", errno.ENOMEM, editor.UNCHECKED_BEFORE),
         ("open", "before: lookup .cache", errno.EMFILE, editor.UNCHECKED_BEFORE),
         ("close", "before: lookup checkout", errno.EBUSY, editor.UNCHECKED_BEFORE),
-        ("open", "before: lookup fae-scenes", errno.ENXIO, editor.UNCHECKED_BEFORE),
+        ("open", "before: lookup bullshift-scenes", errno.ENXIO, editor.UNCHECKED_BEFORE),
         ("close", "before: lookup .cache", errno.ERANGE, editor.UNCHECKED_BEFORE),
-        ("fstat", "before: lookup fae-scenes", errno.EPROTO, editor.UNCHECKED_BEFORE),
-        ("close", "before: lookup fae-scenes", errno.EILSEQ, editor.UNCHECKED_BEFORE),
-        ("link", "unnamed output", errno.EXDEV, "cannot create the scene fae-audit.i3d"),
+        ("fstat", "before: lookup bullshift-scenes", errno.EPROTO, editor.UNCHECKED_BEFORE),
+        ("close", "before: lookup bullshift-scenes", errno.EILSEQ, editor.UNCHECKED_BEFORE),
+        ("link", "unnamed output", errno.EXDEV, "cannot create the scene bullshift-audit.i3d"),
         ("close", "linked output", errno.ENOLCK, editor.CLOSE_AFTER_LINK),
         ("fstat", "after: held folder", errno.EFAULT, editor.UNCHECKED_AFTER),
         ("open", "after: lookup checkout", errno.ENOMSG, editor.UNCHECKED_AFTER),
         ("open", "after: lookup .cache", errno.EBADMSG, editor.UNCHECKED_AFTER),
         ("close", "after: lookup checkout", errno.EMLINK, editor.UNCHECKED_AFTER),
-        ("open", "after: lookup fae-scenes", errno.ETXTBSY, editor.UNCHECKED_AFTER),
+        ("open", "after: lookup bullshift-scenes", errno.ETXTBSY, editor.UNCHECKED_AFTER),
         ("close", "after: lookup .cache", errno.EDEADLK, editor.UNCHECKED_AFTER),
-        ("fstat", "after: lookup fae-scenes", errno.ENODATA, editor.UNCHECKED_AFTER),
-        ("close", "after: lookup fae-scenes", errno.ECANCELED, editor.UNCHECKED_AFTER),
+        ("fstat", "after: lookup bullshift-scenes", errno.ENODATA, editor.UNCHECKED_AFTER),
+        ("close", "after: lookup bullshift-scenes", errno.ECANCELED, editor.UNCHECKED_AFTER),
         ("close", "held folder", errno.ENOSYS, None),
     )
 
@@ -3491,36 +3491,36 @@ class NewScene(Fixture):
         root.mkdir()
         with self.scene_io(ordinal, number, fail_cleanup=fail_cleanup) as calls:
             if message is None:
-                result = editor.cmd_scene("fae-audit", root)
-                self.assertEqual(result["scene"], ".cache/fae-scenes/fae-audit.i3d")
+                result = editor.cmd_scene("bullshift-audit", root)
+                self.assertEqual(result["scene"], ".cache/bullshift-scenes/bullshift-audit.i3d")
             else:
                 with self.assertRaises(editor.EditorError) as raised:
-                    editor.cmd_scene("fae-audit", root)
+                    editor.cmd_scene("bullshift-audit", root)
                 self.assertEqual(str(raised.exception), f"{message}: OSError ({errno.errorcode[number]})")
         self.assertGreaterEqual(len(calls), ordinal)
         if fail_cleanup:
             self.assertEqual(calls[ordinal:ordinal + 1], ["cleanup close (EIO)"])
-        folder = root / ".cache" / "fae-scenes"
+        folder = root / ".cache" / "bullshift-scenes"
         entries = os.listdir(folder) if folder.exists() else []
-        self.assertCountEqual(entries, ["fae-audit.i3d"] if linked else [])
+        self.assertCountEqual(entries, ["bullshift-audit.i3d"] if linked else [])
 
     def test_successful_link_closes_output_once(self) -> None:
         """A successful link closes its output descriptor once and leaves the skeleton."""
         self.require_unnamed_scene_output()
         with self.record_output_closes() as closed:
-            rc, report = self.new_scene("fae-audit")
+            rc, report = self.new_scene("bullshift-audit")
         self.assertEqual(rc, 0, report)
         self.assertEqual(len(closed), 1)
-        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+        self.assertEqual((self.folder / "bullshift-audit.i3d").read_bytes(), editor.scene_skeleton("bullshift-audit.i3d"))
 
     def test_output_close_error_after_link_keeps_scene(self) -> None:
         """EIO closing the linked output is reported once and the skeleton stays in place."""
         self.require_unnamed_scene_output()
         with self.record_output_closes(fail_close=True) as closed:
-            rc, report = self.new_scene("fae-audit")
+            rc, report = self.new_scene("bullshift-audit")
         self.assertEqual((rc, report.get("error")), (1, f"{editor.CLOSE_AFTER_LINK}: OSError (EIO)"))
         self.assertEqual(len(closed), 1)
-        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+        self.assertEqual((self.folder / "bullshift-audit.i3d").read_bytes(), editor.scene_skeleton("bullshift-audit.i3d"))
 
     def test_read_only_folder_close_error_keeps_success(self) -> None:
         """An EIO closing cmd_scene's read-only folder descriptor leaves the successful result intact."""
@@ -3536,10 +3536,10 @@ class NewScene(Fixture):
 
         with mock.patch.object(editor, "scene_folder", return_value=folder_fd), \
                 mock.patch.object(editor.os, "close", wraps=close) as close_calls:
-            result = editor.cmd_scene("fae-audit", self.root)
+            result = editor.cmd_scene("bullshift-audit", self.root)
         self.assertEqual(close_calls.call_args_list.count(mock.call(folder_fd)), 1)
-        self.assertEqual(result["scene"], ".cache/fae-scenes/fae-audit.i3d")
-        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+        self.assertEqual(result["scene"], ".cache/bullshift-scenes/bullshift-audit.i3d")
+        self.assertEqual((self.folder / "bullshift-audit.i3d").read_bytes(), editor.scene_skeleton("bullshift-audit.i3d"))
 
     def require_unnamed_scene_output(self) -> None:
         """Skip when O_TMPFILE is absent or unnamed open or /proc/self/fd link is unsupported.
@@ -3550,7 +3550,7 @@ class NewScene(Fixture):
         """
         if not hasattr(os, "O_TMPFILE"):
             self.skipTest("os does not provide O_TMPFILE")
-        probe_dir, probe_file = ".fae-scene-probe", "probe.i3d"
+        probe_dir, probe_file = ".bullshift-scene-probe", "probe.i3d"
         with contextlib.ExitStack() as cleanup:
             root_fd = os.open(self.root, editor.DIR_OPEN)
             cleanup.callback(os.close, root_fd)
@@ -3604,10 +3604,10 @@ class NewScene(Fixture):
             raise KeyboardInterrupt
 
         with mock.patch.object(editor.os, "write", interrupt), self.assertRaises(KeyboardInterrupt):
-            self.new_scene("fae-audit")
+            self.new_scene("bullshift-audit")
         self.assertEqual(list(self.folder.iterdir()), [])
-        self.assertEqual(self.new_scene("fae-audit")[0], 0)
-        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["fae-audit.i3d"])
+        self.assertEqual(self.new_scene("bullshift-audit")[0], 0)
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["bullshift-audit.i3d"])
 
     def test_interrupted_unnamed_write_leaves_no_scene_and_never_unlinks(self) -> None:
         """An interrupted unnamed write propagates, leaves an empty folder and permits a retry without unlinking."""
@@ -3631,10 +3631,10 @@ class NewScene(Fixture):
             return real_check(folder_fd, root)
 
         with mock.patch.object(editor, "folder_in_place", check), mock.patch.object(editor.os, "unlink") as unlink:
-            rc, report = self.new_scene("fae-audit")
+            rc, report = self.new_scene("bullshift-audit")
         self.assertEqual(rc, 0, report)
-        self.assertEqual(contents, [[], ["fae-audit.i3d"]])
-        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+        self.assertEqual(contents, [[], ["bullshift-audit.i3d"]])
+        self.assertEqual((self.folder / "bullshift-audit.i3d").read_bytes(), editor.scene_skeleton("bullshift-audit.i3d"))
         unlink.assert_not_called()
 
     def test_unnamed_open_refuses_with_the_kind_for_each_errno(self) -> None:
@@ -3647,8 +3647,8 @@ class NewScene(Fixture):
             (errno.EOPNOTSUPP, f"{editor.NO_TMPFILE}: {unsupported_kind}"),
             (errno.EISDIR, f"{editor.NO_TMPFILE}: OSError (EISDIR)"),
             (errno.EINVAL, f"{editor.NO_TMPFILE}: OSError (EINVAL)"),
-            (errno.EACCES, "editor.py scene: cannot create the scene fae-audit.i3d: OSError (EACCES)"),
-            (errno.EMFILE, "editor.py scene: cannot create the scene fae-audit.i3d: OSError (EMFILE)"),
+            (errno.EACCES, "editor.py scene: cannot create the scene bullshift-audit.i3d: OSError (EACCES)"),
+            (errno.EMFILE, "editor.py scene: cannot create the scene bullshift-audit.i3d: OSError (EMFILE)"),
         ):
             with self.subTest(number=number):
                 def open_file(path, flags, mode=0o777, *, dir_fd=None):
@@ -3660,7 +3660,7 @@ class NewScene(Fixture):
                     return real_open(path, flags, mode, dir_fd=dir_fd)
 
                 with mock.patch.object(editor.os, "open", side_effect=open_file):
-                    rc, report = self.new_scene("fae-audit")
+                    rc, report = self.new_scene("bullshift-audit")
                 self.assertEqual((rc, report.get("error")), (1, expected))
                 self.assertEqual(list(self.folder.iterdir()), [])
 
@@ -3670,7 +3670,7 @@ class NewScene(Fixture):
         if hasattr(scene_os, "O_TMPFILE"):
             del scene_os.O_TMPFILE
         with mock.patch.object(editor, "os", scene_os):
-            rc, report = self.new_scene("fae-audit")
+            rc, report = self.new_scene("bullshift-audit")
         self.assertEqual((rc, report.get("error")), (1, f"{editor.NO_TMPFILE}: O_TMPFILE missing"))
         self.assertEqual(list(self.folder.iterdir()), [])
 
@@ -3684,7 +3684,7 @@ class NewScene(Fixture):
             moved = self.outside / "moved"
 
         def link(src, dst, **kwargs):
-            """Rename fae-scenes, run the optional callback and link the scene."""
+            """Rename bullshift-scenes, run the optional callback and link the scene."""
             os.rename(self.folder, moved)
             if after is not None:
                 after()
@@ -3693,10 +3693,10 @@ class NewScene(Fixture):
         return link, moved
 
     def assert_move_refused(self, link, error: str) -> None:
-        """Run scene --new fae-audit with ``link`` standing in for os.link and check the moved-folder refusal:
+        """Run scene --new bullshift-audit with ``link`` standing in for os.link and check the moved-folder refusal:
         rc 1 and ``error``."""
         with mock.patch.object(editor.os, "link", link):
-            rc, report = self.new_scene("fae-audit")
+            rc, report = self.new_scene("bullshift-audit")
         self.assertEqual((rc, report["error"]), (1, error))
 
     def move_after_scene_folder(self):
@@ -3706,7 +3706,7 @@ class NewScene(Fixture):
         moved = self.outside / "moved"
 
         def scene_folder(root):
-            """Open .cache/fae-scenes, then move it out of the checkout."""
+            """Open .cache/bullshift-scenes, then move it out of the checkout."""
             fd = real_scene_folder(root)
             os.rename(self.folder, moved)
             return fd
@@ -3714,28 +3714,28 @@ class NewScene(Fixture):
         return scene_folder, moved
 
     def test_scene_folder_moved_at_the_link_keeps_the_scene_there(self) -> None:
-        """Renaming fae-scenes at the link gives MOVED_AFTER_LINK for either destination.
+        """Renaming bullshift-scenes at the link gives MOVED_AFTER_LINK for either destination.
 
         The opened folder still holds the scene skeleton, including when renamed within the checkout.
         """
         self.require_unnamed_scene_output()
         # Bound: two rename destinations (outside and inside the checkout).
-        for destination in (self.outside / "moved", self.folder.with_name("fae-scenes-renamed")):
+        for destination in (self.outside / "moved", self.folder.with_name("bullshift-scenes-renamed")):
             with self.subTest(destination=destination):
                 link, moved = self.move_during_link(moved=destination)
                 self.assert_move_refused(link, self.MOVED_AFTER_LINK_MESSAGE)
-                self.assertEqual(os.listdir(moved), ["fae-audit.i3d"])
-                self.assertEqual((moved / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+                self.assertEqual(os.listdir(moved), ["bullshift-audit.i3d"])
+                self.assertEqual((moved / "bullshift-audit.i3d").read_bytes(), editor.scene_skeleton("bullshift-audit.i3d"))
                 self.assertFalse(self.folder.exists())
 
     def test_scene_folder_replaced_during_write_is_refused(self) -> None:
-        """fae-scenes renamed out and a new empty folder made in its place right before the link is refused
+        """bullshift-scenes renamed out and a new empty folder made in its place right before the link is refused
         with MOVED_AFTER_LINK; the new folder stays empty and the moved folder holds only the scene."""
         self.require_unnamed_scene_output()
         link, moved = self.move_during_link(after=self.folder.mkdir)
         self.assert_move_refused(link, self.MOVED_AFTER_LINK_MESSAGE)
         self.assertEqual(list(self.folder.iterdir()), [])
-        self.assertEqual(sorted(p.name for p in moved.iterdir()), ["fae-audit.i3d"])
+        self.assertEqual(sorted(p.name for p in moved.iterdir()), ["bullshift-audit.i3d"])
 
     def test_moved_folder_keeps_a_scene_it_did_not_write(self) -> None:
         """The lookup mismatch gives MOVED_AFTER_LINK and leaves the replacement scene untouched."""
@@ -3748,13 +3748,13 @@ class NewScene(Fixture):
             if moved.exists():
                 replacement = self.outside / "replacement"
                 replacement.write_bytes(b"theirs")
-                os.replace(replacement, moved / "fae-audit.i3d")
+                os.replace(replacement, moved / "bullshift-audit.i3d")
             return real_check(folder_fd, root)
 
         with mock.patch.object(editor, "folder_in_place", check):
             self.assert_move_refused(link, self.MOVED_AFTER_LINK_MESSAGE)
-        self.assertEqual((moved / "fae-audit.i3d").read_bytes(), b"theirs")
-        self.assertEqual(sorted(p.name for p in moved.iterdir()), ["fae-audit.i3d"])
+        self.assertEqual((moved / "bullshift-audit.i3d").read_bytes(), b"theirs")
+        self.assertEqual(sorted(p.name for p in moved.iterdir()), ["bullshift-audit.i3d"])
 
     def test_unnamed_scene_in_moved_folder_before_link_leaves_no_file(self) -> None:
         """A move before the link gives MOVED_FOLDER, closes the output once and leaves an empty folder."""
@@ -3762,7 +3762,7 @@ class NewScene(Fixture):
         scene_folder, moved = self.move_after_scene_folder()
         with self.record_output_closes() as closed, mock.patch.object(editor, "scene_folder", scene_folder), \
                 mock.patch.object(editor.os, "unlink") as unlink:
-            rc, report = self.new_scene("fae-audit")
+            rc, report = self.new_scene("bullshift-audit")
         self.assertEqual((rc, report.get("error")), (1, self.MOVED_FOLDER_MESSAGE))
         self.assertEqual(list(moved.iterdir()), [])
         self.assertEqual(len(closed), 1)
@@ -3774,7 +3774,7 @@ class NewScene(Fixture):
         link, moved = self.move_during_link()
         with mock.patch.object(editor.os, "unlink") as unlink:
             self.assert_move_refused(link, self.MOVED_AFTER_LINK_MESSAGE)
-        self.assertEqual((moved / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+        self.assertEqual((moved / "bullshift-audit.i3d").read_bytes(), editor.scene_skeleton("bullshift-audit.i3d"))
         unlink.assert_not_called()
 
     def test_folder_lookup_emfile_refusals_report_when_the_link_happened(self) -> None:
@@ -3837,7 +3837,7 @@ class NewScene(Fixture):
         """Opening the checkout or scene folder maps ENOENT, ENOTDIR, ELOOP and EMLINK to None, and raises EMFILE."""
         self.folder.mkdir(parents=True)
         real_open = os.open
-        for failing_path in (self.root, "fae-scenes"):
+        for failing_path in (self.root, "bullshift-scenes"):
             for number in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EMLINK, errno.EMFILE):
                 with self.subTest(path=failing_path, number=number):
 
@@ -3881,7 +3881,7 @@ class NewScene(Fixture):
         return mock.patch.object(editor.os, "close", side_effect=self._fail_close_for((self.root / ".cache").stat()))
 
     def test_scene_folder_identity_missing_part_propagates_close_error(self) -> None:
-        """EIO closing the held parent descriptor after a missing .cache or fae-scenes lookup part propagates."""
+        """EIO closing the held parent descriptor after a missing .cache or bullshift-scenes lookup part propagates."""
         with mock.patch.object(editor.os, "close", side_effect=self._fail_close_for(self.root.stat())), \
                 self.assertRaises(OSError) as direct:
             editor.scene_folder_identity(self.root)
@@ -3893,11 +3893,11 @@ class NewScene(Fixture):
         self.assertEqual(nested.exception.errno, errno.EIO)
 
     def test_write_new_missing_part_close_error_gives_unchecked_before(self) -> None:
-        """EIO closing .cache after a missing fae-scenes lookup in write_new raises UNCHECKED_BEFORE, writing none."""
+        """EIO closing .cache after a missing bullshift-scenes lookup in write_new raises UNCHECKED_BEFORE, writing none."""
         self.require_unnamed_scene_output()
         fd = self._held_folder_moved_away()
         with self._cache_close_error(), self.assertRaises(editor.EditorError) as wrapped:
-            editor.write_new(fd, self.root, "fae-audit.i3d", b"new scene")
+            editor.write_new(fd, self.root, "bullshift-audit.i3d", b"new scene")
         self.assertEqual(str(wrapped.exception), f"{editor.UNCHECKED_BEFORE}: OSError (EIO)")
         self.assertEqual(os.listdir(self.outside / "moved"), [])
 
@@ -3926,7 +3926,7 @@ class NewScene(Fixture):
     def test_scene_folder_identity_after_scene_write(self) -> None:
         """After scene --new writes a scene, scene_folder_identity returns (st_dev, st_ino); a symlink gives None."""
         self.require_unnamed_scene_output()
-        self.assertEqual(self.new_scene("fae-audit")[0], 0)
+        self.assertEqual(self.new_scene("bullshift-audit")[0], 0)
         info = self.folder.stat()
         self.assertEqual(editor.scene_folder_identity(self.root), (info.st_dev, info.st_ino))
         os.rename(self.folder, self.outside / "real")
@@ -3950,15 +3950,15 @@ class NewScene(Fixture):
                 self.assertFalse((self.root / ".cache").exists())
         self.require_unnamed_scene_output()
         with mock.patch.object(editor.os, "supports_dir_fd", os.supports_dir_fd - {os.lstat}):
-            rc, report = self.new_scene("fae-audit")
+            rc, report = self.new_scene("bullshift-audit")
         self.assertEqual(rc, 0, report)
-        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+        self.assertEqual((self.folder / "bullshift-audit.i3d").read_bytes(), editor.scene_skeleton("bullshift-audit.i3d"))
 
     def test_scene_needs_dir_fd_link(self) -> None:
         """Refuse the command without calling scene I/O when only link support is missing."""
         supported = editor.os.supports_dir_fd - {editor.os.link}
         with self.scene_io() as calls, mock.patch.object(editor.os, "supports_dir_fd", supported):
-            rc, report = self.new_scene("fae-audit")
+            rc, report = self.new_scene("bullshift-audit")
         self.assertEqual(
             (rc, report), (1, {"ok": False, "error": "scene --new needs dir_fd file calls, which this platform lacks"}),
         )
@@ -3991,8 +3991,8 @@ class NewScene(Fixture):
         self.require_unnamed_scene_output()
         umask = os.umask(0)
         os.umask(umask)
-        self.assertEqual(self.new_scene("fae-audit")[0], 0)
-        self.assertEqual(stat.S_IMODE((self.folder / "fae-audit.i3d").stat().st_mode), 0o644 & ~umask)
+        self.assertEqual(self.new_scene("bullshift-audit")[0], 0)
+        self.assertEqual(stat.S_IMODE((self.folder / "bullshift-audit.i3d").stat().st_mode), 0o644 & ~umask)
 
     def test_scene_needs_its_name(self) -> None:
         """scene without --new is a usage error, exit 2."""
@@ -4224,7 +4224,7 @@ class UnnamedSceneOutputGuard(unittest.TestCase):
 class WrapperLua(unittest.TestCase):
     """Behaviour of the wrapper itself.
 
-    Without a Lua 5.1 interpreter it fails for FAE_LUA_REQUIRED=1 and skips with the reason otherwise.
+    Without a Lua 5.1 interpreter it fails for BULLSHIFT_LUA_REQUIRED=1 and skips with the reason otherwise.
     """
 
     def run_wrapper(self, mode: str, appdata: str = "C:/AppData/GIANTS Editor 64bit 10.0.14/") -> list:
@@ -4276,7 +4276,7 @@ class WrapperLua(unittest.TestCase):
         self.assertEqual(self.values(rows, "metatable_after_hooks"), ["foreign"])
         self.assertEqual(self.values(rows, "listeners"), ["0"])
         self.assertEqual(self.values(rows, "sourced_after_two_opens"), ["0"])
-        self.assertIn("[fae] _G already has a metatable: the GE-MCP poller is not armed", self.values(rows, "print"))
+        self.assertIn("[bullshift] _G already has a metatable: the GE-MCP poller is not armed", self.values(rows, "print"))
 
     def test_protected_foreign_metatable_is_left_alone(self) -> None:
         """A non-table protection marker survives and the Lua wrapper reports a refusal."""
@@ -4285,14 +4285,14 @@ class WrapperLua(unittest.TestCase):
         self.assertEqual(self.values(rows, "listeners"), ["0"])
         self.assertEqual(self.values(rows, "sourced_after_two_opens"), ["0"])
         self.assertEqual(self.values(rows, "print"),
-                         ["[fae] _G already has a metatable: the GE-MCP poller is not armed"])
+                         ["[bullshift] _G already has a metatable: the GE-MCP poller is not armed"])
 
     def test_loaded_twice_keeps_one_listener(self) -> None:
         """Loading the wrapper twice keeps one listener."""
         rows = self.run_wrapper("twice")
         self.assertEqual(self.values(rows, "listeners"), ["1"])
         self.assertEqual(self.values(rows, "sourced_after_two_opens"), ["2"])
-        self.assertIn("[fae] GE-MCP autoload already waiting for the editor hooks", self.values(rows, "print"))
+        self.assertIn("[bullshift] GE-MCP autoload already waiting for the editor hooks", self.values(rows, "print"))
 
     def test_appdata_without_trailing_slash(self) -> None:
         """An AppData path without a trailing slash still gets one separator before scripts/."""

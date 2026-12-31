@@ -8,7 +8,7 @@
 # For this rule, the launcher checks only whether the class name appears
 # in the brief. The writing lane and its reviewer judge whether the text
 # accurately and fully describes the code's behaviour.
-# fae runs Python in isolated mode (-I), where the module form
+# bullshift runs Python in isolated mode (-I), where the module form
 # `python3 -I -m unittest tests.<name>` cannot import the repository's
 # test module. Python reports "No module named 'tests'", or
 # "No module named 'tests.<name>'" when another `tests` package is

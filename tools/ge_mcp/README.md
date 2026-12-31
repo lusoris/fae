@@ -5,18 +5,18 @@
 
 The name ge-mcp ("gee-ee em-see-pee") comes from the upstream project: GE
 for GIANTS Editor and MCP for the Model Context Protocol, the protocol that
-coding clients use to call tools. This folder holds fae's launcher around
-that upstream server. fae runs the server pinned and serves only read tools.
+coding clients use to call tools. This folder holds bullshift's launcher around
+that upstream server. bullshift runs the server pinned and serves only read tools.
 The decision record is
 [docs/adr/0001-giants-editor-mcp.md](../../docs/adr/0001-giants-editor-mcp.md).
 
 ## 1. What and why
 
-fae uses the editor for three development jobs:
+bullshift uses the editor for three development jobs:
 
 - **Course and waypoint audits**: read editor splines, slopes and traffic
   splines.
-- **Test map inspection**: audit fae's own test scenes before packing.
+- **Test map inspection**: audit bullshift's own test scenes before packing.
 - **Census cross-check**: read and validate `modDesc.xml` files next to
   [docs/p01/fs25-census.md](../../docs/p01/fs25-census.md).
 
@@ -130,41 +130,41 @@ every MCP client, because the server enforces it.
    `GIT_DIR` or `GIT_INDEX_FILE` cannot redirect the operation
    (`test_fresh_fetch_ignores_another_git_dir`,
    `test_fresh_fetch_ignores_alternate_index`).
-   The fae tools run only `git`, `uv`, `systemctl` and `systemd-run`
+   The bullshift tools run only `git`, `uv`, `systemctl` and `systemd-run`
    (`test_runner_refuses_other_programs`).
 2. **Environment.** Set two variables:
-   - `FAE_GE_APPDATA` (required): the editor's AppData folder, the one that
+   - `BULLSHIFT_GE_APPDATA` (required): the editor's AppData folder, the one that
      holds `editor_log.txt`. Under Proton this path may be a symlink into the
      Wine prefix. The launcher checks lexical ancestors first, which keeps
      a symlinked `drive_c` working, then checks the resolved ancestors.
      For `editor.py start`, use the name `GIANTS Editor 64bit <version>`
      for the symlink so the editor version can be read from it.
-   - `FAE_GE_GAME_DIR` (optional): the Farming Simulator 25 install folder.
+   - `BULLSHIFT_GE_GAME_DIR` (optional): the Farming Simulator 25 install folder.
 
-   The launcher refuses to start when `FAE_GE_APPDATA` is unset, empty or
+   The launcher refuses to start when `BULLSHIFT_GE_APPDATA` is unset, empty or
    not a folder (`test_require_env_refusals`). [editor.py](editor.py) reads
-   only `FAE_GE_APPDATA`, so a stale `FAE_GE_GAME_DIR` does not block it
+   only `BULLSHIFT_GE_APPDATA`, so a stale `BULLSHIFT_GE_GAME_DIR` does not block it
    (`test_stale_game_dir_does_not_block`).
 3. **Editor side.** [editor.py](editor.py) installs the editor scripts and
    starts the editor, so nobody opens the Scripts menu. `start` takes an
-   existing fae-owned `.i3d` file whose resolved path stays inside this
-   checkout. The git-ignored `.cache/fae-scenes/` folder is the suggested
+   existing bullshift-owned `.i3d` file whose resolved path stays inside this
+   checkout. The git-ignored `.cache/bullshift-scenes/` folder is the suggested
    place to save it. A fresh checkout holds none, so `scene --new` writes
-   an empty one there first. The commands below use `fae-audit.i3d`, the
+   an empty one there first. The commands below use `bullshift-audit.i3d`, the
    scene of the ADR-0001 adoption check; put another name in its place for
    a second scene:
 
    ```bash
-   python3 -I tools/ge_mcp/editor.py scene --new fae-audit
+   python3 -I tools/ge_mcp/editor.py scene --new bullshift-audit
    python3 -I tools/ge_mcp/editor.py install
-   python3 -I tools/ge_mcp/editor.py start --scene .cache/fae-scenes/fae-audit.i3d
+   python3 -I tools/ge_mcp/editor.py start --scene .cache/bullshift-scenes/bullshift-audit.i3d
    python3 -I tools/ge_mcp/editor.py status
    ```
 
    The editor keeps running for the checks in section 4; stop it after
    them (section 4, **Cleanup**).
 
-   - `scene --new NAME` writes `.cache/fae-scenes/NAME.i3d`: an empty
+   - `scene --new NAME` writes `.cache/bullshift-scenes/NAME.i3d`: an empty
      i3D 1.6 scene with the Asset, Files, Materials, Shapes and Scene
      elements of an editor-saved empty scene and no Export element naming
      the editor (`test_new_scene_matches_the_editor_saved_shape`). It needs
@@ -201,8 +201,8 @@ every MCP client, because the server enforces it.
      bytes against the pin. It refuses a snapshot larger than the launcher
      snapshot limit or the opened source file
      (`test_install_refuses_snapshot_size_above_limit`). It writes those bytes
-     and the fae script
-     [editor/fae_ge_mcp_autoload.lua](editor/fae_ge_mcp_autoload.lua) into
+     and the bullshift script
+     [editor/bullshift_ge_mcp_autoload.lua](editor/bullshift_ge_mcp_autoload.lua) into
      the `scripts` folder under the editor's AppData folder. Each file is
      flushed and synced before replacement. On POSIX the installed scripts
      become mode 0600. The editor runs as the same user. A link, junction or
@@ -211,14 +211,14 @@ every MCP client, because the server enforces it.
      `test_scripts_file_is_refused_and_a_plain_folder_installs`).
    - `start` runs the editor of the version in the AppData folder name
      through `umu-run` and Proton as the systemd user unit
-     `fae-giants-editor`, with the scene on its command line. The unit
+     `bullshift-giants-editor`, with the scene on its command line. The unit
      command starts with `env -i`, so the editor gets `WINEPREFIX`,
      `PROTONPATH` and the names in `PASS_ENV` (display, locale, Vulkan
      device and Proton log settings), not the user manager's environment
      (`test_unit_environment_is_only_the_allow_list`). The scene
      must be an `.i3d` file inside the checkout (resolved before its suffix
      and checkout bounds are checked, with no literal `\` on POSIX;
-     `test_fae_scene_resolves_before_suffix_and_accepts_valid_alias`,
+     `test_bullshift_scene_resolves_before_suffix_and_accepts_valid_alias`,
      `test_windows_path_refuses_literal_backslash_in_basename`). `--restart`
      stops a running unit first. On Linux `start` needs systemd 254 or later
      (`systemd-run --expand-environment=no`): it runs `systemd-run
@@ -264,7 +264,7 @@ every MCP client, because the server enforces it.
      (`test_stalled_readiness_scan_times_out_and_stops_unit`,
      `test_stalled_post_arm_script_hash_times_out_and_stops`). Before
      the unit starts, the previous `editor_log.txt`
-     moves to `editor_log.fae-prev.txt`, so an armed line from an earlier
+     moves to `editor_log.bullshift-prev.txt`, so an armed line from an earlier
      session never counts (`test_start_rotates_the_log`,
      `test_previous_armed_line_does_not_count`). `start` succeeds when the
      new log shows a newline-terminated `[GE-MCP] bridge armed` record with a listener ID and the update loop
@@ -303,7 +303,7 @@ every MCP client, because the server enforces it.
      `test_failed_systemd_run_goes_through_cleanup`,
      `test_unreadable_script_after_arm_stops_the_unit`).
    - `install`, `start` and `stop` hold one lifecycle lock per user,
-     `fae-giants-editor.lock` in `/run/user/<uid>`, refuse without that
+     `bullshift-giants-editor.lock` in `/run/user/<uid>`, refuse without that
      folder (`test_lock_path_refuses_a_missing_runtime_folder`) and refuse
      while another run holds it, from any checkout and with or without
      `XDG_RUNTIME_DIR` (`test_held_lock_refuses_install_start_and_stop`,
@@ -331,17 +331,17 @@ every MCP client, because the server enforces it.
    - The autoload script is marked `AlwaysLoaded`, so the editor runs it at
      every start. It arms the poller each time a scene opens, never while it
      loads (`test_arms_nothing_while_loading`). The scene-open message is the
-     fixed marker `[fae] scene opened, arming the GE-MCP poller`
+     fixed marker `[bullshift] scene opened, arming the GE-MCP poller`
      (`test_lua_output_is_literal`). The editor runs it before its
      own startup script defines the listener API, so it waits for that API
      through a temporary metatable on `_G`
      (`test_waits_for_hooks_then_arms_on_each_open`).
-   - Proton comes from `FAE_GE_PROTONPATH` (a relative path is taken from
+   - Proton comes from `BULLSHIFT_GE_PROTONPATH` (a relative path is taken from
      the folder the command runs in and passed on as an absolute path,
      `test_relative_protonpath_becomes_absolute`). An expansion failure
      returns a fixed JSON refusal (`test_start_refuses_unexpandable_proton_home`).
-     Without `FAE_GE_PROTONPATH`, Proton comes from the folder named
-     by `FAE_GE_PROTON` (default `Proton 10.0`) in the Steam libraries
+     Without `BULLSHIFT_GE_PROTONPATH`, Proton comes from the folder named
+     by `BULLSHIFT_GE_PROTON` (default `Proton 10.0`) in the Steam libraries
      (`libraryfolders.vdf` is opened non-blocking and must be a regular file
      when present, bounded by `MAX_READ`;
      `test_steam_libraries_missing_directory_and_regular`,
@@ -370,14 +370,14 @@ every MCP client, because the server enforces it.
    - **New scene**: only when the editor does not open a scene from
      `scene --new` (step 3). Saving a scene from the editor is a scene
      write. ADR-0001 keeps every writer off the allow-list and never
-     registers `run_lua`, so no fae tool can save a scene through the
+     registers `run_lua`, so no bullshift tool can save a scene through the
      editor. Once per scene; a saved scene is reused.
 
 ## 3. Clients
 
 [.mcp.json](../../.mcp.json) at the repository root is the project-scope
 `mcpServers` file. It starts `.cache/ge-mcp/venv/bin/python -I
-tools/ge_mcp/launch.py` and passes `FAE_GE_APPDATA` and `FAE_GE_GAME_DIR`
+tools/ge_mcp/launch.py` and passes `BULLSHIFT_GE_APPDATA` and `BULLSHIFT_GE_GAME_DIR`
 through `${VAR:-}` expansion. Its paths are relative, so the client must
 start servers from the repository root. Codex, Gemini CLI, Antigravity,
 opencode and Claude Code at local scope keep their own configuration files.
@@ -535,7 +535,7 @@ preserves booleans (`test_mask_json_steam_id_int`,
 cannot be told from other numbers, so it is masked only as the folder name
 after `userdata`.
 
-| Tool | Group | Reads | fae guard |
+| Tool | Group | Reads | bullshift guard |
 | :--- | :--- | :--- | :--- |
 | `ping_editor` | core | poller liveness | masked |
 | `get_events` | core | editor event buffer | scoped to events after the scene checkpoint (`test_histories_start_at_a_verified_scene_checkpoint`), `clear` forced to `False`, raw `limit` checked before Pydantic coercion so any value that is no JSON int of 0 or more is refused (`test_get_events_fixed_to_no_clear`, `test_negative_event_limit_never_reaches_upstream`, `test_raw_arg_error_refuses_coercible_limit_and_step`, `test_fastmcp_raw_limit_and_step_before_pydantic_coercion`) |
@@ -576,7 +576,7 @@ with status 2 if the server and worker pool are both still shutting down
 Process exit releases the mailbox lock. See R7 for conditions that can
 delay exit.
 
-**Editor history.** The first history call verifies the foreground fae
+**Editor history.** The first history call verifies the foreground bullshift
 scene through the mailbox and records the current event sequence and log
 offset. Later calls serve entries produced after that checkpoint. Reopening
 a scene establishes a new checkpoint. The launcher withholds history when it
@@ -632,7 +632,7 @@ its own reference to `bridge`, so the launcher replaces every module
 attribute that is the upstream function, not a fixed list of names
 (`test_patch_bridges_patches_every_bridge_name`,
 `test_helper_path_goes_through_hook`). Inside the live tool's mailbox hold,
-the launcher checks the editor helper table's fae SHA-256 marker and
+the launcher checks the editor helper table's bullshift SHA-256 marker and
 injects the startup-verified bytes when the marker is missing or differs
 (`test_main_composes_bridges_and_keeps_verified_helper`,
 `test_pinned_helper_marker_controls_injection_under_the_scene_lock`).
@@ -651,7 +651,7 @@ upstream function runs (`test_guard_refusals_never_reach_tool`).
 
 **Mailbox lock.** The editor serves one request file at a time. The
 launcher wraps every editor call in an exclusive lock on
-`mcp_mailbox.fae.lock` in the editor AppData folder (mode 0600 on POSIX,
+`mcp_mailbox.bullshift.lock` in the editor AppData folder (mode 0600 on POSIX,
 never followed through a symlink: `O_NOFOLLOW` on POSIX, `CreateFileW` with
 `FILE_FLAG_OPEN_REPARSE_POINT` and handle attribute validation on Windows,
 and failing closed on any other platform without `O_NOFOLLOW`,
@@ -677,11 +677,11 @@ also covers a bridge call that timed out while the editor
 was still running Lua, or a request left by a killed launcher. The poller
 clears stale requests at startup. If a regular request file remains after
 `MAILBOX_CONSUME_S` (10 s), the bridge returns
-`[ERR] fae launcher: previous editor request was not consumed within the wait: 10 s`
+`[ERR] bullshift launcher: previous editor request was not consumed within the wait: 10 s`
 and sends no request (`test_mailbox_bridge_refuses_unconsumed_entries`).
 The tool reply uses the upstream error rule above when the tool wraps that
 bridge failure.
-The lock coordinates fae launchers. Other mailbox writers can bypass it (R1).
+The lock coordinates bullshift launchers. Other mailbox writers can bypass it (R1).
 
 **Screenshot lock and Wine target path.** Upstream `viewport_screenshot`
 removes, requests and reads one fixed image file (`mcp_shot.png`) in the editor
@@ -695,10 +695,10 @@ Windows (`prefix` is `None` with `native=True`) calls pass unchanged, and the
 host path stays what upstream polls and reads
 (`test_wine_path_and_shot_bridge_rewrite`,
 `test_shot_bridge_refuses_unmapped_or_unsafe_target`). Outside Windows, when
-no Wine prefix is found above `FAE_GE_APPDATA` (such as an alias outside the
+no Wine prefix is found above `BULLSHIFT_GE_APPDATA` (such as an alias outside the
 prefix into a symlinked `drive_c`), `shot_bridge` refuses without calling the
 editor (`test_shot_bridge_refuses_missing_prefix_off_windows`). The launcher holds a
-second lock, `mcp_screenshot.fae.lock` next to the mailbox lock, around the
+second lock, `mcp_screenshot.bullshift.lock` next to the mailbox lock, around the
 whole call, so two launchers never read each other's image
 (`test_screenshot_holds_its_lock_for_the_whole_call`). It is its own file
 because the call's editor request takes the mailbox lock. A busy lock, or a
@@ -716,24 +716,24 @@ plus the planted-registration runs in the pull request evidence):
   or the camera.
 - **Recursive scene helpers.** `get_scene_tree`, `find_nodes`, `node_info`,
   `list_splines`, `spline_info`, `terrain_stats`, `audit_ops` and `traffic_ops`
-  stay off until fae ships iterative helpers with a node budget. This includes
+  stay off until bullshift ships iterative helpers with a node budget. This includes
   terrain calls at previously permitted step sizes
   (`test_terrain_stats_bad_step_never_reaches_upstream`,
   `test_terrain_stats_unserved_at_previous_steps`,
   `test_fastmcp_raw_limit_and_step_before_pydantic_coercion`).
 - **Snippet tools**: `list_snippets` and its siblings, which serve the
-  upstream snippet library. fae does not use it.
+  upstream snippet library. bullshift does not use it.
 - **GIANTS material**: `read_script`, `list_scripts`, `xml_schema`,
   `search_api`, `api_signature`, `list_foliage_layers`. They return shipped
   editor scripts, the game's XML schemas, editor API text or names read from
-  the game's `data` folder. fae never passes that material to hosted
+  the game's `data` folder. bullshift never passes that material to hosted
   clients.
 - **`mod_ops` actions `fruit_types` and `fill_types`**, for the same reason
   (name lists from the game's map configuration).
 
 ## 7. Hosted clients
 
-While a hosted model is the client, open fae-owned scenes only. The
+While a hosted model is the client, open bullshift-owned scenes only. The
 scene-file hook covers tools that read the saved file. The launcher holds
 the mailbox lock across the live read and its two scene queries. It serves
 the result only if both queries resolve to the same existing regular file
@@ -882,5 +882,5 @@ The upstream is giants-editor-mcp by MARVVV, at
 `https://github.com/0h-MARVVV/giants-editor-mcp`, MIT licence. Its notice
 reads "Copyright (c) 2026 MARVVV". Its `LICENSE` stays in the pinned
 checkout and is hash-checked through `license.sha256` in [pin.json](pin.json).
-fae copies no upstream code: [launch.py](launch.py) imports it at run time
+bullshift copies no upstream code: [launch.py](launch.py) imports it at run time
 from the git-ignored checkout. The files in this folder are EUPL-1.2.

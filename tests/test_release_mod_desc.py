@@ -49,7 +49,7 @@ class ModDescTests(zips.RepoFixture):
         env = dict(zips.fixtures.FIXTURE_ENV)
         if ref_name is not None:
             env["GITHUB_REF_NAME"] = ref_name
-        return run_tool([str(out_dir / "FS25_FAE.zip")], env)
+        return run_tool([str(out_dir / "FS25_BullShift.zip")], env)
 
     def assert_ok(self, ref_name: str | None = None) -> None:
         """Assert the packed zip passes with exit 0 and one line."""
@@ -81,7 +81,7 @@ class ModDescTests(zips.RepoFixture):
         env = {**zips.fixtures.FIXTURE_ENV, "GITHUB_REF_NAME": "v1.2.3"}
         commands = (
             [str(zips.fixtures.PACK_SCRIPT), "--out", str(out_dir)],
-            [str(TOOL), str(out_dir / "FS25_FAE.zip")],
+            [str(TOOL), str(out_dir / "FS25_BullShift.zip")],
         )
         for command in commands:  # bound: two commands
             result = subprocess.run(
@@ -93,7 +93,7 @@ class ModDescTests(zips.RepoFixture):
     def test_unheld_source_file_or_icon_name_refused(self) -> None:
         """Negative: a sourceFile or iconFilename naming a file outside the zip is refused."""
         cases = (
-            (mod_desc(sources=SOURCE_LINE + '<sourceFile filename="lua/fae/Gone.lua"/>'), "'lua/fae/Gone.lua'"),
+            (mod_desc(sources=SOURCE_LINE + '<sourceFile filename="lua/bullshift/Gone.lua"/>'), "'lua/bullshift/Gone.lua'"),
             (mod_desc(sources=SOURCE_LINE + "<sourceFile/>"), "''"),
             (mod_desc(icon="<iconFilename>gone.dds</iconFilename>"), "'gone.dds'"),
         )
@@ -104,12 +104,12 @@ class ModDescTests(zips.RepoFixture):
                 self.assert_rejected(f"names a file the mod zip does not hold: {name}")
 
     def test_lua_file_without_source_file_refused(self) -> None:
-        """Negative: a .lua entry under lua/fae, direct or nested, that no sourceFile names is refused."""
-        self.write("lua/fae/Extra.lua", "return {}\n")
+        """Negative: a .lua entry under lua/bullshift, direct or nested, that no sourceFile names is refused."""
+        self.write("lua/bullshift/Extra.lua", "return {}\n")
         self.commit()
-        self.assert_rejected("names 'lua/fae/Extra.lua'")
+        self.assert_rejected("names 'lua/bullshift/Extra.lua'")
         # pack.py writes no nested script, so this entry only reaches the check in a zip made by other means.
-        rel = "lua/fae/deep/Nested.lua"
+        rel = "lua/bullshift/deep/Nested.lua"
         made = self.make_zip({"modDesc.xml": mod_desc(icon="", sources=""), rel: "return {}\n"})
         self.assert_line(run_tool([str(made)], {}), f"names {rel!r}")
 
