@@ -242,8 +242,8 @@ when needed while keeping job, places, phase and cargo readings unchanged. No
 confirmed game report exists for dynamic obstacles on a road: guidance stays
 unchanged until leaving the route replans after `3` s on the newest network
 (`lua/bullshift/Guidance.lua`, `lua/bullshift/JobDrive.lua`), and a blocked helper gives
-the job back to `open` (`lua/bullshift/AutoShell.lua`, `lua/bullshift/Handover.lua`). Live
-road-change tracking has not been tried in the game yet. If any engine global
+the job back to `open` (`lua/bullshift/AutoShell.lua`, `lua/bullshift/Handover.lua`). In game
+runs on 2026-12-30 a hidden road was noticed and guidance replanned. If any engine global
 required by `guidanceAvailable` in `lua/bullshift/BullShiftMod.lua` is missing, BullShift logs
 the missing name once, clears guidance and the marker, and keeps the board and
 running helper polls active.

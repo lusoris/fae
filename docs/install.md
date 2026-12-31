@@ -14,8 +14,8 @@ finished jobs, a new career starting empty, reloading a saved board, two saves
 keeping the previous board, loading the previous board when the main file is
 missing, and refusing two damaged files while carrying them across a career
 save. Gamepad and steering wheel controls, multiplayer, and a save the game
-cannot write have not been checked. Loading a board saved with FAE 0.1.0 is
-tested outside the game only. Back up your save before trying the mod.
+cannot write have not been checked. On 2026-12-31 BullShift loaded a board of three
+jobs saved with FAE 0.1.0, saved it and loaded it again in the game. Back up your save before trying the mod.
 
 ## What you need
 
@@ -59,13 +59,16 @@ copy and `SHA256SUMS`). Continue with [installation step 2](#install).
 ## Moving an existing career
 
 1. Copy the entire savegame folder before opening the career. Keep the backup outside the game folder.
-2. Remove `FS25_FAE.zip` from `mods` and enable **BullShift Job Board** on the copy.
+2. Remove `FS25_FAE.zip` from `mods` and open the copy. The game says that
+   **FAE Job Board** is not installed: choose **Continue**. Then tick **BullShift Job Board**
+   in the list of mods; the game does not tick it for you on an old save.
    Leave `faeJobBoard.xml` and `faeJobBoardPrevious.xml` under their original names.
    If neither BullShift file exists, BullShift imports the jobs and retired IDs
    from the main file or recovers the previous board. Release 0.1.0 had no delivery receipts.
 3. Press **Left Ctrl + J**. Check your jobs and quantities before saving. If anything
    is missing, quit without saving and keep the original backup. The next career
-   save writes the [BullShift files](reference.md#save-and-load).
+   save writes the [BullShift files](reference.md#save-and-load), and the old FAE board files
+   then remain only in the backup the game makes (`savegameBackup`) and in your own copy.
 4. Set your custom keys again in the controls menu. BullShift uses new action names,
    so your key bindings return to the defaults.
 

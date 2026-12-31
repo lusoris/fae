@@ -5,7 +5,7 @@
 -- Plans give the vehicle, station ids, cargo name, trips, counted litres aboard and per-vehicle coverage.
 -- After LOAD_AND_DELIVER fails validation with counted cargo aboard, try DELIVER once without looping
 -- only when engine.canDeliver confirms every discharge unit holds the job crop and at least one exists.
--- Keep the original refusal if that fails. Starting DELIVER through this mod is untried in the game.
+-- Keep the original refusal if that fails. Run 10: with an empty silo the helper delivered the cargo aboard.
 -- engine.now() counts seconds. engine.log receives the loading refusal when a delivery starts.
 -- Run 5 (FS25 1.26.0.0, 2026-12-30, normal map, single player): with looping off, the helper made
 -- one trip, unloaded and stopped. The job was delivered and the vehicle was free. The helper stayed

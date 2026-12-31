@@ -56,7 +56,7 @@
 -- HelperDriver, or if setup fails, log once and keep the board and guidance.
 -- With no menu open, BULLSHIFT_HELPER refreshes live bindings and offers the guided job in the player's vehicle to
 -- the game's own helper or takes a running job back.
--- The native helper checks discharge nodes for a single crop before a direct delivery. This is untried in game.
+-- The native helper checks discharge nodes for a single crop before a direct delivery (seen in run 10).
 -- Native delivery of cargo already aboard uses the same single-line logger as helper refusals.
 -- Mod.update advances helper time, ticks AutoShell (or DriveShell without AutoShell),
 -- keeps polling a running helper even when guidance is unavailable or raises, and

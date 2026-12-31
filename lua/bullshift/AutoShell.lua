@@ -4,7 +4,7 @@
 --- Follow the guided job across manual and helper claims. Load JobBoard, DriveShell and Handover first.
 -- Recheck the guided claim and capacity after flushing before calculating the helper's trip count.
 -- Keep sampling for up to three seconds after the helper ends so a final transfer can settle.
--- Refuse a missing handover sample. Only fresh capacity and counted cargo reach a driver. Untested in game.
+-- Refuse a missing handover sample. Only fresh capacity and counted cargo reach a driver. Seen in runs 10, 11.
 -- Every driver uses the same driving text. Claims and refusal logs identify the driver.
 -- source() defines BullShiftAutoShell and dofile also returns it.
 
