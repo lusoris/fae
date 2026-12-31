@@ -492,6 +492,79 @@ case("save during a flowing load closes at the fresh litres", function()
     equal(Board.custody(w.board, "a").loaded, 70, "custody")
 end)
 
+--- Use the fresh closing sample in both directions, including a delivery with no spare cargo.
+case("a flowing load and unload span direct handovers", function()
+    local w = fixture()
+    flowing(w)
+    equal(Shell.flush(w.shell, w.board), 70, "player load")
+    local helper = "helper:native"
+    local epoch = assert(Board.handOff(w.board, "a", "player", w.epoch, helper))
+    w.litres = 75
+    Shell.tick(w.shell, w.board, helper, 0.1)
+    w.litres = 100
+    equal(Shell.flush(w.shell, w.board), 100, "helper continues at 70 litres")
+    w.position.z = -400
+    Shell.tick(w.shell, w.board, helper, 0.5)
+    w.litres = 60
+    equal(Shell.flush(w.shell, w.board), 60, "helper unload")
+    w.epoch = assert(Board.handOff(w.board, "a", helper, epoch, "player"))
+    w.litres = 55
+    tick(w, 0.1)
+    w.litres = 0
+    Shell.flush(w.shell, w.board)
+    local rows = FaeReceipts.list(Shell.ledger(w.shell))
+    equal(#rows, 4, "two loads and two unloads")
+    equal(rows[2].carrierBefore, rows[1].carrierAfter, "load boundary")
+    equal(rows[4].carrierBefore, rows[3].carrierAfter, "unload boundary")
+    equal(rows[4].claimant, "player", "new claimant")
+    equal(Board.get(w.board, "a").state, "finished", "full delivery")
+end)
+
+--- The first frame belongs to the interval even if the first successful sample comes later.
+case("handover measures the entire gap through a failed first sample", function()
+    local w = fixture()
+    flowing(w)
+    Shell.flush(w.shell, w.board)
+    local helper = "helper:native"
+    assert(Board.handOff(w.board, "a", "player", w.epoch, helper))
+    w.failed = true
+    Shell.tick(w.shell, w.board, helper, 1.1)
+    w.failed, w.litres = false, 80
+    Shell.tick(w.shell, w.board, helper, 0.5)
+    w.litres = 90
+    Shell.flush(w.shell, w.board)
+    equal(FaeReceipts.list(Shell.ledger(w.shell))[2].quantity, 10, "skip the gap at the same station")
+end)
+
+--- Neither an open tick nor a missing fresh closing sample can bridge two claims.
+case("only a fresh uninterrupted handover carries a sample", function()
+    for _, stop in ipairs({ "open", "clear", "failed", "missing", "unflushed" }) do -- bound: five interruptions
+        local w = fixture()
+        flowing(w)
+        local helper = "helper:native"
+        local vehicle = w.vehicle
+        if stop == "failed" then w.failed = true end
+        if stop == "missing" then w.vehicle = nil end
+        if stop ~= "unflushed" then Shell.flush(w.shell, w.board) end
+        w.vehicle, w.failed = vehicle, false
+        if stop == "clear" then Shell.clear(w.shell) end
+        if stop == "open" then
+            assert(Board.handBack(w.board, "a", "player", w.epoch))
+            tick(w, 0.1)
+            assert(Board.claim(w.board, "a", helper))
+        else
+            assert(Board.handOff(w.board, "a", "player", w.epoch, helper))
+        end
+        w.litres = 80
+        Shell.tick(w.shell, w.board, helper, 0.1)
+        w.litres = 90
+        Shell.flush(w.shell, w.board)
+        local rows = FaeReceipts.list(Shell.ledger(w.shell))
+        equal(rows[#rows].carrierBefore, 80, stop)
+        equal(rows[#rows].quantity, 10, stop)
+    end
+end)
+
 case("read fails at save: old reading, no raise", function()
     local w = fixture()
     flowing(w)
