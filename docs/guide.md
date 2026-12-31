@@ -365,7 +365,8 @@ player to a helper while cargo is moving, has not been tried in the game yet.
 
 The game's helper fills the whole trailer if the source has enough, even when
 the job needs less. In that run it loaded 8000 l for a job with 1019.5 l left,
-and all of it was unloaded at the destination.
+and all of it was unloaded at the destination
+([issue 273](https://github.com/lusoris/fae/issues/273)).
 
 Once the helper starts, the `Claimant` column on the board shows `helper`, and
 the line below guidance says who drives while the board is closed.
