@@ -24,10 +24,16 @@ local function station(name, z)
     return item
 end
 
-local function rig(w)
+local function rig(w, width, height)
+    width, height = width or 3, height or 4
     return {
+        size = { width = width, height = height },
+        getAIAgentSize = function()
+            w.sizeReads = (w.sizeReads or 0) + 1
+            return width, 12, 1, 2, height
+        end,
         getUniqueId = function() return "tractor" end,
-        getChildVehicles = function(self) return { self } end,
+        getChildVehicles = function(self) return { self, self.trailer } end,
         getFillUnits = function() return { {} } end,
         getFillUnitFillType = function() return w.litres > 0 and 1 or 0 end,
         getFillUnitSupportsFillType = function(_, _, index) return index == 1 end,
@@ -200,7 +206,7 @@ case("half second samples move the target and walking preserves cargo", function
     equal(mill.z, -400, "destination")
     w.vehicle = nil
     equal(tick(w, 1), mill, "on foot")
-    equal(lines(w)[1], "fae_drive_to_destination Mill 380 m 20", "cargo retained")
+    equal(lines(w)[1], "fae_drive_to_destination Mill 380 m 80", "cargo retained")
     equal(w.reads, 2, "no read on foot")
     assert(Board.cancel(w.board, "a", "player", w.epoch))
     assert(Board.claim(w.board, "a", "player"))
@@ -463,6 +469,19 @@ local function flowing(w)
     w.litres = 70
 end
 
+--- A failed handover sample cannot reuse coverage from an earlier flush.
+case("flush reports coverage only for a fresh reading", function()
+    local w = fixture()
+    flowing(w)
+    local aboard, covered = Shell.flush(w.shell, w.board)
+    equal(aboard, 70, "fresh load")
+    equal(covered, true, "fresh share covers the load")
+    w.failed = true
+    aboard, covered = Shell.flush(w.shell, w.board)
+    equal(aboard, nil, "no fresh amount")
+    equal(covered, false, "no stale coverage")
+end)
+
 case("save during a flowing load closes at the fresh litres", function()
     local w = fixture()
     flowing(w)
@@ -684,6 +703,180 @@ local function editableFixture(initial)
     return w
 end
 
+local function fork(width)
+    local w = editableFixture({
+        { from = { x = 10, z = 0 }, to = { x = 10, z = -100 } },
+        { from = { x = 10, z = -100 }, to = { x = 10, z = -300 }, maxWidth = 4, maxHeight = 4 },
+        { from = { x = 10, z = -300 }, to = { x = 10, z = -400 } },
+        { from = { x = 10, z = -100 }, to = { x = 90, z = -100 } },
+        { from = { x = 90, z = -100 }, to = { x = 90, z = -300 } },
+        { from = { x = 90, z = -300 }, to = { x = 10, z = -300 } },
+    })
+    priorLoad(w, 60)
+    w.litres, w.vehicle = 60, rig(w, width, 3.9)
+    return w
+end
+
+case("live clearance takes the wider detour only above the road limit", function()
+    local exact, wide = fork(4), fork(4.01)
+    tick(exact)
+    tick(wide)
+    equal(exact.shell.trip.report.metres, 380, "exact width fits")
+    equal(wide.shell.trip.report.metres, 540, "one centimetre wider takes detour")
+    equal(wide.shell.trip.drive.guidance.route.height, 3.9, "height from fifth return")
+    local tall = fork(3)
+    tall.vehicle = rig(tall, 3, 4.01)
+    tick(tall)
+    equal(tall.shell.trip.report.metres, 540, "low bridge avoided")
+    local scaled = assert(FaeGameCargo.vehicleSize(wide.vehicle, 2))
+    equal(scaled.width, 8.02, "width in map metres")
+    equal(scaled.height, 7.8, "height in map metres")
+end)
+
+case("a trailer changes the plan once and the road edit uses its size", function()
+    local w, calls, original = fork(4), 0, FaeGuidance.start
+    assert(Board.recordCustody(w.board, "a", "player", w.epoch, { loaded = 0, delivered = 20 }))
+    tick(w)
+    local drive = w.shell.trip.drive
+    FaeGuidance.start = function(...)
+        calls = calls + 1
+        return original(...)
+    end
+    local ok, err = pcall(function()
+        w.vehicle.trailer = { size = { width = 4.049, height = 3 }, getUniqueId = function() return "trailer" end }
+        tick(w, 0.5)
+        equal(calls, 0, "below threshold")
+        w.vehicle.trailer.size.width = 4.05
+        tick(w, 0.499)
+        equal(calls, 0, "before sample")
+        tick(w, 0.001)
+        equal(calls, 2, "trailer replans both endpoints")
+        equal(w.shell.trip.report.metres, 540, "trailer detour")
+        equal(w.shell.trip.drive, drive, "same drive")
+        equal(drive.phase, "to_destination", "phase kept")
+        equal(drive.job.id, "a", "job kept")
+        equal(drive.seen.carried, 60, "carried kept")
+        equal(drive.seen.delivered, 20, "delivered kept")
+        tick(w, 0.5)
+        equal(calls, 2, "unchanged size")
+        Shell.flush(w.shell, w.board)
+        equal(w.sizeReads, 4, "only scheduled samples")
+        w.order = { 1, 2, 3 }
+        tick(w, 8.5)
+        equal(lines(w)[3], "fae_drive_no_route", "edited road still too narrow")
+        equal(drive.leg.replans, 1, "failed search after the road edit does not count")
+        w.vehicle.trailer = nil
+        tick(w, 0.5)
+        equal(drive.vehicle.width, 4, "tractor width restored")
+        equal(w.shell.trip.report.metres, 380, "shortcut restored")
+        equal(drive.leg.replans, 2, "one replan each for attaching and detaching")
+        tick(w, 0.5)
+        equal(drive.leg.replans, 2, "no repeat after detaching")
+    end)
+    FaeGuidance.start = original
+    assert(ok, err)
+end)
+
+local fallbackLine = "FAE: vehicle size unavailable, using 3 m wide and 4 m high"
+
+case("a failed reading keeps the last size and route until the vehicle changes", function()
+    local w = fork(5)
+    tick(w)
+    local drive = w.shell.trip.drive
+    local route = drive.guidance.route
+    w.vehicle.getAIAgentSize = function() error("failed read") end
+    tick(w, 0.5)
+    tick(w, 0.5)
+    equal(drive.vehicle.width, 5, "last width retained")
+    equal(drive.vehicle.height, 3.9, "last height retained")
+    equal(drive.guidance.route, route, "same route")
+    equal(drive.leg.replans, 0, "no replan")
+    equal(logCount(w, "FAE: vehicle size unavailable, keeping the last size"), 1, "one warning")
+    equal(logCount(w, fallbackLine), 0, "no fallback")
+    Shell.clear(w.shell)
+    tick(w)
+    drive = w.shell.trip.drive
+    equal(drive.vehicle.width, 3, "new trip fallback width")
+    equal(drive.vehicle.height, 4, "new trip fallback height")
+    equal(logCount(w, fallbackLine), 0, "same vehicle already warned")
+    w.vehicle.getAIAgentSize = nil
+    tick(w, 0.5)
+    equal(drive.vehicle.width, 5, "chain alone restores the size")
+    w.vehicle = rig(w, 5, 6)
+    w.vehicle.size.height = 0 / 0
+    tick(w, 0.5)
+    equal(drive.vehicle.width, 3, "new vehicle fallback width")
+    equal(drive.vehicle.height, 4, "new vehicle fallback height")
+    equal(logCount(w, fallbackLine), 1, "new vehicle warning")
+end)
+
+case("invalid agent sizes fall back once per vehicle", function()
+    local w = fixture()
+    local readers = {
+        false, function() error("no agent") end, function() return nil, nil, nil, nil, nil end,
+        function() return 0 / 0, 1, 2, 3, 4 end, function() return 3, 1, 2, 3, 0 end,
+        function() return -1, 1, 2, 3, 4 end, function() return 3, 1, 2, 3, math.huge end,
+    }
+    for i, reader in ipairs(readers) do -- bound: seven invalid agent readings
+        w.vehicle = rig(w)
+        w.vehicle.size = nil
+        w.vehicle.getAIAgentSize = reader or nil
+        tick(w, 0.5)
+        tick(w, 0.5)
+        equal(logCount(w, fallbackLine), i, "one warning per vehicle")
+        equal(w.shell.trip.drive.vehicle.width, 3, "fallback width")
+        equal(w.shell.trip.drive.vehicle.height, 4, "fallback height")
+    end
+end)
+
+case("a gap preserves clearance and no route logs once per size and trip", function()
+    local w = fixture()
+    local vehicle = rig(w, 6.36, 3.9)
+    w.vehicle = vehicle
+    tick(w)
+    local line = "FAE: no road route found (vehicle 6.4 m wide and 3.9 m high)"
+    equal(lines(w)[3], "fae_drive_no_route", "too wide")
+    equal(lines(w)[2], "direct 0", "bearing retained")
+    equal(w.shell.trip.report.metres, 180, "distance retained")
+    w.vehicle = nil
+    tick(w, 0.5)
+    w.vehicle = vehicle
+    local read, size = vehicle.getAIAgentSize, vehicle.size
+    vehicle.size = nil
+    vehicle.getAIAgentSize = function() return nil, nil, nil, nil, nil end
+    tick(w, 5)
+    equal(logCount(w, fallbackLine), 0, "gap after valid read")
+    equal(lines(w)[3], "fae_drive_no_route", "last size retained")
+    vehicle.getAIAgentSize, vehicle.size, size.width = read, size, 6.6
+    tick(w, 0.5)
+    equal(logCount(w, "FAE: no road route found (vehicle 6.6 m wide and 3.9 m high)"), 1, "new size")
+    size.width = 6.36
+    tick(w, 0.5)
+    equal(logCount(w, line), 1, "same size suppressed")
+    size.width = 6.44
+    tick(w, 0.5)
+    equal(logCount(w, line), 2, "distinct sizes can round to the same text")
+    Shell.clear(w.shell)
+    tick(w)
+    equal(logCount(w, line), 3, "new trip")
+    w.vehicle = rig(w)
+    w.vehicle.size = nil
+    w.vehicle.getAIAgentSize = nil
+    tick(w, 0.5)
+    equal(lines(w)[2], "fae_drive_straight", "new vehicle uses fallback")
+end)
+
+case("the helper claimant logs one arrival with both distances", function()
+    local w = fixture()
+    local helper = "helper:native"
+    assert(Board.handOff(w.board, "a", "player", w.epoch, helper))
+    for _, z in ipairs({ -20, -70, -120, -160, -170 }) do -- bound: five helper observations
+        w.position.z = z
+        Shell.tick(w.shell, w.board, helper, 0.5)
+    end
+    equal(logCount(w, "FAE: leg to Farm: planned 180 m, driven 140 m"), 1, "helper arrival")
+end)
+
 case("no spline reads run while idle or before ten seconds and resuming checks before planning", function()
     local w = editableFixture({
         [1] = { from = { x = 10, z = 0 }, to = { x = 10, z = -200 } },
@@ -743,10 +936,11 @@ case("road removal on the route replans on the check tick while off-route edits 
     w.order = { 1, 2, 3, 4, 5, 6, 8 }
     tick(w, 10)
     equal(lines(w)[1], beforeLine, "steady across second off-route edit")
-    -- Switch leg by recording load: newest network (straight Farm->Mill) is used and first graph releases.
-    priorLoad(w, 100)
-    w.litres, w.position.z = 100, -210
+    -- Switch leg with a counted load: newest network (straight Farm->Mill) is used and first graph releases.
+    w.position.z = -210
     tick(w, 0.5)
+    w.litres, w.farm.stock = 100, 225
+    for _ = 1, 5 do tick(w, 0.5) end -- bound: one change and two seconds to settle
     equal(lines(w)[2], "fae_drive_straight", "next leg uses newest straight shortcut")
     beforeRoute = nil
     collectgarbage("collect")

@@ -11,6 +11,14 @@ AUTO = SOURCE / "AutoShell.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("partial share reported as covered", "covered = covered", "covered = true",
+     "the plan distinguishes a counted load from a partial share"),
+    ("old capacity accepted", "aboard == nil or ", "",
+     "failed handoff reading refuses the old capacity"),
+    ("stale custody instead of fresh cargo", "aboard = aboard", "aboard = job.loaded",
+     "the handover uses freshly measured job cargo only"),
+    ("missing cargo in driver plan", "aboard = aboard, ", "",
+     "native delivery after a player load adds only an unload and settles before release"),
     ("stale capacity", "local current, waiting = DriveShell.plan(shell)", "local current, waiting = trip, pending",
      "handoff counts trips with the capacity read during flush"),
     ("last refusal silent", "if auto.refused and auto.log then",
@@ -73,6 +81,7 @@ class AutoShellSpecTest(lua_spec.LuaSpecCase):
         SOURCE / "Units.lua", SOURCE / "RoadGraph.lua", SOURCE / "RoadImport.lua", SOURCE / "Guidance.lua",
         SOURCE / "GameCargo.lua", SOURCE / "JobLifecycle.lua", SOURCE / "JobBoard.lua", SOURCE / "JobDrive.lua",
         SOURCE / "Receipts.lua", SOURCE / "Haul.lua", SOURCE / "DriveShell.lua", SOURCE / "Handover.lua", AUTO,
+        SOURCE / "HelperDriver.lua",
     )
     MUTATED = AUTO
     MUTANTS = tuple((name, old, new) for name, old, new, _ in DEFECTS)  # bound: declared defects

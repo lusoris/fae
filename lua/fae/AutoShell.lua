@@ -4,6 +4,7 @@
 --- Follow the guided job across manual and helper claims. Load JobBoard, DriveShell and Handover first.
 -- Recheck the guided claim and capacity after flushing before calculating the helper's trip count.
 -- Keep sampling for up to three seconds after the helper ends so a final transfer can settle.
+-- Refuse a missing handover sample. Only fresh capacity and counted cargo reach a driver. Untested in game.
 -- Driving text uses fae_auto_driving for native and fae_auto_driving_<name> for other drivers.
 -- source() defines FaeAutoShell and dofile also returns it.
 
@@ -12,7 +13,7 @@ local AutoShell = {}
 local AUTO, EPSILON = "fae_auto_", 1e-9
 
 local function flush(auto, shell)
-    if shell then DriveShell.flush(shell, auto.board) end
+    if shell then return DriveShell.flush(shell, auto.board) end
 end
 
 --- Forward driver calls. Retain the vehicle through failed stops, including cleanup after a failed start.
@@ -119,7 +120,7 @@ local function held(job, trip)
         and (job.state == "claimed" or job.state == "active")
 end
 
---- Take over a running trip, or offer the player's guided job after closing the last sampled transfer.
+--- Take over a running trip, or offer the guided job with counted litres and coverage from the same flush.
 function AutoShell.toggle(auto, shell, claimant, vehicle)
     if auto.job then
         flush(auto, shell)
@@ -130,16 +131,17 @@ function AutoShell.toggle(auto, shell, claimant, vehicle)
     if not claimant or (trip and trip.claimant or pending) ~= claimant then return notice(auto, AUTO .. "job") end
     if not vehicle then return notice(auto, AUTO .. "vehicle") end
     if not trip or trip.capacity <= 0 then return notice(auto, AUTO .. "check") end
-    flush(auto, shell)
+    local aboard, covered = flush(auto, shell)
     local current, waiting = DriveShell.plan(shell)
     local job = Board.get(auto.board, trip.job)
     if not held(job, trip) or (current and current.claimant or waiting) ~= claimant
         or (current and (current.job ~= trip.job or current.epoch ~= trip.epoch)) then
         return notice(auto, AUTO .. "job", job)
     end
-    if not current or current.capacity <= 0 then return notice(auto, AUTO .. "check") end
+    if aboard == nil or not current or current.capacity <= 0 then return notice(auto, AUTO .. "check") end
     trip = current
     local plan = { vehicle = vehicle, source = trip.source, destination = trip.destination, cargo = trip.cargo,
+        aboard = aboard, covered = covered,
         trips = math.max(1, math.ceil((job.quantity - job.delivered) / trip.capacity)) }
     for i, name in ipairs(auto.names) do -- bound: registered driver count
         auto.refused, auto.detail, auto.validation = false, nil, nil

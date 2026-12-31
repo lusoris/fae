@@ -17,6 +17,10 @@
 -- the button caption on refresh or selection. Add and clear pass the index. The dialog
 -- refreshes after each click. No double-click handler is registered, so menu accept cannot fire twice.
 --
+-- Refresh tries to follow the selected job id. SmoothList:setSelectedIndex is unconfirmed in the public
+-- documentation and has not been tried in the game. If the job moves and the list cannot select it,
+-- act and release pass nil until the player selects a row again. A vanished job leaves the list index alone.
+--
 -- Returns the controller, or `nil` plus a reason when `engine` or `hooks` is incomplete. Loaded with `source()` this
 -- module defines the global `FaeBoardDialog`; loaded with `dofile` it also returns the table.
 
@@ -74,7 +78,9 @@ local function selectedIndex(self)
     return self.jobList:getSelectedIndexInSection()
 end
 
+--- A failed reselection uses the same refusal as a missing job.
 local function selectedId(self)
+    if self.selectionBlocked then return nil end
     local row = self.items[selectedIndex(self)]
     return row and row.id
 end
@@ -130,6 +136,7 @@ local function attachLifecycle(Dialog, hooks)
             super.onOpen(self)
         end
         bindList(self)
+        self.selectionBlocked = false -- the player sees a fresh list on every opening
         hooks.opened()
         self:refresh()
     end
@@ -158,21 +165,44 @@ local function attachLifecycle(Dialog, hooks)
     end
 
     --- Update the step for a new selection without reloading the list.
+    -- Ignore callbacks from reload and programmatic selection until the final index is known.
     function Dialog:onListSelectionChanged(_, _, index)
+        if self.refreshing then return end
         if #self.items == 0 then
             return
         end
+        self.selectionBlocked = false
         setActLabel(self, hooks.labels(index) or {})
+    end
+end
+
+--- Keep the list's index when the old id disappeared. Verify any attempted move by reading it back.
+local function restoreSelection(self, id)
+    if not id or selectedId(self) == id then return end
+    local list = self.jobList
+    for index, row in ipairs(self.items) do -- bound: JobBoard.MAX_JOBS rows
+        if row.id == id then
+            if type(list.setSelectedIndex) == "function" then
+                pcall(list.setSelectedIndex, list, index)
+            end
+            self.selectionBlocked = selectedIndex(self) ~= index
+            return
+        end
     end
 end
 
 --- Attach `refresh` and the four button click handlers to `Dialog`.
 local function attachActions(Dialog, hooks)
+    -- Capture the previous id before the rows and their indices change.
     function Dialog:refresh()
+        local id = selectedId(self)
         local rows = hooks.rows()
         self.items = type(rows) == "table" and rows or {}
         if self.jobList ~= nil then
+            self.refreshing = true
             self.jobList:reloadData()
+            restoreSelection(self, id)
+            self.refreshing = false
         end
         local labels = hooks.labels(selectedIndex(self)) or {}
         setText(self.dialogTitle, hooks.title())

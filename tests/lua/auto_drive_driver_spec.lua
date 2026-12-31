@@ -5,7 +5,8 @@
 dofile(arg[1])
 local Board = dofile(arg[2])
 dofile(arg[3])
-FaeDriveShell = { plan = function(shell) return shell end, flush = function() end }
+--- Simulate a successful handover sample of an empty rig.
+FaeDriveShell = { plan = function(shell) return shell end, flush = function() return 0 end }
 local Auto = dofile(arg[4])
 local Driver = dofile(arg[5])
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
@@ -20,6 +21,41 @@ local function event(w, name)
     if w.fault == name then error({}) end
 end
 
+--- Model both active type setters and the additive selection setter.
+local function selection(state, w)
+    state.SelectedFillTypes = { state.FillType }
+    -- Search only the current fake selection.
+    local function position(id)
+        for i, value in ipairs(state.SelectedFillTypes) do -- bound: fixture selection length
+            if value == id then return i end
+        end
+    end
+    -- Return the original array so removing while iterating skips an id.
+    function state:getSelectedFillTypes() return self.SelectedFillTypes end
+    -- Automatic loading replaces the list even when the new active type is already selected.
+    function state:setFillType(id)
+        event(w, "setFillType")
+        if w.ignoreFill then return end
+        if id ~= self.FillType and (w.autoLoad or not position(id)) then self.SelectedFillTypes = { id } end
+        self.FillType = id
+    end
+    -- Add missing types in order.
+    function state:setSelectedFillTypes(ids)
+        event(w, "setSelectedFillTypes")
+        if w.ignoreFill then return end
+        for _, id in ipairs(ids) do -- bound: ids supplied by the adapter
+            if not position(id) then table.insert(self.SelectedFillTypes, id) end
+        end
+    end
+    -- A failed removal leaves the live array unchanged.
+    function state:toggleFillTypeSelection(id)
+        if w.stuckFill or w.ignoreFill then return end
+        table.remove(self.SelectedFillTypes, assert(position(id)))
+        if self.FillType == id then self.FillType = self.SelectedFillTypes[1] or id end
+    end
+end
+
+--- Record every state write and expose the selection methods separately.
 local function stateModule(w)
     local state = { Mode = 2, FillType = 3, LoopCounter = 9, StartHelper = true, LoopsDone = 8,
         AutomaticPickupTarget = true, AutomaticUnloadTarget = true }
@@ -32,17 +68,17 @@ local function stateModule(w)
             return self[key]
         end
     end
-    local writes = { "Mode", "FillType", "LoopCounter", "StartHelper", "LoopsDone",
-        "AutomaticPickupTarget", "AutomaticUnloadTarget", "SelectedFillTypes" }
-    for _, key in ipairs(writes) do -- bound: eight setters
+    selection(state, w)
+    local writes = { "Mode", "LoopCounter", "StartHelper", "LoopsDone",
+        "AutomaticPickupTarget", "AutomaticUnloadTarget" }
+    for _, key in ipairs(writes) do -- bound: six setters
+        -- Preserve the mode change side effect.
         state["set" .. key] = function(self, value)
             equal(self, state, key)
             event(w, "set" .. key)
-            if key == "FillType" and w.ignoreFill then return end
             if key == "Mode" and value ~= self.Mode then
                 self.AutomaticPickupTarget, self.AutomaticUnloadTarget = false, false
             end
-            if key == "SelectedFillTypes" and w.ignoreFill then value = {} end
             self[key] = value
         end
     end
@@ -121,6 +157,69 @@ local function restored(w)
     equal(w.state.StartHelper, true, "helper restored")
 end
 
+--- A previously selected crop must become the only selection before the drive starts.
+case("only the requested crop stays selected until stop", function()
+    local w = fixture()
+    w.state.SelectedFillTypes = { 3, 11 }
+    start(w)
+    equal(table.concat(w.state.SelectedFillTypes, ","), "11", "exclusive selection")
+    assert(w.driver.stop(token()))
+    equal(table.concat(w.state.SelectedFillTypes, ","), "3,11", "selection restored")
+    restored(w)
+    w = fixture()
+    w.state.SelectedFillTypes = { 3, 5, 11 }
+    start(w)
+    equal(#w.state.SelectedFillTypes, 1, "adjacent removals")
+    assert(w.driver.stop(token()))
+    equal(table.concat(w.state.SelectedFillTypes, ","), "3,5,11", "live list copied")
+end)
+
+--- Rebuild the saved order even when changing the active type replaces the whole list.
+case("stop and refused start restore crop order and active type", function()
+    for _, autoLoad in ipairs({ false, true }) do -- bound: two active type setters
+        for _, noStart in ipairs({ false, true }) do -- bound: stop or refused start
+            for _, ids in ipairs({ { 3, 11 }, { 3, 5, 11 } }) do -- bound: two saved selections
+                local w = fixture()
+                w.autoLoad, w.noStart = autoLoad, noStart
+                local expected = table.concat(ids, ",")
+                local active = ids[2]
+                w.state.SelectedFillTypes, w.state.FillType = ids, active
+                if noStart then
+                    assert(w.driver.check(w.plan))
+                    refused("order", w.driver.start(w.plan, token()))
+                else
+                    start(w)
+                    assert(w.driver.stop(token()))
+                end
+                equal(table.concat(w.state.SelectedFillTypes, ","), expected, "restored crop order")
+                equal(w.state.FillType, active, "restored active crop")
+            end
+        end
+    end
+end)
+
+--- A later selection belongs to the player even when the active type still matches the order.
+case("stop keeps a crop added by the player", function()
+    local w = fixture()
+    start(w)
+    w.state:setSelectedFillTypes({ 5 })
+    assert(w.driver.stop(token()))
+    equal(table.concat(w.state.SelectedFillTypes, ","), "11,5", "player selection")
+    equal(w.state.FillType, 11, "player active crop")
+end)
+
+--- Refuse an ignored removal before publication and restore the old settings.
+case("a stuck second crop prevents any start", function()
+    local w = fixture()
+    w.state.SelectedFillTypes, w.stuckFill = { 3, 11 }, true
+    assert(w.driver.check(w.plan))
+    refused("selection", w.driver.start(w.plan, token()))
+    equal(w.starts + w.stops, 0, "no movement")
+    restored(w)
+    equal(table.concat(w.state.SelectedFillTypes, ","), "3,11", "original list")
+end)
+
+--- Verify the selection checks alongside the existing order checks.
 case("whole trip sets a finite order and ends with the job open", function()
     local w = fixture()
     equal(Driver, FaeAutoDriveDriver, "global")
@@ -128,7 +227,8 @@ case("whole trip sets a finite order and ends with the job open", function()
     begin(w)
     equal(table.concat(w.calls, ","), "active,ai,markers,active,ai,getMode,getFillType,getLoopCounter," ..
         "getStartHelper,setStartHelper,setMode,setAutomaticPickupTarget,setAutomaticUnloadTarget,setFillType," ..
-        "setSelectedFillTypes,setLoopCounter,setLoopsDone,start,active,getMode,getFirstMarkerId,getSecondMarkerId," ..
+        "setSelectedFillTypes,getFillType,setLoopCounter,setLoopsDone,start,active,getMode," ..
+        "getFirstMarkerId,getSecondMarkerId," ..
         "getFillType", "exact start sequence")
     equal(w.state.Mode, 4, "pickup and deliver")
     equal(w.state.FirstMarkerId, 8, "source")
@@ -156,6 +256,7 @@ case("same mode still clears both automatic targets", function()
     equal(w.state.AutomaticUnloadTarget, false, "unload")
 end)
 
+--- Verify the selection checks alongside the existing order checks.
 case("missing fields and methods refuse without writes", function()
     local fields = {
         vehicle = { "spec_autodrive", "ad", "getIsAIActive", "stopAutoDrive" },
@@ -163,11 +264,11 @@ case("missing fields and methods refuse without writes", function()
         state = { "isActive", "getMode", "setMode", "getFirstMarkerId", "getSecondMarkerId",
             "getFillType", "setFillType", "setSelectedFillTypes", "getLoopCounter", "setLoopCounter",
             "setLoopsDone", "setAutomaticPickupTarget", "setAutomaticUnloadTarget",
-            "getStartHelper", "setStartHelper" },
+            "getStartHelper", "setStartHelper", "getSelectedFillTypes", "toggleFillTypeSelection" },
         engine = { "isServer", "fillType", "place" }, ad = { "stateModule" },
     }
     for object, names in pairs(fields) do -- bound: five fixture objects
-        for _, name in ipairs(names) do -- bound: at most fifteen members per object
+        for _, name in ipairs(names) do -- bound: at most seventeen members per object
             local w = fixture()
             assert(w.driver.check(w.plan))
             w.ad = w.vehicle.ad
@@ -241,6 +342,7 @@ case("missing distant or identical markers refuse", function()
     restored(w)
 end)
 
+--- Verify the selection checks alongside the existing order checks.
 case("ignored fill and every changed order refuse and stop immediately", function()
     for _, field in ipairs({ "ignore", "Mode", "FirstMarkerId", "SecondMarkerId", "FillType" }) do -- bound: five
         local w = fixture()
@@ -248,10 +350,14 @@ case("ignored fill and every changed order refuse and stop immediately", functio
         assert(w.driver.check(w.plan))
         refused("order", w.driver.start(w.plan, token()))
         equal(w.active, false, field)
-        equal(w.stops, 1, "immediate stop")
-        if w.ignoreFill then restored(w) end
+        local stops = w.ignoreFill and 0 or 1
+        equal(w.stops, stops, "immediate stop")
+        if w.ignoreFill then
+            equal(w.starts, 0, "ignored fill must prevent start")
+            restored(w)
+        end
         assert(w.driver.stop(token()))
-        equal(w.stops, 1, "no second stop")
+        equal(w.stops, stops, "no second stop")
     end
 end)
 

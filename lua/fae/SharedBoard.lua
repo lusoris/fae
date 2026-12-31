@@ -3,8 +3,9 @@
 
 --- Serialise board actions on the server for remote, local and single players (issue 152, VS08).
 -- The server supplies the connection's claimant, applies each request once in arrival order and sends
--- parts after changes and on join. Refresh tracks ordered job ids, states, claimants and epochs between
--- calls. Use touch for other changes, leave on disconnect and reopen for player prefixes on load.
+-- parts after changes and on join. Refresh tracks ordered job ids, states, claimants, epochs, loaded and
+-- delivered litres and carrier ids. Progress updates have not been tried in the game yet.
+-- Use touch for other changes, leave on disconnect and reopen for player prefixes on load.
 -- On Start, the holder confirms the amounts and carrier recorded under an earlier claim. Record them
 -- under the present claim without a receipt. Leave current or never recorded custody untouched.
 -- Clients may request actions and display complete mirrors.
@@ -128,7 +129,8 @@ function SharedBoard.refresh(shared)
             if changed then break end
             local old = previous[i]
             changed = old.id ~= job.id or old.state ~= job.state or old.claimant ~= job.claimant
-                or old.claimEpoch ~= job.claimEpoch
+                or old.claimEpoch ~= job.claimEpoch or old.loaded ~= job.loaded
+                or old.delivered ~= job.delivered or old.carrier ~= job.carrier
         end
         if not changed then return shared.revision end
         local revision, problem = SharedBoard.touch(shared)
@@ -136,7 +138,8 @@ function SharedBoard.refresh(shared)
     end
     local observed = {}
     for i, job in ipairs(jobs) do -- bound: Board.MAX_JOBS
-        observed[i] = { id = job.id, state = job.state, claimant = job.claimant, claimEpoch = job.claimEpoch }
+        observed[i] = { id = job.id, state = job.state, claimant = job.claimant, claimEpoch = job.claimEpoch,
+            loaded = job.loaded, delivered = job.delivered, carrier = job.carrier }
     end
     shared.observed = observed
     return shared.revision

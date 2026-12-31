@@ -1,11 +1,12 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Replay guided transfers with the real board, ledger and handover. Only engine and driver are fixtures.
+--- Replay guided transfers with the real board, ledger and handover. Delivery also uses the native adapter.
 for i = 1, 12 do -- bound: twelve prerequisites in test_lua_auto_shell.py
     dofile(arg[i])
 end
 local Auto = dofile(arg[13])
+local Helper = dofile(arg[14])
 local Board, Shell, Receipts = FaeJobBoard, FaeDriveShell, FaeReceipts
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
 local case, equal, refused = Spec.case, Spec.expectEqual, Spec.expectRefused
@@ -19,10 +20,13 @@ local function station(name, z, stock)
     return item
 end
 
+--- Supply the vehicle and its only discharge node.
 local function engine(w)
     w.rig = {
         getUniqueId = function() return "tractor" end,
         getChildVehicles = function(self) return { self } end,
+        -- One discharge node names the rig's only fill unit.
+        getDischargeNodeByIndex = function(_, i) if i == 1 then return { fillUnitIndex = 1 } end end,
         getFillUnits = function() return { {} } end,
         getFillUnitFillType = function() return w.litres > 0 and 1 or 0 end,
         getFillUnitSupportsFillType = function(_, _, index) return index == 1 end,
@@ -132,6 +136,121 @@ local function finished(w)
     equal(Auto.vehicle(w.auto), nil, "released vehicle")
     equal(Auto.line(w.auto), nil, "no stale notice")
 end
+
+--- Let the native helper inspect the real fixture chain at validation.
+local function native(w)
+    local function yes() return true end
+    local function no() return false end
+    local types, system = {}, { activeJobs = {} }
+    function types:getJobTypeIndexByName(name) return name end
+    function types:createJob(name)
+        local job = { name = name, getIsAvailableForVehicle = yes, applyCurrentState = yes, setValues = yes,
+            vehicleParameter = { setVehicle = yes }, unloadingStationParameter = { setUnloadingStation = yes } }
+        if name == "LOAD_AND_DELIVER" then
+            job.loadingStationParameter, job.fillTypeParameter = { setLoadingStation = yes }, { setFillTypeIndex = yes }
+            job.loopingParameter = { setIsLooping = yes }
+        end
+        function job:validate()
+            return self.name == "DELIVER" or w.farm.stock > 0, "Loading station is empty!"
+        end
+        return job
+    end
+    function system:startJob(job)
+        self.activeJobs, w.started = { job }, job.name
+    end
+    w.rig.getCanStartAIVehicle = yes
+    w.rig.getIsAIActive = function() return #system.activeJobs > 0 end
+    local driver = Helper.new({
+        canDeliver = FaeGameCargo.canDeliver,
+        types = types, system = system, isServer = true, limitReached = no, farmId = function() return 7 end,
+        now = function() return w.auto.now end, fillType = function() return 1 end,
+        station = function(kind) return kind == "loading" and w.farm or w.mill end,
+        log = function() w.logs = w.logs + 1 end,
+    })
+    w.auto = assert(Auto.new(w.board, { driver }))
+    return system
+end
+
+case("native delivery after a player load adds only an unload and settles before release", function()
+    for _, quantity in ipairs({ 100, 150 }) do -- bound: finished and partial deliveries
+        local w = fixture(quantity)
+        local system = native(w)
+        w.farm.stock = 100
+        tick(w, 0)
+        load(w, 100)
+        equal(w.job.loaded, 0, "still settling before handover")
+        equal(toggle(w), true, "empty source with cargo aboard")
+        equal(w.started, "DELIVER", "one delivery")
+        equal(w.logs, 1, "one delivery log")
+        local epoch = w.job.claimEpoch
+        tick(w, 0)
+        w.rig.position.z = -400
+        tick(w)
+        system.activeJobs = {}
+        tick(w, 0.1)
+        equal(Auto.vehicle(w.auto), w.rig, "waiting for final reading")
+        w.litres, w.mill.stock = 0, 110
+        tick(w, 0.4)
+        tick(w, 2)
+        tick(w, 0.6)
+        local rows = assert(Receipts.list(Shell.ledger(w.shell)))
+        equal(#rows, 2, "one prior receipt and one helper receipt")
+        equal(rows[1].claimant, "player", "prior load")
+        equal(rows[1].kind, "load", "player loaded")
+        equal(rows[2].claimant, "helper:native", "helper only unloaded")
+        equal(rows[2].epoch, epoch, "helper epoch")
+        equal(rows[2].kind, "unload", "delivery")
+        equal(rows[2].state, "verified", "station stock")
+        equal(rows[2].quantity, 100, "unloaded")
+        equal(w.job.delivered, 100, "recorded")
+        equal(w.job.loaded, 0, "empty")
+        equal(w.job.state, quantity == 100 and "finished" or "open", "settled")
+        equal(Auto.vehicle(w.auto), nil, "released")
+    end
+end)
+
+--- A successful flush supplies only the remaining counted cargo.
+case("the handover uses freshly measured job cargo only", function()
+    local w = fixture()
+    w.litres = 40
+    tick(w)
+    assert(toggle(w))
+    equal(w.plan.aboard, 0, "uncounted cargo")
+    w = fixture()
+    tick(w)
+    load(w, 40)
+    tick(w, 2)
+    w.rig.position.z, w.litres = -300, 10
+    assert(toggle(w))
+    equal(w.plan.aboard, 10, "less aboard than recorded")
+end)
+
+--- The same fresh handover reading supplies both the counted amount and full unload coverage.
+case("the plan distinguishes a counted load from a partial share", function()
+    for _, prior in ipairs({ 10, 0 }) do -- bound: uncounted wheat or an empty trailer
+        local w = fixture()
+        w.litres = prior
+        tick(w)
+        w.litres, w.farm.stock = prior + 40, w.farm.stock - 40
+        assert(toggle(w))
+        equal(w.plan.aboard, 40, "only the fresh gain counts")
+        equal(w.plan.covered, prior == 0, "coverage after flush")
+    end
+end)
+
+--- A stale positive capacity must never reach a driver.
+case("failed handoff reading refuses the old capacity", function()
+    local w = fixture()
+    tick(w)
+    load(w, 40)
+    tick(w, 2)
+    -- Lose the cargo reading only after the last scheduled sample.
+    w.rig.getFillUnits = function() error("unknown cargo") end
+    refused("fae_auto_check", toggle(w))
+    equal(w.job.claimant, "player", "claim unchanged")
+    equal(w.job.claimEpoch, w.epoch, "epoch unchanged")
+    equal(w.checks + w.starts, 0, "no driver calls")
+end)
 
 case("helper delivers while the player walks away", function()
     local w = fixture()

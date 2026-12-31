@@ -11,6 +11,19 @@ DRIVER = SOURCE / "HelperDriver.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("partial share permits delivery", "plan.covered == true and ", "",
+     "uncounted wheat keeps the loading refusal and prevents delivery"),
+    ("fresh reading ignored", "engine.canDeliver(vehicle, cargo) ~= true", "false",
+     "delivery refuses a second crop"),
+    ("delivery tried first with cargo", 'create(engine.types, "LOAD_AND_DELIVER", vehicle)',
+     'create(engine.types, plan.aboard and "DELIVER" or "LOAD_AND_DELIVER", vehicle)',
+     "only a refused load with cargo aboard starts a single delivery"),
+    ("aboard check removed", 'type(aboard) == "number" and aboard > 0 and aboard < math.huge', "true",
+     "zero or unknown cargo cannot trigger delivery"),
+    ("changed delivery plan", " and (not trip.aboard or trip.aboard == plan.aboard)", "",
+     "only a refused load with cargo aboard starts a single delivery"),
+    ("validation refusal replaced", "return nil, reason, type(message)", 'return nil, "delivery failed", type(message)',
+     "failed delivery checks preserve the loading refusal"),
     ("diagnostic shown as validation", "return nil, problem, message", "return nil, problem, problem",
      "only validation text is a player message"),
     ("bad list accepted", '    assert(type(jobs) == "table", "invalid active job list")\n', "",
@@ -46,7 +59,8 @@ class HelperDriverSpecTest(lua_spec.LuaSpecCase):
     """Run on installed 5.1 runtimes and exercise the mutations on the first runtime."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "helper_driver_spec.lua"
-    MODULES = (SOURCE / "JobLifecycle.lua", SOURCE / "JobBoard.lua", SOURCE / "Handover.lua", DRIVER)
+    MODULES = (SOURCE / "JobLifecycle.lua", SOURCE / "JobBoard.lua", SOURCE / "Handover.lua", DRIVER,
+               SOURCE / "GameCargo.lua")
     MUTATED = DRIVER
     MUTANTS = tuple((name, old, new) for name, old, new, _ in DEFECTS)  # bound: declared defects
     MUTANT_CASES = {name: case for name, _, _, case in DEFECTS}  # bound: declared defects

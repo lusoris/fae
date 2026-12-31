@@ -53,6 +53,8 @@
 -- HelperDriver, or if setup fails, log once and keep the board and guidance. AutoDriveDriver is optional.
 -- With no menu open, FAE_HELPER refreshes live bindings and offers the guided job in the player's vehicle to
 -- AutoDrive first, then the native helper on check refusal, or takes a running job back.
+-- The native helper checks discharge nodes for a single crop before a direct delivery. This is untried in game.
+-- Native delivery of cargo already aboard uses the same single-line logger as helper refusals.
 -- Mod.update advances helper time, ticks AutoShell (or DriveShell without AutoShell),
 -- keeps polling a running helper even when guidance is unavailable or raises, and
 -- tracks the helper's vehicle before the player's for cargo, position and the map marker. Drawing shows guidance and
@@ -1188,7 +1190,7 @@ end
 local function fillHelper(engine)
     engine.isServer, engine.limitReached, engine.types, engine.mission = nil, nil, nil, nil
     engine.farmId, engine.station, engine.fillType, engine.place = nil, nil, nil, nil
-    engine.system, engine.stopMessage = nil, nil
+    engine.system, engine.stopMessage, engine.canDeliver = nil, nil, nil
     local mission = g_currentMission
     if not present(mission, "g_currentMission", HELPER, "table") then return end
     fillNative(engine, mission)
@@ -1206,6 +1208,7 @@ local function fillHelper(engine)
     local ok, isServer = pcall(mission.getIsServer, mission)
     engine.isServer = ok and isServer or nil
     engine.station = function(kind, id) return (GameCargo.find(game, kind, id)) end
+    engine.canDeliver = GameCargo.canDeliver
     engine.fillType = function(name) return (GameCargo.fillType(game, name)) end
     local stations
     engine.place = function(kind, id)
@@ -1230,7 +1233,7 @@ setupAuto = function(state, board)
         log("FAE: AutoShell or HelperDriver is not loaded, the hired helper is off")
         return
     end
-    local helper = { now = function() return state.now end }
+    local helper = { now = function() return state.now end, log = log }
     local drivers = {}
     if AutoDriveDriver then
         drivers[1] = AutoDriveDriver.new(helper)

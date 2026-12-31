@@ -12,6 +12,15 @@ GAME_CARGO = lua_spec.ROOT / "lua" / "fae" / "GameCargo.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("empty unit accepted", "assert(amount > 0,", "assert(amount >= 0,",
+     "delivery checks every discharge unit for cargo"),
+    ("other cargo accepted", 'call(member, "getFillUnitFillType", unit) == index', "true",
+     "delivery checks every discharge unit for cargo"),
+    ("tractor alone", "local size = member.size", "local size = vehicle.size",
+     "clearance takes width and height from different trailers without an agent"),
+    ("height from widest member", "widest, tallest = math.max(widest, width), math.max(tallest, height)",
+     "if width > widest then widest, tallest = width, height end",
+     "clearance takes width and height from different trailers without an agent"),
     ("unsorted chain", "table.sort(ids)", "",
      "chain sorts distinct ids and ground follows any counted vehicle"),
     ("ground overwritten", "result.ground == false", "result.ground ~= nil",
@@ -112,8 +121,8 @@ DEFECTS = (
     ),
     (
         "broken trailer silently discarded",
-        "addUnits(result, child, game, wanted)",
-        "pcall(addUnits, result, child, game, wanted)",
+        "local held = addUnits(result, child, game, wanted, cargo)",
+        "local ok, held = pcall(addUnits, result, child, game, wanted, cargo) if not ok then held = 0 end",
         "one broken trailer refuses the whole chain",
     ),
     (

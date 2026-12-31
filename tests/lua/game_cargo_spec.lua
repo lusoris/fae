@@ -282,6 +282,70 @@ local function takes(units)
     return function(i, index) return units[i].takes == index end
 end
 
+case("clearance takes width and height from different trailers without an agent", function()
+    local wide = object({ size = { width = 5, height = 2 } })
+    local tall = object({ size = { width = 2, height = 6 } })
+    local children = { wide, tall, object({}) }
+    local root = object({ getChildVehicles = constant(children), size = { width = 3, height = 4 } })
+    local size = assert(Cargo.vehicleSize(root, 2))
+    expectEqual(size.width, 10, "widest trailer scaled")
+    expectEqual(size.height, 12, "tallest trailer scaled")
+    children[1] = root
+    size = assert(Cargo.vehicleSize(root, 1))
+    expectEqual(size.width, 3, "tractor wider than tall trailer")
+    expectEqual(size.height, 6, "tall trailer")
+    children[1], children[2] = wide, nil
+    expectRefused("gap in vehicles", Cargo.vehicleSize(root, 1))
+    children[3] = nil
+    size = assert(Cargo.vehicleSize(root, 1))
+    expectEqual(size.width, 5, "wide trailer")
+    expectEqual(size.height, 4, "tractor omitted from list")
+end)
+
+case("agent dimensions supplement the chain and can be absent", function()
+    local children = { { size = { width = 4, height = 5 } } }
+    local root = { getChildVehicles = constant(children) }
+    root.getAIAgentSize = function() return 6, 12, 0, 0, 3 end
+    local size = assert(Cargo.vehicleSize(root, 1))
+    expectEqual(size.width, 6, "agent wider")
+    expectEqual(size.height, 5, "trailer taller")
+    root.getAIAgentSize = function() return 2, 12, 0, 0, 7 end
+    size = assert(Cargo.vehicleSize(root, 1))
+    expectEqual(size.width, 4, "trailer wider")
+    expectEqual(size.height, 7, "agent taller")
+    root.getAIAgentSize = constant(nil)
+    expectEqual(assert(Cargo.vehicleSize(root, 1)).height, 5, "nil agent result")
+    children[1].size = nil
+    local missing, reason = Cargo.vehicleSize(root, 1)
+    expectEqual(missing, nil, "no size")
+    expectEqual(reason, nil, "no failure")
+end)
+
+case("invalid member dimensions refuse the entire clearance reading", function()
+    local size = { width = 2, height = 3 }
+    local root = { size = { width = 4, height = 5 }, getChildVehicles = constant({ { size = size } }),
+        getAIAgentSize = function() return 4, 12, 1, 2, 5 end }
+    for _, bad in ipairs({ "2", 0 / 0, math.huge, 0, -1 }) do -- bound: five invalid values
+        size.width, size.height = bad, 3
+        expectRefused("vehicle", Cargo.vehicleSize(root, 1))
+        size.width, size.height = 2, bad
+        expectRefused("vehicle", Cargo.vehicleSize(root, 1))
+    end
+    size.height = nil
+    expectRefused("vehicle", Cargo.vehicleSize(root, 1))
+end)
+
+case("clearance refuses a chain over the vehicle limit even with an agent", function()
+    local children = copies(199, {})
+    local root = { getChildVehicles = constant(children), getAIAgentSize = function() return 3, 12, 1, 2, 4 end }
+    children[200] = root
+    expectEqual(assert(Cargo.vehicleSize(root, 1)).width, 3, "agent alone at limit")
+    children[201] = {}
+    expectRefused("too many vehicles", Cargo.vehicleSize(root, 1))
+    children[201], children[200] = nil, {}
+    expectRefused("too many vehicles", Cargo.vehicleSize(root, 1))
+end)
+
 case("tractor and two trailers count each vehicle once and skip pallets without units", function()
     local a = trailer({ { 3000, WHEAT, 100 }, { 42, OATS, 7 } })
     local b = trailer({ { 2500.5, WHEAT, 25.25 } })
@@ -292,6 +356,48 @@ case("tractor and two trailers count each vehicle once and skip pallets without 
     expectEqual(result.byCargo.OATS, 42, "oats")
     expectEqual(result.free.WHEAT, 125.25, "wheat space")
     expectEqual(result.free.OATS, 7, "oats space")
+end)
+
+--- Count the requested crop independently of unit order and duplicate child references.
+case("holds separate wanted litres by vehicle", function()
+    local a = trailer({ { 120, WHEAT, 1 }, { 10, OATS, 0 }, { 80, WHEAT, 0 } }, "a")
+    local b = trailer({ { 300, WHEAT, 0 } }, "b")
+    local seen = assert(Cargo.carried(tractor({ b, a, b }), game(), "WHEAT"))
+    expectEqual(type(seen.holds), "table", "vehicle holds")
+    expectEqual(seen.holds.a, 200, "two units")
+    expectEqual(seen.holds.b, 300, "other trailer")
+    expectEqual(seen.holds.tractor, 0, "empty vehicle")
+end)
+
+--- Enumerate discharge nodes independently of fuel and other fill units.
+local function discharge(level, index, unit)
+    return {
+        getDischargeNodeByIndex = function(_, i) if i == 1 then return { fillUnitIndex = unit or 2 } end end,
+        getFillUnitFillLevel = function(_, i) return i == 2 and level or 0 end,
+        getFillUnitFillType = function(_, i) return i == 2 and index or OATS end,
+    }
+end
+
+--- Fallback needs at least one discharge unit and every one must qualify.
+case("delivery checks every discharge unit for cargo", function()
+    local full = discharge(1, WHEAT)
+    expectEqual(Cargo.canDeliver(tractor({ full }), WHEAT), true, "full trailer")
+    assert(not Cargo.canDeliver(tractor({}), WHEAT), "no nodes")
+    assert(not Cargo.canDeliver(tractor({ full, discharge(0, WHEAT) }), WHEAT), "empty unit accepted")
+    assert(not Cargo.canDeliver(tractor({ full, discharge(1, OATS) }), WHEAT), "other crop accepted")
+    assert(not Cargo.canDeliver(tractor({ full, discharge(1, WHEAT, -1) }), WHEAT), "bad unit index")
+    assert(not Cargo.canDeliver(tractor({ full, { getDischargeNodeByIndex = broken } }), WHEAT), "read failure")
+    -- A second node on the same trailer points to the empty first unit.
+    function full:getDischargeNodeByIndex(i)
+        if i <= 2 then return { fillUnitIndex = 3 - i } end
+    end
+    assert(not Cargo.canDeliver(tractor({ full }), WHEAT), "second node ignored")
+    -- Never infer completeness when the bounded scan finds no terminator.
+    function full:getDischargeNodeByIndex(i)
+        assert(i <= 100, "node limit exceeded")
+        return { fillUnitIndex = 2 }
+    end
+    assert(not Cargo.canDeliver(tractor({ full }), WHEAT), "unterminated nodes")
 end)
 
 case("chain sorts distinct ids and ground follows any counted vehicle", function()

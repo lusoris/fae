@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Read stations, stock and vehicle cargo for the fae mod (issues 158 and 159).
+--- Read stations, stock, vehicle cargo and clearance for the fae mod (issues 155, 158 and 159).
 --
 -- GIANTS script documentation v1.20 describes the station tables, supported and accepted fill types,
 -- AI targets, storage levels, child vehicles, fill units and fill type lookups. A game probe still has
@@ -12,6 +12,9 @@
 -- read. Only find returns a game object. A failed read gives nil and a reason, except that stations
 -- reports failures alongside the stations it could read. Limit each station, storage or fill type
 -- table to 5000 entries. Larger tables fail the read that needs them.
+-- Cargo and clearance share the 200-vehicle limit. Combined clearance has not been tried in the game yet.
+-- carried reports the wanted litres by vehicle id. canDeliver checks only units named by discharge nodes
+-- (GIANTS script documentation v1.20, Dischargeable). Neither change has been tried in the game yet.
 -- Loaded with source() this defines FaeGameCargo. With dofile it also returns the table.
 
 local GameCargo = {}
@@ -262,17 +265,98 @@ local function listSize(list, limit, what)
     return size
 end
 
+--- Visit each listed vehicle once. Report whether the list included the towing vehicle.
+local function visitVehicles(vehicle, visit)
+    local children, seen = call(vehicle, "getChildVehicles"), {}
+    local count = listSize(children, MAX_VEHICLES, "vehicles")
+    for i = 1, count do -- bound: MAX_VEHICLES
+        local child = children[i]
+        if not seen[child] then
+            seen[child] = true
+            visit(child)
+        end
+    end
+    return seen[vehicle], count
+end
+
+local function readSize(vehicle, metresPerUnit)
+    local widest, tallest = 0, 0
+    local function include(width, height)
+        width, height = finite(width, "vehicle width"), finite(height, "vehicle height")
+        assert(width > 0 and height > 0, "invalid vehicle dimensions")
+        widest, tallest = math.max(widest, width), math.max(tallest, height)
+    end
+    local function memberSize(member)
+        local size = member.size
+        if type(size) == "table" then include(size.width, size.height) end
+    end
+    local listed, count = visitVehicles(vehicle, memberSize)
+    if not listed then
+        assert(count < MAX_VEHICLES, "too many vehicles")
+        memberSize(vehicle)
+    end
+    if vehicle.getAIAgentSize ~= nil then
+        local width, _, _, _, height = call(vehicle, "getAIAgentSize")
+        if width ~= nil or height ~= nil then include(width, height) end
+    end
+    if widest == 0 then return nil end
+    local scale = finite(metresPerUnit, "metres per unit")
+    local width = finite(widest * scale, "width in metres")
+    local height = finite(tallest * scale, "height in metres")
+    assert(scale > 0 and width > 0 and height > 0, "invalid vehicle dimensions")
+    return { width = width, height = height }
+end
+
+--- Take the largest single width and height independently, including any AI agent size, at the position scale.
+-- An off-centre or folded-out tool can reach beyond its stated width. Skip members without a size table.
+-- No dimensions give nil without a reason. Invalid dimensions or a failed read give nil and a reason.
+function GameCargo.vehicleSize(vehicle, metresPerUnit)
+    return guarded(readSize, vehicle, metresPerUnit)
+end
+
+--- Stop at the first missing node. Without a terminator the bounded scan is incomplete.
+local function readDelivery(vehicle, index)
+    fillIndex(index)
+    local found = false
+    -- Ignore fuel and other fill units not named by a discharge node.
+    local function inspect(member)
+        assert(type(member) == "table" or type(member) == "userdata", "invalid discharge vehicle")
+        if member.getDischargeNodeByIndex == nil then return end
+        for i = 1, MAX_UNITS do -- bound: MAX_UNITS discharge node reads per vehicle
+            local node = call(member, "getDischargeNodeByIndex", i)
+            if node == nil then return end
+            local unit = fillIndex(node.fillUnitIndex)
+            assert(unit <= MAX_UNITS, "invalid discharge unit")
+            local amount = litres(call(member, "getFillUnitFillLevel", unit), "discharge level")
+            assert(amount > 0, "empty discharge unit")
+            assert(call(member, "getFillUnitFillType", unit) == index, "different discharge cargo")
+            found = true
+        end
+        error("incomplete discharge list")
+    end
+    local listed, count = visitVehicles(vehicle, inspect)
+    if not listed then
+        assert(count < MAX_VEHICLES, "too many vehicles")
+        inspect(vehicle)
+    end
+    return found
+end
+
+--- Require at least one unloadable unit and a positive level of the requested type in every one.
+function GameCargo.canDeliver(vehicle, index)
+    return guarded(readDelivery, vehicle, index)
+end
+
 local function addFree(result, vehicle, i, index, name)
     local free = litres(call(vehicle, "getFillUnitFreeCapacity", i, index), "free capacity")
     result.free[name] = finite((result.free[name] or 0) + free, "total free capacity")
 end
 
 --- An empty unit reports the unknown type. It adds free capacity only for the wanted cargo it supports.
-local function addUnits(result, vehicle, game, wanted)
+local function addUnits(result, vehicle, game, wanted, cargo)
     assert(type(vehicle) == "table" or type(vehicle) == "userdata", "invalid vehicle")
-    if vehicle.getFillUnits == nil then
-        return
-    end
+    if vehicle.getFillUnits == nil then return 0 end
+    local held = 0
     local units = call(vehicle, "getFillUnits")
     local supports = wanted and type(vehicle.getFillUnitSupportsFillType) == "function"
     for i = 1, listSize(units, MAX_UNITS, "fill units") do -- bound: MAX_UNITS
@@ -282,40 +366,40 @@ local function addUnits(result, vehicle, game, wanted)
             local name = cargoName(game, index)
             addFree(result, vehicle, i, index, name)
             if level > 0 then
+                if name == cargo then held = held + level end
                 result.byCargo[name] = finite((result.byCargo[name] or 0) + level, "total fill level")
             end
         elseif supports and call(vehicle, "getFillUnitSupportsFillType", i, wanted.index) then
             addFree(result, vehicle, i, wanted.index, wanted.name)
         end
     end
+    return held
 end
 
+--- Keep each id's wanted litres alongside the aggregate levels and capacities.
 local function readCarried(vehicle, game, cargo)
     local carrier = call(vehicle, "getUniqueId")
     assert(isText(carrier), "missing carrier id")
-    local result = { carrier = carrier, byCargo = {}, free = {} }
+    local result = { carrier = carrier, byCargo = {}, free = {}, holds = {} }
     local index = cargo ~= nil and GameCargo.fillType(game, cargo)
     local wanted = index and { name = cargo, index = index }
     local ids, included = {}, {}
     if game.groundDischarge ~= nil then
         result.ground = false
     end
-    local children, seen = call(vehicle, "getChildVehicles"), {}
-    for i = 1, listSize(children, MAX_VEHICLES, "vehicles") do -- bound: MAX_VEHICLES
-        local child = children[i]
-        if not seen[child] then
-            seen[child] = true
-            addUnits(result, child, game, wanted)
-            local id = child == vehicle and carrier or call(child, "getUniqueId")
-            assert(isText(id), "missing vehicle id")
-            if not included[id] then
-                ids[#ids + 1], included[id] = id, true
-            end
-            if result.ground == false and child.getDischargeState ~= nil then
-                result.ground = call(child, "getDischargeState") == game.groundDischarge
-            end
+    -- Visit each distinct vehicle only once, including vehicles without cargo.
+    visitVehicles(vehicle, function(child)
+        local held = addUnits(result, child, game, wanted, cargo)
+        local id = child == vehicle and carrier or call(child, "getUniqueId")
+        assert(isText(id), "missing vehicle id")
+        result.holds[id] = (result.holds[id] or 0) + held
+        if not included[id] then
+            ids[#ids + 1], included[id] = id, true
         end
-    end
+        if result.ground == false and child.getDischargeState ~= nil then
+            result.ground = call(child, "getDischargeState") == game.groundDischarge
+        end
+    end)
     table.sort(ids)
     result.chain = table.concat(ids, "|")
     return result
@@ -325,6 +409,7 @@ end
 -- empty unit) adds free capacity for the optional wanted engine cargo name only when
 -- getFillUnitSupportsFillType(i, index) is truthy; without that method, without a resolvable wanted cargo or for
 -- a unit that does not support it, the unit adds nothing.
+-- holds maps each vehicle id to its litres of the wanted cargo.
 -- Chain joins distinct vehicle ids in sorted order. Ground reports any ground discharge or nil without the constant.
 -- Every counted vehicle needs a non-empty text id, including vehicles without fill units.
 -- Refuse the whole reading on an error, above 200 vehicle entries or above 100 units on any vehicle.

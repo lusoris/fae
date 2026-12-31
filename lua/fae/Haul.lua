@@ -7,6 +7,10 @@
 -- Ground tipping leaves no receipt. Disputes stay in the ledger without changing custody. Counted
 -- receipts retain full readings even if custody is capped or the board refuses an update. A counted
 -- load or unload starts a claimed job; a giveBack does not.
+-- Counted gains and losses stay with each vehicle id across claims and changes of tractor. An unload or
+-- return cannot spend another vehicle's load. These balances are not saved. After reload, assign the open
+-- balance once in vehicle id order, capped by each holding, on the first nonempty reading. A different
+-- trailer can therefore inherit cargo on reload. Vehicle attribution has not been tried in the game yet.
 -- After a gap longer than 1.5 seconds, a new transfer needs the same station at the same end in the
 -- baseline, even when the new reading closes the previous transfer. Otherwise rebase without
 -- counting the new change and log changes above tolerance. The gap rule and the rounding correction
@@ -22,7 +26,7 @@ local Haul = {}
 --- Use the save's ledger. The optional log receives complete lines, including the FAE prefix.
 function Haul.new(ledger, options)
     options = options or {}
-    return { ledger = ledger, tolerance = options.tolerance or 1.0, settle = options.settle or 2.0,
+    return { ledger = ledger, assigned = {}, tolerance = options.tolerance or 1.0, settle = options.settle or 2.0,
         gap = options.gap or 1.5, log = options.log or print }
 end
 
@@ -32,10 +36,64 @@ function Haul.reset(haul)
     haul.kind, haul.ground, haul.notice = nil, nil, nil
 end
 
---- Guidance can use at most the recorded balance and the litres actually aboard.
+--- Drop closed jobs when guidance leaves a claim or starts another one.
+function Haul.prune(haul, board)
+    for id in pairs(haul.assigned) do -- bound: Board.MAX_JOBS
+        local job = Board.get(board, id)
+        if not job or job.state == "finished" then haul.assigned[id] = nil end
+    end
+end
+
+--- Snapshot all present vehicles, including empty ones, before the next game read.
+local function snapshot(reading)
+    local holds, ids = {}, {}
+    local current = reading.holds or { [reading.carrier] = reading.litres }
+    for id, held in pairs(current) do -- bound: GameCargo's 200 vehicles per reading
+        holds[id], ids[#ids + 1] = held, id
+    end
+    table.sort(ids)
+    return holds, ids
+end
+
+--- Only a new session lacks the vehicle ids behind a positive receipt balance.
+local function recover(haul, job, seen)
+    if haul.assigned[job.id] or job.state == "finished" then return end
+    local left = assert(Receipts.totals(haul.ledger, job.id)).onCarrier
+    if left > 0 and seen.litres == 0 then return end
+    local assigned = {}
+    for _, id in ipairs(seen.ids) do -- bound: GameCargo's 200 vehicle ids
+        if left <= 0 then break end
+        local amount = math.min(left, seen.holds[id])
+        if amount > 0 then assigned[id] = amount end
+        left = left - amount
+    end
+    haul.assigned[job.id] = assigned
+end
+
+--- Limit each present vehicle to its own job cargo and the total to the ledger balance.
 function Haul.carried(haul, job, litres)
     local totals = assert(Receipts.totals(haul.ledger, job.id))
-    return math.min(totals.onCarrier, litres)
+    local assigned, seen = haul.assigned[job.id], haul.last
+    if not assigned or not seen or haul.job ~= job.id then return 0 end
+    local aboard = 0
+    for _, id in ipairs(seen.ids) do -- bound: GameCargo's 200 vehicle ids
+        local held = seen.holds[id]
+        aboard = aboard + math.min(assigned[id] or 0, held)
+    end
+    return math.min(totals.onCarrier, litres, aboard)
+end
+
+--- Would emptying every vehicle stay within the shares of the job crop? The ledger allows its tolerance
+-- once per unload, so the excess of all vehicles adds up. A vehicle below its share offsets nothing.
+function Haul.canUnload(haul, job)
+    local assigned, seen = haul.assigned[job.id], haul.last
+    if not assigned or not seen or haul.job ~= job.id then return false end
+    local excess = 0
+    for id, held in pairs(seen.holds) do -- bound: GameCargo's 200 vehicles per reading
+        local share = assigned[id] or 0
+        excess = excess + math.max(0, held - share)
+    end
+    return excess <= haul.tolerance
 end
 
 --- Return the last uncounted transfer's translation key until a counted receipt or trip reset.
@@ -81,7 +139,35 @@ local function place(reading, kind)
     return reading.source
 end
 
+--- Check every loss before recording anything. Never debit a different trailer. Fill levels add up with
+-- rounding, so a loss may exceed the share by the ledger's own tolerance.
+local function covered(haul, assigned)
+    for id, held in pairs(haul.base.holds) do -- bound: GameCargo's 200 vehicles
+        local loss = held - (haul.last.holds[id] or 0)
+        if loss > (assigned[id] or 0) + haul.tolerance then return false end
+    end
+    return true
+end
+
+--- Track physical gains and losses only for counted receipts. Forget depleted vehicles.
+-- At most 200 ids per counted load (10,000 receipts per ledger) plus the one recovery chain per job.
+local function attribute(haul, assigned)
+    local loading = haul.kind == "load"
+    local from, to = haul.base.holds, haul.last.holds
+    for id in pairs(loading and to or from) do -- bound: GameCargo's 200 vehicles per receipt
+        local change = (to[id] or 0) - (from[id] or 0)
+        if (loading and change > 0) or (not loading and change < 0) then
+            local amount = (assigned[id] or 0) + change
+            assigned[id] = amount > 0 and amount or nil
+        end
+    end
+end
+
+--- Refuse uncovered transfers before writing to the append-only ledger.
 local function record(haul, job)
+    if haul.kind ~= "load" and not covered(haul, haul.assigned[job.id] or {}) then
+        return nil, "transfer exceeds the amount on the carrier"
+    end
     local id, reason = Receipts.nextId(haul.ledger, job.id)
     if not id then
         return nil, reason
@@ -98,6 +184,7 @@ local function record(haul, job)
     return Receipts.record(haul.ledger, transfer)
 end
 
+--- Update attribution only after the ledger has accepted a counted transfer.
 local function count(haul, board, job)
     if haul.kind ~= "load" and haul.ground then
         haul.notice = "fae_haul_ground"
@@ -111,9 +198,11 @@ local function count(haul, board, job)
         haul.notice = "fae_haul_disputed"
     else
         haul.notice = nil
+        attribute(haul, haul.assigned[job.id])
         pcall(haul.log, string.format("FAE: receipt %s %s %g l at %s, %s",
             entry.id, entry.kind, entry.quantity, entry.place, entry.state))
         local ok, problem = custody(haul, board, job, entry)
+        if job.state == "finished" then haul.assigned[job.id] = nil end
         if not ok then
             pcall(haul.log, "FAE: board refused " .. entry.id .. ": " .. problem)
         end
@@ -164,12 +253,16 @@ local function station(item)
     if item then return { name = item.name, stock = item.stock } end
 end
 
---- Copy carrier, chain, litres, ground and each reachable place (name, optional stock).
+--- Copy carrier, chain, vehicle holdings, litres, ground and each reachable place (name, optional stock).
 -- Seconds measure elapsed time since the preceding sample. On a chain switch close against the old chain only.
 function Haul.observe(haul, board, job, reading, seconds)
     local seen = { carrier = reading.carrier, chain = reading.chain, litres = reading.litres + 0.0,
         ground = reading.ground, source = station(reading.source), destination = station(reading.destination) }
-    if haul.job ~= job.id or haul.epoch ~= job.claimEpoch then
+    seen.holds, seen.ids = snapshot(reading)
+    local changed = haul.job ~= job.id or haul.epoch ~= job.claimEpoch
+    if changed then Haul.prune(haul, board) end
+    recover(haul, job, seen)
+    if changed then
         Haul.reset(haul)
         haul.job, haul.epoch = job.id, job.claimEpoch
         rebase(haul, seen)

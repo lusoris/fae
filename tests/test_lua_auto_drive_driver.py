@@ -10,6 +10,16 @@ SOURCE = lua_spec.ROOT / "lua" / "fae"
 DRIVER = SOURCE / "AutoDriveDriver.lua"
 
 DEFECTS = (
+    ("active crop restored last", "state:setSelectedFillTypes(trip.oldSelection)",
+     "state:setFillType(trip.oldSelection[1])\n    state:setSelectedFillTypes(trip.oldSelection)\n"
+     "    state:setFillType(trip.oldFill)",
+     "stop and refused start restore crop order and active type"),
+    ("active crop left first", "if trip.oldSelection[1] ~= trip.oldFill then trim(state, {}) end", "",
+     "stop and refused start restore crop order and active type"),
+    ("player selection overwritten", " or #ids ~= 1 or ids[1] ~= trip.fill", "",
+     "stop keeps a crop added by the player"),
+    ("other selections not removed", "state:toggleFillTypeSelection(id)", "",
+     "only the requested crop stays selected until stop"),
     ("blind stop", 'if type(active) ~= "boolean" then return false end', "",
      "unknown activity cannot authorize a stop"),
     ("no distance limit", "40 * 40", "math.huge", "missing distant or identical markers refuse"),

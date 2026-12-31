@@ -21,6 +21,11 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
     )
     MUTATED = SHELL
     MUTANTS = (
+        ("coverage missing", "Haul.canUnload(shell.haul, trip.job)", "false"),
+        ("failed read covered", "return nil, false", "return nil, true"),
+        ("bad reading resets size", "if keep then return end", ""),
+        ("size read once", "if scheduled and ok then sampleSize",
+         "if scheduled and ok and not trip.drive then sampleSize"),
         ("free only", "capacity = trip.litres + trip.capacity", "capacity = trip.capacity"),
         ("no destination id", " or not places.destination.id", ""),
         ("raw cargo", "Haul.carried(shell.haul, trip.job, litres)", "litres"),
@@ -31,8 +36,8 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
         ("flush ignored", "Haul.flush(shell.haul, board, trip.receiptJob)", ""),
         ("stale after flush", "trip.carried = Haul.carried(shell.haul, trip.job, trip.litres)", ""),
         ("finish log missing", 'log(shell, string.format("job %s delivered, %g l", job.id, job.delivered))', ""),
-        ("roads built each tick", "            return trip\n        end\n        DriveShell.clear",
-         "            world(shell)\n            return trip\n        end\n        DriveShell.clear"),
+        ("roads built each tick", "            return trip\n        end\n        Haul.prune",
+         "            world(shell)\n            return trip\n        end\n        Haul.prune"),
         ("claimant ignored", "job.claimant == claimant and ", ""),
         ("released job kept", "and held(job, claimant) and job.claimEpoch", "and job.claimEpoch"),
         ("finished job kept", 'job.state == "active"', 'job.state ~= "open"'),
@@ -63,13 +68,18 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
          "if current == nil or fingerprint == current or fingerprint == shell.failed then"),
         ("failed fingerprint read again", "fingerprint == current or fingerprint == shell.failed",
          "fingerprint == current"),
-        ("flush without fresh sample", "        if position and trip.places then\n", "        if false then\n"),
+        ("flush without fresh sample", "local sampled = position and trip.places and sample(",
+         "local sampled = false and sample("),
         ("wanted cargo dropped", "Cargo.carried(vehicle, game, trip.cargo)", "Cargo.carried(vehicle, game)"),
         ("typed cargo used", "trip.cargo = Cargo.resolve(game, job.cargo) or job.cargo", "trip.cargo = job.cargo"),
         ("older typed receipt refused", "if first and first.cargo == job.cargo then", "if false then"),
         ("station unnamed", "        if trip.station then\n", "        if false then\n"),
     )
     MUTANT_CASES = {
+        "coverage missing": "flush reports coverage only for a fresh reading",
+        "failed read covered": "flush reports coverage only for a fresh reading",
+        "bad reading resets size": "a failed reading keeps the last size and route until the vehicle changes",
+        "size read once": "a trailer changes the plan once and the road edit uses its size",
         "free only": "plan needs a current claim two station ids and a cargo reading",
         "no destination id": "plan needs a current claim two station ids and a cargo reading",
         "raw cargo": "preclaim cargo stays at source and a failed sample never closes a load",
@@ -113,6 +123,16 @@ class DriveShellSpecTest(lua_spec.LuaSpecCase):
             "reload of a half done job counts an older receipt with the typed or engine name",
         "station unnamed": "a refusal names the typed source station",
     }
+
+    def test_agent_dimensions(self) -> None:
+        """The first and fifth agent results contribute to clearance independently of length."""
+        self.MUTATED = SOURCE / "GameCargo.lua"
+        case = "live clearance takes the wider detour only above the road limit"
+        self.MUTANT_CASES = {"swapped dimensions": case, "length as height": case}
+        self.check_mutants(self.first_runtime(), (
+            ("swapped dimensions", "local width, _, _, _, height =", "local height, _, _, _, width ="),
+            ("length as height", "local width, _, _, _, height =", "local width, height, _, _, _ ="),
+        ))
 
 
 if __name__ == "__main__":

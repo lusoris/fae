@@ -137,12 +137,12 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
             <de>Beladen bei %s · %s · noch %s l laden</de>
         </text>
         <text name="fae_drive_to_destination">
-            <en>Deliver to %s · %s · %s l left to load</en>
-            <de>Liefern an %s · %s · noch %s l laden</de>
+            <en>Deliver to %s · %s · %s l aboard</en>
+            <de>Liefern an %s · %s · %s l geladen</de>
         </text>
         <text name="fae_drive_unloading">
-            <en>Unload at %s · %s · %s l left to load</en>
-            <de>Entladen bei %s · %s · noch %s l laden</de>
+            <en>Unload at %s · %s · %s l aboard</en>
+            <de>Entladen bei %s · %s · %s l geladen</de>
         </text>
         <text name="fae_drive_done">
             <en>Delivery complete</en>
@@ -159,6 +159,10 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <text name="fae_drive_u_turn">
             <en>Turn around in %s</en>
             <de>In %s wenden</de>
+        </text>
+        <text name="fae_drive_turn_around">
+            <en>Turn around</en>
+            <de>Wenden</de>
         </text>
         <text name="fae_drive_straight">
             <en>Straight ahead</en>

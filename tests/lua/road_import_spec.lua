@@ -35,10 +35,15 @@ end
 
 --- Check that two numbers match within `1e-9`.
 local function expectNear(actual, expected, what)
-    if type(actual) ~= "number" or math.abs(actual - expected) > 1e-9 then
+    if type(actual) ~= "number" or not (math.abs(actual - expected) <= 1e-9) then
         error(what .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual), 2)
     end
 end
+
+--- Unordered values must fail even when the expected distance is zero.
+case("distance comparison rejects NaN", function()
+    expectEqual(pcall(expectNear, 0 / 0, 0, "distance"), false, "NaN accepted")
+end)
 
 --- Check every horizontal position of a directed edge, including the number and order of points.
 local function expectShape(report, id, expected)

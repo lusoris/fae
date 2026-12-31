@@ -9,6 +9,12 @@ SHARED = SOURCE / "SharedBoard.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (
+    ("refresh ignores loaded", " or old.loaded ~= job.loaded", "",
+     "refresh publishes loaded litres"),
+    ("refresh ignores delivered", " or old.delivered ~= job.delivered", "",
+     "refresh publishes delivered litres"),
+    ("refresh ignores carrier", " or old.carrier ~= job.carrier", "",
+     "refresh publishes the carrier"),
     ("refresh ignores epoch", " or old.claimEpoch ~= job.claimEpoch", "",
      "refresh remembers ordered job fields and touches once per changed board"),
     ("refresh ignores order", "old.id ~= job.id or ", "",

@@ -22,10 +22,15 @@ end
 --- Fail unless `actual` lies within `eps` (default 1e-6) of `expected`.
 local function expectClose(actual, expected, what, eps)
     local limit = eps or 1e-6
-    if type(actual) ~= "number" or math.abs(actual - expected) > limit then
+    if type(actual) ~= "number" or not (math.abs(actual - expected) <= limit) then
         error(what .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual), 2)
     end
 end
+
+--- Unordered values must fail even when the expected distance is zero.
+case("distance comparison rejects NaN", function()
+    expectEqual(pcall(expectClose, 0 / 0, 0, "distance"), false, "NaN accepted")
+end)
 
 --- Build a RoadGraph and straight two-point shapes from `nodes` and `edges` lists.
 local function buildNetwork(nodes, edges, customShapes)
@@ -146,6 +151,84 @@ case("a disconnected lane facing the driver cannot pull tracking off the chosen 
     local state = assert(Guidance.start(graph, index, at(10, 18), "B", CAR))
     local report = assert(Guidance.update(state, at(10, 0), at(-1, 0), 1))
     expectEqual(report.status, "driving", "the opposite lane is on another component")
+end)
+
+local function opposedRoads(offset)
+    local graph, shapes = buildNetwork({ { "A", at(0, 0) }, { "B", at(200, 0) } }, {
+        { id = "out", from = "A", to = "B", length = 200, width = 6, height = 5 },
+        { id = "return", from = "B", to = "A", length = 200, width = 6, height = 5 },
+    }, { ["return"] = { at(200, 0), at(180, offset), at(20, offset), at(0, 0) } })
+    local world = { graph = graph, index = assert(Guidance.index(graph, shapes, 50)) }
+    return world, assert(Guidance.start(graph, world.index, at(40, 0), "B", CAR))
+end
+
+case("only track keeps the route when the reverse edge wins the snap", function()
+    local world, state = opposedRoads(0)
+    local pos, heading, route = at(75, 3), at(-1, 0), state.route
+    local near = { within = 30, route = route, heading = heading }
+    expectEqual(assert(Guidance.locate(world.graph, world.index, pos, near)).edge, "return", "normal snap")
+    local hits = assert(Guidance.byComponent(world.graph, world.index, pos, near))
+    expectEqual(hits[world.index.componentOf.A].edge, "return", "component snap")
+    expectEqual(assert(Guidance.update(state, pos, heading, 2)).status, "off_route", "standalone update")
+    expectClose(state.offSeconds, 2, "patience started")
+    local report = assert(Guidance.track(state, pos, heading, 4, world))
+    expectEqual(report.status, "driving", "reverse twin")
+    expectEqual(report.routeIndex, 1, "original edge")
+    expectClose(report.cosAngle, -1, "against route direction")
+    expectClose(report.remaining, 125, "route projection")
+    expectClose(state.offSeconds, 0, "patience reset")
+    expectEqual(state.route, route, "same plan")
+    expectEqual(assert(Guidance.track(state, pos, nil, 4, world)).cosAngle, nil, "no heading")
+    expectEqual(assert(Guidance.track(state, pos, at(0, 0), 4, world)).cosAngle, nil, "zero heading")
+    expectEqual(assert(Guidance.update(state, pos, heading, 3)).replanned, true, "standalone replan")
+end)
+
+case("swapped endpoints alone do not join separate opposite lanes", function()
+    local world, state = opposedRoads(8)
+    local function track(north)
+        return assert(Guidance.track(state, at(75, north), at(-1, 0), 1, world))
+    end
+    expectEqual(track(4).status, "off_route", "equal distances but different projections")
+    expectEqual(track(8).status, "off_route", "on the other lane")
+    expectEqual(track(8).status, "replan", "patience expired")
+end)
+
+case("coincident projections need reversed graph endpoints", function()
+    local graph, shapes = buildNetwork({ { "A", at(0, 0) }, { "B", at(200, 0) }, { "C", at(-50, 0) } }, {
+        { id = "out", from = "A", to = "B", length = 200, width = 6, height = 5 },
+        { id = "other", from = "B", to = "C", length = 250, width = 6, height = 5 },
+    })
+    local world = { graph = graph, index = assert(Guidance.index(graph, shapes, 50)) }
+    local state = assert(Guidance.start(graph, world.index, at(40, 0), "B", CAR))
+    local report = assert(Guidance.track(state, at(75, 0), at(-1, 0), 1, world))
+    expectEqual(report.status, "off_route", "different end node")
+end)
+
+case("tracking selects the next matching traversal after a loop", function()
+    local graph, shapes = buildNetwork({ { "A", at(0, 0) }, { "B", at(200, 0) }, { "C", at(200, 150) } }, {
+        { id = "out", from = "A", to = "B", length = 200, width = 6, height = 5 },
+        { id = "reverse", from = "B", to = "A", length = 200, width = 6, height = 5 },
+        { id = "up", from = "B", to = "C", length = 150, width = 6, height = 5 },
+        { id = "home", from = "C", to = "A", length = 250, width = 6, height = 5 },
+        { id = "again", from = "A", to = "B", length = 200, width = 6, height = 5 },
+    })
+    local world = { graph = graph, index = assert(Guidance.index(graph, shapes, 50)) }
+    for _, last in ipairs({ "out", "again" }) do -- bound: repeated id and distinct matching edge
+        local state = assert(Guidance.start(graph, world.index, at(40, 0), "B", CAR))
+        local route = state.route
+        route.edges, route.length = { "out", "up", "home", last }, 800
+        for _, id in ipairs(route.edges) do -- bound: four edges in the walk
+            route.revisions[id] = graph.edges[id].revision
+        end
+        local function track(x, y, heading)
+            return assert(Guidance.track(state, at(x, y), heading, 1, world))
+        end
+        expectEqual(track(75, 0, at(-1, 0)).routeIndex, 1, "first traversal")
+        expectEqual(track(200, 75, at(0, 1)).routeIndex, 2, "loop")
+        local report = track(75, 0, at(-1, 0))
+        expectEqual(report.routeIndex, 4, "next traversal")
+        expectClose(report.remaining, 125, "distance on the final traversal")
+    end
 end)
 
 case("straight drive reports falling remaining metres and bounded ahead points", function()

@@ -532,4 +532,169 @@ case("save replay resumes with a new base and next id", function()
     equal(Receipts.totals(w.ledger, "j").loaded, 8000, "no duplicate")
 end)
 
+--- Use a pair of neighbouring decimal readings at the strict custody limit.
+case("fractional unloads keep custody inside the contract", function()
+    for _, amount in ipairs({ 1281.04, 1281.05 }) do -- bound: two rounding cases
+        local w = fixture(nil, 15249.56)
+        load(w, 16000)
+        sample(w, 16000, nil, 0)
+        sample(w, 16000 - amount, nil, amount)
+        flush(w)
+        local expected = math.min(amount, 16000 - (16000 - amount))
+        equal(w.job.delivered, expected, "fractional delivery " .. amount)
+        assert(w.job.loaded + expected <= w.job.quantity, "strict custody limit")
+        assert(w.job.loaded > w.job.quantity - expected - 1e-9, "no lost cargo")
+    end
+end)
+
+--- Pass a snapshot of named trailers through the same public path as DriveShell.
+local function fleet(w, chain, holds, place)
+    local litres = 0
+    for _, amount in pairs(holds) do -- bound: two fixture trailers
+        litres = litres + amount
+    end
+    local reading = { carrier = w.carrier or "a", chain = chain, holds = holds, litres = litres }
+    if place then reading[place] = { name = place == "source" and "Farm" or "Mill" } end
+    Haul.observe(w.haul, w.board, w.job, reading, 0.5)
+    flush(w)
+    return Haul.carried(w.haul, w.job, litres)
+end
+
+--- Compare a full unload with each trailer's share, including the configured tolerance.
+case("direct delivery needs coverage for every trailer", function()
+    local w = fixture({ tolerance = 0.5 })
+    equal(type(Haul.canUnload), "function", "full unload check")
+    equal(Haul.canUnload(w.haul, w.job), false, "no sample")
+    fleet(w, "a|b", { b = 10 })
+    equal(Haul.canUnload(w.haul, w.job), false, "no share")
+    fleet(w, "a|b", { b = 50 }, "source")
+    equal(Haul.canUnload(w.haul, w.job), false, "ten uncounted litres")
+    fleet(w, "a|b", { b = 40 })
+    equal(Haul.canUnload(w.haul, w.job), true, "equal share")
+    fleet(w, "a|b", { b = 40.5 })
+    equal(Haul.canUnload(w.haul, w.job), true, "at tolerance")
+    fleet(w, "a|b", { b = 40.501 })
+    equal(Haul.canUnload(w.haul, w.job), false, "just over tolerance")
+    fleet(w, "a|b|c", { b = 40, c = 0 })
+    fleet(w, "a|b|c", { b = 40, c = 20 }, "source")
+    equal(Haul.canUnload(w.haul, w.job), true, "both covered")
+    fleet(w, "a|b|c", { b = 39, c = 21 })
+    equal(Haul.canUnload(w.haul, w.job), false, "same total but one trailer over")
+    Haul.reset(w.haul)
+    equal(Haul.canUnload(w.haul, w.job), false, "shares without a sample")
+end)
+
+--- Two trailers get 100 counted litres each on top of the same uncounted remainder.
+local function remainders(extra)
+    local w = fixture({ tolerance = 1 })
+    fleet(w, "a|b|c", { b = extra, c = extra })
+    fleet(w, "a|b|c", { b = 100 + extra, c = 100 + extra }, "source")
+    equal(Receipts.totals(w.ledger, "j").loaded, 200, "counted load")
+    return w
+end
+
+--- The ledger allows its tolerance once per unload, so small remainders in several trailers add up.
+case("direct delivery allows one tolerance for the whole unload", function()
+    local w = remainders(0.75)
+    equal(Haul.canUnload(w.haul, w.job), false, "sum over tolerance")
+    fleet(w, "a|b|c", { b = 0, c = 0 }, "destination")
+    equal(#entries(w), 1, "joint unload refused")
+    equal(Haul.notice(w.haul), "fae_haul_refused", "refusal notice")
+    w = remainders(0.5)
+    equal(Haul.canUnload(w.haul, w.job), true, "sum at tolerance")
+    fleet(w, "a|b|c", { b = 0, c = 0 }, "destination")
+    equal(#entries(w), 2, "joint unload counted")
+    equal(Haul.notice(w.haul), nil, "no refusal")
+end)
+
+--- Start with one counted trailer, then disconnect it.
+local function detached()
+    local w = fixture()
+    fleet(w, "a|b", { b = 0 }, "source")
+    fleet(w, "a|b", { b = 4000 }, "source")
+    fleet(w, "a", {})
+    return w
+end
+
+--- An equal load of the same crop in a different trailer has no receipt.
+case("replacement trailer cannot spend the original load", function()
+    local w = detached()
+    equal(fleet(w, "a|c", { c = 4000 }), 0, "replacement cargo")
+    fleet(w, "a|c", { c = 0 }, "destination")
+    equal(#entries(w), 1, "replacement unload refused")
+    equal(Haul.notice(w.haul), "fae_haul_refused", "notice")
+    check(w, "active", 4000, 0)
+    equal(fleet(w, "a|b", { b = 4000 }), 4000, "original reattached")
+    fleet(w, "a|b", { b = 0 }, "destination")
+    check(w, "active", 0, 4000)
+end)
+
+--- A loss must be covered by the very trailer that lost it.
+case("each trailer covers its own unload and return", function()
+    local w = detached()
+    fleet(w, "a|b|c", { b = 4000, c = 4000 })
+    fleet(w, "a|b|c", { b = 4000, c = 3000 }, "destination")
+    equal(#entries(w), 1, "other trailer unload")
+    equal(Haul.notice(w.haul), "fae_haul_refused", "unattributed loss")
+    fleet(w, "a|b|c", { b = 4000, c = 2000 }, "source")
+    equal(#entries(w), 1, "other trailer return")
+    fleet(w, "a|b|c", { b = 4500, c = 2500 }, "source")
+    fleet(w, "a|b|c", { b = 5000, c = 3000 }, "source")
+    equal(fleet(w, "a|c", { c = 3000 }), 1000, "two gains")
+    equal(fleet(w, "a|c", { c = 2500 }, "source"), 500, "return debited")
+    fleet(w, "a|b|c", { b = 5000, c = 2500 })
+    fleet(w, "a|b|c", { b = 0, c = 2000 }, "destination")
+    check(w, "active", 0, 5500)
+end)
+
+--- Two gains can add up to slightly less than the litres that leave in one unload.
+case("two uneven loads unload in one go despite rounding", function()
+    local w = fixture()
+    fleet(w, "a|b", { b = 0.0 }, "source")
+    fleet(w, "a|b", { b = 1620.73 }, "source")
+    fleet(w, "a|b", { b = 5740.2 }, "source")
+    assert(1620.73 + (5740.2 - 1620.73) < 5740.2, "the readings must round down")
+    fleet(w, "a|b", { b = 0 }, "destination")
+    equal(Haul.notice(w.haul), nil, "no refusal")
+    equal(#entries(w), 3, "unload counted")
+end)
+
+--- Changes in driver and tractor leave trailer balances alone.
+case("attribution survives reclaim and helper takeover with another tractor", function()
+    local w = detached()
+    Haul.reset(w.haul)
+    reclaim(w)
+    equal(fleet(w, "a|c", { c = 4000 }), 0, "reclaim keeps identity")
+    local helper = assert(Board.handOff(w.board, "j", "driver", w.epoch, "helper:native"))
+    equal(fleet(w, "a|c", { c = 4000 }), 0, "helper keeps identity")
+    assert(Board.handOff(w.board, "j", "helper:native", helper, "driver"))
+    w.carrier = "d"
+    equal(fleet(w, "b|d", { b = 4000 }), 4000, "new tractor")
+    fleet(w, "b|d", { b = 0 }, "destination")
+    check(w, "active", 0, 4000)
+end)
+
+--- Rebuild at most once, even if the first nonempty chain cannot cover the full balance.
+case("save recovery waits for cargo and assigns once in id order", function()
+    local w = detached()
+    w.haul = Haul.new(w.ledger)
+    equal(fleet(w, "a", {}), 0, "empty chain")
+    equal(fleet(w, "a|b|c", { c = 3000, b = 2500 }), 4000, "balance cap")
+    equal(fleet(w, "a|c", { c = 3000 }), 1500, "second id gets remainder")
+    w.haul = Haul.new(w.ledger)
+    equal(fleet(w, "a|b", { b = 1000 }), 1000, "partial recovery")
+    equal(fleet(w, "a|c", { c = 3000 }), 0, "no second recovery")
+end)
+
+--- Manual finish and removal must release even a partially loaded trailer.
+case("closed jobs lose vehicle attribution", function()
+    for _, remove in ipairs({ false, true }) do -- bound: finished and removed jobs
+        local w = detached()
+        assert(Board.finish(w.board, "j", "driver", w.epoch))
+        if remove then assert(Board.removeFinished(w.board)) end
+        Haul.prune(w.haul, w.board)
+        equal(next(w.haul.assigned), nil, "released attribution")
+    end
+end)
+
 Spec.run()
