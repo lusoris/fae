@@ -12,9 +12,10 @@ vehicle (`Esc` closes), the empty-board line, adding and cancelling an add,
 claiming, starting, finishing, handing back and removing finished jobs, a new
 career starting empty, reloading a saved board, two saves keeping the previous
 board, loading the previous board when the main file is missing, and refusing
-two damaged files while carrying them across a career save. Gamepad and
-steering wheel controls, multiplayer, and a save the game cannot write have not
-been checked.
+two damaged files while carrying them across a career save. On 2026-12-31 an
+Xbox pad (simulated) worked all five buttons and the list selection inside the
+dialog. Opening the board with a pad button, a steering wheel, multiplayer, and
+a save the game cannot write have not been checked.
 
 In single-player run 5 on a normal map (FS25 1.26.0.0, 2026-12-30), the turn
 instructions followed the drive. The game's helper unloaded once and stopped
@@ -28,13 +29,14 @@ board in a session yet.
 Press `Left Ctrl + J` to open the job board in the game's menu style; pressing
 `Left Ctrl + J` again does not close the dialog, and `Esc` (**Back**, menu
 back) closes it. Inside the open dialog, keyboard and mouse select rows in the
-list and trigger the five buttons along the bottom (gamepad and steering wheel
-menu buttons are expected to do the same, though not yet tried in the game):
+list and trigger the five buttons along the bottom. An Xbox pad does the same,
+and the button signs change to match it. Steering wheel buttons are expected to
+work but have not been tried in the game:
 
 | Control | What it does |
 | --- | --- |
 | `Left Ctrl + J` (`Job board`) | Open the board dialog when no menu is open (does not close it) |
-| List selection (mouse, arrows; gamepad or wheel D-pad / stick expected, not yet tried) | Choose a job across all rows |
+| List selection (mouse, arrows, gamepad D-pad; wheel expected, not yet tried) | Choose a job across all rows |
 | **Claim** / **Start** / **Finish** / **Next step** (menu accept) | Advance the chosen job one step |
 | **Hand back** (menu cancel) | Return a `claimed` or `active` job to `open` |
 | **Add job** (menu activate) | Close the board, ask cargo, quantity, source and destination, then reopen |
@@ -49,9 +51,10 @@ If your job disappears before you click, FAE reports the same message
 and refreshes the list. This behaviour has not been tried in the game yet.
 
 For a gamepad or steering wheel, bind **Job board** once in the game's control
-settings to open the dialog; the game's own menu buttons (including menu back
-to close it) are then expected to work inside the dialog, though neither device
-has been tried in the game yet.
+settings to open the dialog. Inside it, an Xbox pad uses A for the next step, Y to
+hand back, X to add, the left stick button to remove finished jobs and B to go
+back. Opening the board with a bound pad button and using a steering wheel have
+not been tried in the game yet.
 
 If the menu dialog cannot load or open in a game version, FAE logs the fallback
 in `log.txt` and uses the on-screen text board instead: there `Left Ctrl + J`
@@ -136,7 +139,7 @@ without ever steering your vehicle:
   take a separate opposite lane, FAE looks for a new route after three
   seconds off route. If you already face the other way when FAE first
   plans on a two-way road, the route starts in the direction you face
-  and may turn back later. The warning has not been tried in the game yet.
+  and may turn back later. The warning was seen in the game on 2026-12-30.
   FAE can skip a short yard road
   and guide you to a nearby main road. It tries up to eight road networks
   near both you and the station, starting with the shortest combined access
@@ -178,8 +181,9 @@ without ever steering your vehicle:
   for dynamic obstacles on a road: driving around one onto another road for 3
   seconds replans on the newest road network (`lua/fae/Guidance.lua`,
   `lua/fae/JobDrive.lua`), and a blocked hired helper returns the job to `open`
-  (`lua/fae/AutoShell.lua`). This road-edit handling has not been tried in the
-  game yet.
+  (`lua/fae/AutoShell.lua`). In a game run on 2026-12-30 a road on the route was
+  hidden and guidance went on over another road. Driving around an obstacle has
+  not been tried in the game yet.
 
 ### 4. Start the job and load
 
@@ -236,13 +240,17 @@ FAE remembers which trailers gained cargo for the job. You can uncouple
 a trailer and bring it back with another tractor, hand back the job and
 claim it again, or let a helper take over. Unloading the same crop from
 a replacement trailer that was loaded elsewhere does not count.
+Cargo you move from one of your trailers to another does not count either:
+the credit stays with the trailer that was loaded for the job.
 
 The save keeps receipts but loses the link to individual vehicles.
 After loading a save, FAE waits for the first reading with that crop
 aboard. It assigns the recorded balance once, in vehicle ID order,
 up to the litres each holds. A replacement trailer can inherit credit
-at that point. Bring the original trailers first. This tracking has
-not been tried in the game yet.
+at that point. Bring the original trailers first. If another vehicle with
+that crop is read first, the original trailer has no credit left and its
+unload shows `Transfer not counted`. This tracking has not been tried in
+the game yet.
 
 When you unload more than 1 litre within 60 metres of the destination and the
 reading settles for 2 seconds (or you leave 60 metres), FAE records an unload
@@ -313,13 +321,14 @@ one unloadable compartment and every such compartment contains the job crop.
 An empty compartment, another crop or an incomplete reading rules it out.
 Even the same crop can rule out direct delivery. FAE keeps the loading
 refusal if the trailers together carry more than one litre beyond their recorded
-shares of the job. This check has not been tried in the game yet.
+shares of the job. That refusal has not been tried in the game yet.
 Tractor fuel tanks without a discharge node do not count.
 If delivery is unavailable or fails validation, you see the original refusal.
 Drive that trip by hand then.
 A successful start writes
 `FAE: native helper delivers the cargo aboard, loading was refused: <message>`
-to the log. This delivery through FAE has not been tried in the game yet.
+to the log. This worked in game runs on 2026-12-30 and 2026-12-31 with an
+empty silo.
 
 Check these four conditions before handing over the job.
 
@@ -341,6 +350,23 @@ Before handover, FAE closes any open transfer and checks your claim and
 vehicle capacity again. If that reading fails, you keep the job and
 see `Helper cannot take this vehicle or route`. FAE uses the fresh
 reading to work out how many trips remain.
+
+If you hand the job directly to a helper or take it back during loading or
+unloading, the next driver's receipt starts where the previous one ended.
+FAE needs a fresh reading at handover and another within 1.5 seconds, with
+the same tractor and attached vehicles in reach of the same station at the
+same end of the job. Otherwise FAE starts measuring again at the next
+reading. Cargo moved while the job is open does not count.
+
+In a game run on 2026-12-31, the player took a 4000 l job back while the
+helper was unloading. The helper's receipt ended at 3239.096 l, the player's
+started there, and both together came to 4000 l. The other direction, from the
+player to a helper while cargo is moving, has not been tried in the game yet.
+
+The game's helper fills the whole trailer if the source has enough, even when
+the job needs less. For another job, over 6000 l with 1019.5 l still to
+deliver, it loaded 8000 l and unloaded all of it at the destination
+([issue 273](https://github.com/lusoris/fae/issues/273)).
 
 Once the helper starts, the `Claimant` column on the board shows `helper`, and
 the line below guidance says who drives while the board is closed.

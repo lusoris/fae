@@ -3,7 +3,9 @@
 
 --- Measure one claimed job's loads, returns and deliveries without game calls (issues 158, 159 and 161).
 -- Keep the settled reading through small steps. Close a transfer on settling, departure, reversal,
--- chain change or flush. A new trip or claim discards pending observations, never the ledger.
+-- chain change or flush. A direct handover keeps only the closing reading for the new holder.
+-- Both readings must cover the same job, carrier, chain and station at the same end within the gap.
+-- A release breaks continuity even if no sample sees the open job.
 -- Ground tipping leaves no receipt. Disputes stay in the ledger without changing custody. Counted
 -- receipts retain full readings even if custody is capped or the board refuses an update. A counted
 -- load or unload starts a claimed job; a giveBack does not.
@@ -32,6 +34,7 @@ end
 
 --- Forget readings and notices on leaving a trip, even if the same claim is selected again.
 function Haul.reset(haul)
+    haul.closing = nil
     haul.job, haul.epoch, haul.base, haul.last = nil, nil, nil, nil
     haul.kind, haul.ground, haul.notice = nil, nil, nil
 end
@@ -210,15 +213,24 @@ local function count(haul, board, job)
 end
 
 local function rebase(haul, seen)
+    haul.closing = nil
     haul.base, haul.last = seen, seen
     haul.kind, haul.ground, haul.still = nil, false, 0
 end
 
 --- Close once at the last reading. Never attribute a previous holder's transfer to a new claim.
-function Haul.flush(haul, board, job)
+local function close(haul, board, job)
     if haul.kind and haul.job == job.id and haul.epoch == job.claimEpoch then
         count(haul, board, job)
         rebase(haul, haul.last)
+    end
+end
+
+--- Keep only the endpoint, even if the previous holder moved less than the tolerance.
+function Haul.flush(haul, board, job)
+    close(haul, board, job)
+    if haul.job == job.id and haul.epoch == job.claimEpoch and job.state ~= "finished" then
+        haul.closing = { job = Board.get(board, job.id), epoch = haul.epoch, reading = haul.last }
     end
 end
 
@@ -237,16 +249,26 @@ local function extend(haul, board, job, seen, seconds)
     local step = seen.litres - haul.last.litres
     local reversed = haul.kind == "load" and step < 0 or haul.kind ~= "load" and step > 0
     if not current or current.name ~= place(haul.last, haul.kind).name or reversed then
-        Haul.flush(haul, board, job)
+        close(haul, board, job)
         return false
     end
     haul.last = seen
     haul.ground = haul.ground or seen.ground
     haul.still = step == 0 and haul.still + seconds or 0
     if step == 0 and haul.still >= haul.settle - 1e-9 then
-        Haul.flush(haul, board, job)
+        close(haul, board, job)
     end
     return true
+end
+
+--- A new claim may measure only the movement since its immediate predecessor's closing sample.
+local function handover(closing, board, job, seen, seconds, gap)
+    if not closing or closing.epoch ~= job.handoffFrom or closing.job ~= Board.get(board, job.id)
+        or seconds > gap then return nil end
+    local prior = closing.reading
+    local kind = direction(seen, seen.litres - prior.litres)
+    local before = kind and place(prior, kind)
+    if before and before.name == place(seen, kind).name then return prior end
 end
 
 local function station(item)
@@ -260,13 +282,16 @@ function Haul.observe(haul, board, job, reading, seconds)
         ground = reading.ground, source = station(reading.source), destination = station(reading.destination) }
     seen.holds, seen.ids = snapshot(reading)
     local changed = haul.job ~= job.id or haul.epoch ~= job.claimEpoch
+    local closing = haul.closing
+    haul.closing = nil
     if changed then Haul.prune(haul, board) end
     recover(haul, job, seen)
     if changed then
         Haul.reset(haul)
         haul.job, haul.epoch = job.id, job.claimEpoch
-        rebase(haul, seen)
-        return
+        local prior = handover(closing, board, job, seen, seconds, haul.gap)
+        rebase(haul, prior or seen)
+        if not prior then return end
     end
     if seen.chain ~= haul.last.chain or seen.carrier ~= haul.last.carrier then
         Haul.flush(haul, board, job)

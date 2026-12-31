@@ -260,6 +260,8 @@ local function issueEpoch(job, claimant, what)
         return nil, "claim epochs of job " .. job.id .. " are used up; a new " .. what .. " would reuse an old epoch"
     end
     job.claimEpoch = asFloat(job.claimEpoch)
+    -- Only a direct handoff links two epochs. This link stays out of saved records.
+    job.handoffFrom = what == "handoff" and job.claimEpoch or nil
     job.claimEpoch = job.claimEpoch + 1
     job.claimant = claimant
     return job.claimEpoch
@@ -334,7 +336,8 @@ end
 --- Pass a claimed or active job from its holder to `nextClaimant`, keeping its state.
 -- Take the caller's epoch and increment the job's epoch as floats.
 -- The caller names the current claimant and epoch, as for every holder call. The claim epoch rises first, so the
--- previous holder's epoch is stale before `nextClaimant` holds the job; every other field stays as it was.
+-- previous holder's epoch is stale before `nextClaimant` holds the job. The live job remembers that epoch
+-- in handoffFrom until another claim or handoff. The state and custody stay unchanged.
 -- Refused: a `nextClaimant` that is not a non-empty string or already holds the job, a job that is open or
 -- finished, a caller that does not hold the current claim, and a job whose epochs are used up (MAX_EPOCH).
 -- Returns the new claim epoch for `nextClaimant`, or nil and the reason; a refusal changes nothing.
