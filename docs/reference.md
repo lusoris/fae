@@ -20,7 +20,8 @@ For a gamepad or steering wheel, bind **Job board** (`FAE_BOARD_TOGGLE`) once
 in the game’s control settings to open the dialog; inside the open dialog, the
 game’s standard menu buttons (including menu back to close it) work on an Xbox
 pad without extra bindings. Opening the dialog with a bound pad button and using
-a steering wheel have not been tried in the game yet. At start, `dialogPart()` in `lua/fae/FaeMod.lua` checks
+a steering wheel have not been tried in the game yet. At start,
+`dialogPart()` in `lua/fae/FaeMod.lua` checks
 `g_currentModDirectory`, `Class`, `DialogElement` (`new`, `close`,
 `onClickBack`) and `g_gui` (`loadProfiles`, `loadGui`, `showDialog`,
 `getIsGuiVisible`, `closeDialogByName`). If a required name is missing or
@@ -551,8 +552,9 @@ At most `1.5` seconds may pass, including any failed reads. The usual
 tolerance and ground discharge rules still apply. If any condition fails,
 the closing reading is missing, the job reopens or changes, or guidance
 is cleared, FAE starts again from the first new reading. The closing
-reading does not survive a reload. This correction has not been tried in
-the game yet (`lua/fae/DriveShell.lua`, `lua/fae/Haul.lua`).
+reading does not survive a reload. A take-back from the helper during
+unloading was tried in the game on 2026-12-31; the other direction was not
+(`lua/fae/DriveShell.lua`, `lua/fae/Haul.lua`).
 
 When before-and-after station stock readings exist at the same station and
 agree with the carrier change within `1.0` l (`tolerance`), the receipt is
