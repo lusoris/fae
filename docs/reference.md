@@ -139,7 +139,7 @@ number after the fourth answer (`lua/bullshift/BoardView.lua`,
 
 ## Guidance
 
-In run 5 (FS25 1.26.0.0, 2026-12-30, normal map, single player), the turn
+In FAE run 5 (FS25 1.26.0.0, 2026-12-30, normal map, single player), the turn
 lines followed the drive. Guidance and the marker label used the game's
 station names. Load and unload receipts for 8000 l matched within the default
 tolerance. Exact game quantisation remains unmeasured. Multiplayer has not
@@ -991,7 +991,7 @@ live board to `bullshiftJobBoard.xml`. After a normal folder swap the originals
 are in `savegameBackup`. A failed main write or verification displays the
 “NOT saved” notice. If import fails, the unread-board notice and copy rules
 below apply to the old filenames. A successful carry keeps them under those
-names so the next load checks them again.
+names so the next load checks them again. Keep a backup of the entire career.
 
 ### Loading a career
 

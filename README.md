@@ -24,7 +24,7 @@ You need [Farming Simulator 25 for PC](https://www.farming-simulator.com/about.p
 
 **[Build BullShift from source](docs/install.md#build-from-source)** · [FAE 0.1.0](https://github.com/lusoris/bullshift/releases/tag/v0.1.0) · [Earlier release notes](docs/releases/0.1.0.md)
 
-Back up your career and move the old mod outside the mods folder before testing. Test on a copy and check your jobs before saving.
+BullShift loads the job board of a career saved with FAE 0.1.0. That import has not been tried in the game yet. Back up your career, move the old mod outside the mods folder and check your jobs on a copy before saving.
 
 1. Put `FS25_BullShift.zip` in your [mods folder](docs/install.md). Leave it zipped.
 2. Select **BullShift Job Board** (**BullShift Auftragstafel** in German) when you open the career.

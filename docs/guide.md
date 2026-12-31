@@ -15,7 +15,7 @@ two damaged files while carrying them across a career save. Gamepad and
 steering wheel controls, multiplayer, and a save the game cannot write have not
 been checked.
 
-In single-player run 5 on a normal map (FS25 1.26.0.0, 2026-12-30), the turn
+In FAE single-player run 5 on a normal map (FS25 1.26.0.0, 2026-12-30), the turn
 instructions followed the drive. The game's helper unloaded once and stopped
 with looping off. The job was delivered and the vehicle was free again.
 Multiplayer has not been tried yet.
@@ -355,7 +355,7 @@ if you step out. If the helper unloads the full job quantity, BullShift waits up
 3 seconds for the final reading to settle and marks the job `finished` with
 `helper` as its claimant.
 
-In run 5, stopping the game's helper with `H` reopened the unfinished job.
+In FAE run 5, stopping the game's helper with `H` reopened the unfinished job.
 To take the job back at any time, press `Left Ctrl + K` again while no menu is
 open. You do not need to be inside the helper's vehicle. BullShift returns the board
 claim to `you`, asks the helper to stop and shows `You have the job again`
@@ -388,6 +388,8 @@ or rejected main file lets BullShift try `faeJobBoardPrevious.xml`. An unsupport
 main file version stops recovery. Check the job count in `log.txt` before saving.
 The next save writes the imported board as the previous board and your current
 jobs as the latest board. See [Moving a career](install.md#moving-an-existing-career).
+If the board opens empty, quit without saving. Do not rename the old files:
+BullShift finds them by their original names.
 
 BullShift keeps two files in your savegame folder:
 

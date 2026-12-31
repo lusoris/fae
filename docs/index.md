@@ -27,7 +27,7 @@ Keep track of transport jobs in Farming Simulator 25. Haul wheat from the silo t
 
 <div class="bullshift-status" markdown>
 
-**Moving from FAE?** Back up your career and use one mod at a time. Check the board on a copy before saving your career. The earlier [FAE 0.1.0](https://github.com/lusoris/bullshift/releases/tag/v0.1.0) download remains available. Its in-game test results apply to that build.
+**Moving from FAE?** BullShift loads the job board of a career saved with FAE 0.1.0; that import has not been tried in the game. Keep the original career safe and check your jobs on a copy. See [Moving an existing career](install.md#moving-an-existing-career). The earlier [FAE 0.1.0](https://github.com/lusoris/bullshift/releases/tag/v0.1.0) download remains available. Its in-game test results apply to that build.
 
 </div>
 

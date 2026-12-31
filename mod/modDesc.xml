@@ -12,7 +12,7 @@ SPDX-License-Identifier: EUPL-1.2
     </title>
     <description>
         <en><![CDATA[Single-player transport jobs with route guidance and delivery records.
-Close the board and press Left Ctrl+K to hand a guided job to the game’s helper or take it back.
+Close the board and press Left Ctrl+K to hand a guided job to the game's helper or take it back.
 The board opens as a menu dialog and is saved with the savegame.
 
 Left Ctrl+J opens the menu board (keyboard and mouse);

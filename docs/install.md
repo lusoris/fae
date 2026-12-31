@@ -14,7 +14,8 @@ finished jobs, a new career starting empty, reloading a saved board, two saves
 keeping the previous board, loading the previous board when the main file is
 missing, and refusing two damaged files while carrying them across a career
 save. Gamepad and steering wheel controls, multiplayer, and a save the game
-cannot write have not been checked; back up your save before trying the mod.
+cannot write have not been checked. Loading a board saved with FAE 0.1.0 is
+tested outside the game only. Back up your save before trying the mod.
 
 ## What you need
 
