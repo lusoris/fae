@@ -151,7 +151,7 @@ function AutoShell.toggle(auto, shell, claimant, vehicle)
             return true
         end
         if auto.refused and auto.log then
-            pcall(auto.log, "FAE: " .. name .. " refused: " .. (auto.detail or reason), name, vehicle)
+            pcall(auto.log, "FAE: " .. name .. " refused: " .. (auto.detail or reason))
         end
         if i == #auto.names then return notice(auto, reason, job, auto.validation) end
         local retry = auto.refused and returned == nil and auto.handover.state == "idle"
