@@ -1847,8 +1847,10 @@ class WorkflowPinTest(unittest.TestCase):
         with mock.patch.object(time, "thread_time", return_value=1.0):
             with self.assertRaisesRegex(unittest.SkipTest, "too coarse"):
                 self._assert_digit_run_growth((lambda: "right", "right"), (lambda: "right", "right"))
-            with self.assertRaisesRegex(AssertionError, "wrong"):
+            # Catches both, because a skip raised too early would only mark this test as skipped.
+            with self.assertRaises((AssertionError, unittest.SkipTest)) as raised:
                 self._assert_digit_run_growth((lambda: "right", "right"), (lambda: "wrong", "right"))
+        self.assertIsInstance(raised.exception, AssertionError)
 
     def test_version_comment_digit_run_growth(self) -> None:
         """Quadrupling an invalid version comment's digit run stays below the linear growth threshold."""
