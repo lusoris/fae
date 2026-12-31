@@ -12,8 +12,8 @@ style (`mod/gui/BullShiftBoardDialog.xml` and `mod/gui/BullShiftProfiles.xml`, c
 open dialog, and `Esc` (**Back**, menu back) closes it: while the dialog is
 open, `g_gui:getIsGuiVisible()` blocks `BULLSHIFT_BOARD_TOGGLE` and the game’s menu
 input context is active, so keyboard and mouse select rows and trigger the
-dialog buttons (an Xbox pad does the same, seen in the game on 2026-12-31; a
-steering wheel has not been tried) while the mod’s `Left Ctrl` actions
+dialog buttons (a simulated Xbox pad did the same in the game on 2026-12-31;
+a steering wheel has not been tried) while the mod’s `Left Ctrl` actions
 receive no events.
 
 For a gamepad or steering wheel, bind **Job board** (`BULLSHIFT_BOARD_TOGGLE`) once
@@ -46,8 +46,8 @@ and cancelling an add, claiming, starting, finishing, handing back and removing
 finished jobs, a new career starting empty, reloading a saved board, two saves
 keeping the previous board, loading the previous board when the main file is
 missing, and refusing two damaged files while carrying them across a career
-save. Gamepad and steering wheel controls, multiplayer, and a save the game
-cannot write have not been checked.
+save. Opening the board with a pad button, a steering wheel, multiplayer, and a
+save the game cannot write have not been checked.
 
 `mod/modDesc.xml` declares all eight actions in the `ONFOOT VEHICLE` category.
 `lua/bullshift/BullShiftMod.lua` registers them through
