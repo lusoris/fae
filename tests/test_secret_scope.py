@@ -63,6 +63,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -210,22 +211,39 @@ OTHER_DIGEST_PARTS = (
 )
 PLANTED_VALUE_CHUNKS = ("zx9Qm7Lp", "4vBn8kRt", "2wYc6hJf", "3gDs5pWz")
 GITLEAKS_TIMEOUT_S = 120
-AUDIT_CHILD_TIMEOUT_S = 120
+# Two bounds on the audit child. The CPU limit stops a child that computes without end and does not move with the load
+# of the machine; measured on 2026-12-31: 2.75 s in the child, 6.24 s in all its own children together, 9.9 s wall
+# clock. RLIMIT_CPU counts for each process alone: a gitleaks process started by the child inherits the limit and
+# counts from zero. The wall clock is the last stop for a child that sleeps or blocks and uses no CPU time. Where
+# Python has no resource module (Windows), only the wall clock bounds the child.
+AUDIT_CHILD_CPU_S = 60
+AUDIT_CHILD_WALL_S = 900
+BURN_CPU_S = 1
+CPU_STOP_CODE = -signal.SIGXCPU if hasattr(signal, "SIGXCPU") else None
 RECURSION_ENV = "FAE_SECRET_SCOPE_AUDIT_CHILD"
 AUDIT_SKIP_REASON = "audit child process: the full run is not started again from inside itself"
-# One child program serves three modes: run (discover and run this module), plant (two cwd-relative opens, by open()
+# One child program serves four modes: run (discover and run this module), plant (two cwd-relative opens, by open()
 # with a str and by pathlib) and alias (in a temporary directory, one symbolic link to each trusted data path, read by
 # open() with a str and by pathlib; the rmtree of the directory afterwards must stay unreported). The hook records an
 # open when the base name is a data file name or when os.stat of the path (following links) has the device and inode of
 # a trusted data path, then it records the trusted path; both branches skip only a relative name opened from shutil's
 # _rmtree functions: they open bare entry names with dir_fd, which the open event does not report, so such a name is no
-# path under the cwd. argv: tests_dir, the two data file names, mode, the two trusted data paths.
+# path under the cwd. Mode burn counts 10**9 steps, far more CPU time than BURN_CPU_S. argv: tests_dir, the two data
+# file names, mode, the two trusted data paths, the CPU limit in seconds. The child sets that limit on itself first and
+# turns its core dump off, because the signal of the CPU limit writes one by default.
 # CPython 3.14 hands both io.open and os.open the path as str (os.open(pathlib.Path(p)) gives an audit argument of type
 # str), so the path-like branch of the hook is defensive only and mutant m5 (str only) survives by construction.
 AUDIT_CHILD_CODE = (
     "import json, os, pathlib, shutil, sys, tempfile, unittest\n"
     "tests_dir, names, mode = sys.argv[1], (sys.argv[2], sys.argv[3]), sys.argv[4]\n"
     "trusted = sys.argv[5:7]\n"
+    "try:\n"
+    "    import resource\n"
+    "except ImportError:\n"
+    "    resource = None\n"
+    "if resource is not None:\n"
+    "    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))\n"
+    "    resource.setrlimit(resource.RLIMIT_CPU, (int(sys.argv[7]), resource.getrlimit(resource.RLIMIT_CPU)[1]))\n"
     "identity = {}\n"
     "for data_path in trusted:  # bound: two trusted data paths\n"
     "    try:\n"
@@ -261,6 +279,9 @@ AUDIT_CHILD_CODE = (
     "elif mode == 'plant':\n"
     "    open(names[0]).close()\n"
     "    pathlib.Path(names[1]).read_bytes()\n"
+    "elif mode == 'burn':\n"
+    "    for _ in range(10 ** 9):\n"
+    "        pass\n"
     "else:\n"
     "    link_dir = tempfile.mkdtemp()\n"
     "    links = [os.path.join(link_dir, 'link0'), os.path.join(link_dir, 'link1')]\n"
@@ -2085,24 +2106,31 @@ class ScanInputSourceTests(unittest.TestCase):
                 self.assertEqual(errors, 0)
                 self.assertGreaterEqual(skipped, 1)
 
-    def run_audit_child(self, mode: str) -> tuple[list[str], int, int, int, pathlib.Path]:
-        """Run AUDIT_CHILD_CODE in mode (run, plant or alias) with cwd ROOT; return opened paths, errors, failures,
-        tests run and the scan root.
+    def run_audit_child(
+        self, mode: str, cpu_limit_s: int = AUDIT_CHILD_CPU_S
+    ) -> tuple[list[str], int, int, int, pathlib.Path]:
+        """Run AUDIT_CHILD_CODE in mode (run, plant, alias or burn) with cwd ROOT; return opened paths, errors,
+        failures, tests run and the scan root.
+
+        The child may use cpu_limit_s seconds of CPU time; a child stopped there fails the test with a message that
+        names the limit. AUDIT_CHILD_WALL_S of wall clock stops a child that waits without using CPU time.
 
         argv of the child: tests directory, both data file names, mode, both trusted data paths (the child maps their
-        device and inode, so a read through another name is recorded as the trusted path). In run mode the child sees
-        FAE_SECRET_SCAN_ROOT naming a temporary directory with byte copies of both data files and the recursion guard
-        variable, so it never starts a child of its own."""
+        device and inode, so a read through another name is recorded as the trusted path), the CPU limit. In run mode
+        the child sees FAE_SECRET_SCAN_ROOT naming a temporary directory with byte copies of both data files and the
+        recursion guard variable, so it never starts a child of its own."""
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp).resolve()
             (base / GITLEAKS_NAME).write_bytes(GITLEAKS_TEXT.encode("utf-8"))
             (base / STANDARDS_NAME).write_bytes(STANDARDS_TEXT.encode("utf-8"))
             env = {**os.environ, SCAN_ROOT_ENV: str(base), RECURSION_ENV: "1"}
-            args = [str(TESTS_DIR), GITLEAKS_NAME, STANDARDS_NAME, mode, *trusted_data_paths()]
+            args = [str(TESTS_DIR), GITLEAKS_NAME, STANDARDS_NAME, mode, *trusted_data_paths(), str(cpu_limit_s)]
             done = subprocess.run(
                 [sys.executable, "-I", "-c", AUDIT_CHILD_CODE, *args],
-                cwd=ROOT, env=env, capture_output=True, text=True, timeout=AUDIT_CHILD_TIMEOUT_S, check=False,
+                cwd=ROOT, env=env, capture_output=True, text=True, timeout=AUDIT_CHILD_WALL_S, check=False,
             )
+            if CPU_STOP_CODE is not None and done.returncode == CPU_STOP_CODE:
+                self.fail(f"audit child in mode {mode} stopped at its CPU limit of {cpu_limit_s} s")
             self.assertEqual(done.returncode, 0, done.stderr)
             opened, errors, failures, ran = json.loads(done.stdout.strip().splitlines()[-1])
             return opened, errors, failures, ran, base
@@ -2134,6 +2162,17 @@ class ScanInputSourceTests(unittest.TestCase):
         opened, errors, failures, ran, _base = self.run_audit_child("alias")
         self.assertEqual((errors, failures, ran), (0, 0, 0))
         self.assertEqual(opened, sorted(trusted_data_paths()))
+
+    def test_audit_child_without_end_is_stopped_at_the_cpu_limit(self) -> None:
+        """Planted: a child that only burns CPU time is stopped, and the failure names the CPU limit. Without a CPU
+        limit on the platform the same child counts to its end."""
+        if os.environ.get(RECURSION_ENV) == "1":
+            self.skipTest(AUDIT_SKIP_REASON)
+        if CPU_STOP_CODE is None:
+            self.assertEqual(self.run_audit_child("burn", BURN_CPU_S)[:4], ([], 0, 0, 0))
+            return
+        with self.assertRaisesRegex(AssertionError, f"mode burn stopped at its CPU limit of {BURN_CPU_S} s"):
+            self.run_audit_child("burn", BURN_CPU_S)
 
     def test_scan_inputs_never_come_from_the_trusted_root(self) -> None:
         """Fast tripwire: no spelling that trusted_root_reads names reaches a data file from ROOT in this source."""
