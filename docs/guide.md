@@ -358,8 +358,8 @@ started there, and both together came to 4000 l. The other direction, from the
 player to a helper while cargo is moving, has not been tried in the game yet.
 
 The game's helper fills the whole trailer if the source has enough, even when
-the job needs less. In that run it loaded 8000 l for a job with 1019.5 l left,
-and all of it was unloaded at the destination
+the job needs less. For another job, over 6000 l with 1019.5 l still to
+deliver, it loaded 8000 l and unloaded all of it at the destination
 ([issue 273](https://github.com/lusoris/fae/issues/273)).
 
 Once the helper starts, the `Claimant` column on the board shows `helper`, and
