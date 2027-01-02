@@ -55,11 +55,11 @@ REVIEWED_SUFFIXLESS_TEXT = (
     ".windsurfrules",
     "LICENSE",
     "Makefile",
-    "handoff/evidence/recent/BullShift-v0.43-delta/SHA256SUMS",
-    "handoff/evidence/recent/BullShift-v0.44-delta/SHA256SUMS",
-    "handoff/evidence/recent/BullShift-v0.45-delta/SHA256SUMS",
-    "handoff/evidence/recent/BullShift-v0.46-delta/SHA256SUMS",
-    "handoff/evidence/recent/BullShift-v0.47-delta/SHA256SUMS",
+    "handoff/evidence/recent/FAE-v0.43-delta/SHA256SUMS",
+    "handoff/evidence/recent/FAE-v0.44-delta/SHA256SUMS",
+    "handoff/evidence/recent/FAE-v0.45-delta/SHA256SUMS",
+    "handoff/evidence/recent/FAE-v0.46-delta/SHA256SUMS",
+    "handoff/evidence/recent/FAE-v0.47-delta/SHA256SUMS",
 )
 
 

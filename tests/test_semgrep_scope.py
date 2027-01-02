@@ -73,11 +73,11 @@ EXPECTED_SUFFIXLESS_TEXT = (
     ".windsurfrules",
     "LICENSE",
     "Makefile",
-    "handoff/evidence/recent/BullShift-v0.43-delta/SHA256SUMS",
-    "handoff/evidence/recent/BullShift-v0.44-delta/SHA256SUMS",
-    "handoff/evidence/recent/BullShift-v0.45-delta/SHA256SUMS",
-    "handoff/evidence/recent/BullShift-v0.46-delta/SHA256SUMS",
-    "handoff/evidence/recent/BullShift-v0.47-delta/SHA256SUMS",
+    "handoff/evidence/recent/FAE-v0.43-delta/SHA256SUMS",
+    "handoff/evidence/recent/FAE-v0.44-delta/SHA256SUMS",
+    "handoff/evidence/recent/FAE-v0.45-delta/SHA256SUMS",
+    "handoff/evidence/recent/FAE-v0.46-delta/SHA256SUMS",
+    "handoff/evidence/recent/FAE-v0.47-delta/SHA256SUMS",
 )
 
 
@@ -1031,6 +1031,11 @@ class SemgrepScopeTests(unittest.TestCase):
     def test_reviewed_suffixless_text_is_exact(self) -> None:
         """Only these eighteen unique paths appear in the sorted exemption tuple."""
         self.assertEqual(scan.REVIEWED_SUFFIXLESS_TEXT, EXPECTED_SUFFIXLESS_TEXT)
+
+    def test_reviewed_suffixless_paths_exist_in_this_checkout(self) -> None:
+        """Every exemption names a regular file here, so a rename cannot change both lists to a path that is gone."""
+        missing = [path for path in scan.REVIEWED_SUFFIXLESS_TEXT if not (ROOT / path).is_file()]
+        self.assertEqual(missing, [])
 
     def test_suffixless_pass_requires_each_explicit_path_in_its_report(self) -> None:
         """Reject an omitted suffixless path even when every normal report is clean."""
