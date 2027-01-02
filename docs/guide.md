@@ -2,9 +2,8 @@
 
 The board is a list of transport jobs you keep by hand in single player. For a
 claimed job, FAE displays route guidance and measures what you load and unload.
-You can also press a key to hand a guided job to AutoDrive or to the game's own
-helper. FAE never steers your vehicle in guidance, and the board does not pay
-you.
+You can also press a key to hand a guided job to the game's own helper.
+FAE never steers your vehicle in guidance, and the board does not pay you.
 
 See the [roadmap](roadmap.md) for earlier test notes. Checked in FS25 1.26 on
 2026-12-29 in a single-player career: opening the dialog on foot and in a
@@ -20,8 +19,8 @@ a save the game cannot write have not been checked.
 In single-player run 5 on a normal map (FS25 1.26.0.0, 2026-12-30), the turn
 instructions followed the drive. The game's helper unloaded once and stopped
 with looping off. The job was delivered and the vehicle was free again.
-AutoDrive on a normal map and multiplayer have not been tried yet.
-Multiplayer is switched off in `modDesc.xml`, so players cannot use the shared
+Multiplayer has not been tried yet.
+It is switched off in `modDesc.xml`, so players cannot use the shared
 board in a session yet.
 
 ## Controls
@@ -42,13 +41,15 @@ work but have not been tried in the game:
 | **Add job** (menu activate) | Close the board, ask cargo, quantity, source and destination, then reopen |
 | **Remove finished** (`MENU_EXTRA_1`) | Remove all `finished` jobs |
 | **Back** (`Esc`, menu back) | Close the board dialog |
-| `Left Ctrl + K` (`Helper: hand over or take back the job`) | Hand your guided job in your vehicle to AutoDrive or the game's own helper, or take it back (when no menu is open) |
+| `Left Ctrl + K` (`Helper: hand over or take back the job`) | Give the job to the game's helper or take it back |
 
-If another job disappears, the dialog tries to keep your job highlighted.
-If it cannot follow the job to its new row, **Claim**, **Start**, **Finish**
-and **Hand back** report `There is no job` until you select a row again.
-If your job disappears before you click, FAE reports the same message
-and refreshes the list. This behaviour has not been tried in the game yet.
+If the list changes, FAE tries to keep your job highlighted. If the job
+disappears or the list cannot follow it to its new row, **Claim**, **Start**,
+**Finish**, **Next step** and **Hand back** show `There is no job` and leave the other
+jobs alone. Select a row again or reopen the board to continue. If you use
+**Remove finished** to clear your own selection, you can act on the next
+row straight away. An empty list also resets the selection.
+This behaviour has not been tried in the game yet.
 
 For a gamepad or steering wheel, bind **Job board** once in the game's control
 settings to open the dialog. Inside it, an Xbox pad uses A for the next step, Y to
@@ -300,19 +301,12 @@ in the order they were added.
 Press `Left Ctrl + K` (**Helper: hand over or take back the job**) while no
 game menu is open. Close the job board dialog first.
 
-If [AutoDrive](https://github.com/Stephan-S/FS25_AutoDrive) by Stephan and
-contributors (MIT licence) supports your vehicle, FAE tries it first. Place a
-different AutoDrive destination marker within 40 m of each station. If a
-marker is missing or AutoDrive declines the route before starting, FAE tries
-the game's own load-and-deliver helper. If a helper fails to start after
-taking the job, FAE shows the failure and leaves the next attempt to you.
-Before starting AutoDrive, FAE checks that only the job crop is selected.
-It tries to restore your previous selection when the trip ends.
-This has not been tried in the game yet.
-
-Courseplay is not supported yet. FAE hands a job to AutoDrive or to the game's
-own helper. Follow-up is tracked in
-[Issue 261](https://github.com/lusoris/fae/issues/261).
+FAE hands the guided job to the game's own load-and-deliver helper.
+AutoDrive and Courseplay can stay installed, and FAE does not hand jobs to them.
+If the game's road spline interface is missing, FAE logs the missing name
+and switches off guidance for every vehicle. You can still use the board
+by hand. If the helper fails to start after taking the job, FAE shows the
+failure and leaves the next attempt to you.
 
 If the game rejects the load-and-deliver job during validation, for example
 because the source is empty, FAE checks whether you already carry recorded
@@ -341,7 +335,7 @@ Check these four conditions before handing over the job.
    trailer (checked twice a second); otherwise FAE shows
    `Helper cannot take this vehicle or route`.
 4. The vehicle is idle. The game's own helper also needs a free AI slot
-   and a route the game accepts. If neither helper can take the job, FAE shows
+   and a route the game accepts. If the helper cannot take the job, FAE shows
    `Helper cannot take this vehicle or route`. If the game supplies a validation
    message, up to 80 characters follow on the same line. A failed start shows
    `Helper could not start, try again on a clear road`.
@@ -369,9 +363,7 @@ deliver, it loaded 8000 l and unloaded all of it at the destination
 ([issue 273](https://github.com/lusoris/fae/issues/273)).
 
 Once the helper starts, the `Claimant` column on the board shows `helper`, and
-the line below guidance says who drives while the board is closed.
-`AutoDrive is driving the job` identifies AutoDrive. `Helper is driving the job`
-identifies the game's own helper.
+the line below guidance reads `Helper is driving the job` while the board is closed.
 Guidance, cargo measuring and the map marker follow the helper's vehicle even
 if you step out. If the helper unloads the full job quantity, FAE waits up to
 3 seconds for the final reading to settle and marks the job `finished` with

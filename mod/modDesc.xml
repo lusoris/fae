@@ -37,7 +37,6 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <sourceFile filename="lua/fae/JobBoard.lua"/>
         <sourceFile filename="lua/fae/Handover.lua"/>
         <sourceFile filename="lua/fae/HelperDriver.lua"/>
-        <sourceFile filename="lua/fae/AutoDriveDriver.lua"/>
         <sourceFile filename="lua/fae/Receipts.lua"/>
         <sourceFile filename="lua/fae/BoardSave.lua"/>
         <sourceFile filename="lua/fae/SharedBoard.lua"/>
@@ -371,10 +370,6 @@ die Texttafel nutzt linke Strg mit Pfeiltasten, Eingabe, Rücktaste, N und Entf.
         <text name="fae_auto_driving">
             <en>Helper is driving the job</en>
             <de>Helfer fährt den Auftrag</de>
-        </text>
-        <text name="fae_auto_driving_autodrive">
-            <en>AutoDrive is driving the job</en>
-            <de>AutoDrive fährt den Auftrag</de>
         </text>
         <text name="fae_field_cargo">
             <en>Cargo</en>

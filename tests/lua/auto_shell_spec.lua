@@ -592,9 +592,11 @@ case("each helper trip gets a fresh wait and reason", function()
     equal(Auto.line(w.auto), w.detail, "new reason")
 end)
 
+--- Offer two distinct drivers in order and capture every refusal.
 local function pair()
     local w, other = fixture(), fixture()
-    other.driver.name = "autodrive"
+    other.driver.name = "second"
+    -- Keep the most recent log line and count all calls.
     w.auto = assert(Auto.new(w.board, { w.driver, other.driver }, { log = function(line)
         w.logs, w.warning = w.logs + 1, line
     end }))
@@ -602,6 +604,7 @@ local function pair()
     return w, other
 end
 
+--- Identify the second driver by its claim while sharing the driving text.
 case("check refusal offers the same plan to the next driver and names it", function()
     local w, other = pair()
     w.reject = "fae_auto_limit"
@@ -611,9 +614,9 @@ case("check refusal offers the same plan to the next driver and names it", funct
     equal(w.starts, 0, "first refused")
     equal(other.checked, w.checked, "same plan")
     equal(other.starts, 1, "second started")
-    equal(w.job.claimant, "helper:autodrive", "second claim")
+    equal(w.job.claimant, "helper:second", "second claim")
     equal(w.job.claimEpoch, w.epoch + 1, "one handoff")
-    equal(Auto.line(w.auto), "fae_auto_driving_autodrive", "second driver")
+    equal(Auto.line(w.auto), "fae_auto_driving", "second driver")
     assert(toggle(w))
     equal(other.stops, 1, "stopped second")
 end)
@@ -628,13 +631,14 @@ case("failed start never offers the job to another driver", function()
     equal(Auto.line(w.auto), "fae_auto_start", "start reason")
 end)
 
+--- Each refusal identifies its driver in the log.
 case("all refuse once per toggle and only the last reason shows", function()
     local w, other = pair()
     w.reject, other.reject = "fae_auto_limit", "fae_auto_vehicle"
     for i = 1, 2 do -- bound: two toggles
         refusal(w, other.reject, w.shell, "player", w.rig)
         equal(w.logs, 2 * i, "one warning per driver per toggle")
-        equal(w.warning, "FAE: autodrive refused: " .. other.reject, "last detail")
+        equal(w.warning, "FAE: second refused: " .. other.reject, "last detail")
         equal(other.checks, i, "last driver checked")
     end
 end)

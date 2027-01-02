@@ -50,9 +50,9 @@
 -- the toggle key hides it; when no board view is loaded, the toggle key toggles the unread-board notice on and off.
 -- A successful save clears that notice if it is still there and refreshes an open menu under a separate guard.
 -- Hosts reopen saved player: and helper claims through SharedBoard and AutoShell. Without AutoShell or
--- HelperDriver, or if setup fails, log once and keep the board and guidance. AutoDriveDriver is optional.
+-- HelperDriver, or if setup fails, log once and keep the board and guidance.
 -- With no menu open, FAE_HELPER refreshes live bindings and offers the guided job in the player's vehicle to
--- AutoDrive first, then the native helper on check refusal, or takes a running job back.
+-- the game's own helper or takes a running job back.
 -- The native helper checks discharge nodes for a single crop before a direct delivery. This is untried in game.
 -- Native delivery of cargo already aboard uses the same single-line logger as helper refusals.
 -- Mod.update advances helper time, ticks AutoShell (or DriveShell without AutoShell),
@@ -61,7 +61,7 @@
 -- any helper status line below the notice while the board is closed. A marker failure leaves text guidance
 -- available, and a guidance failure leaves the board and helper handover available.
 --
--- Load JobLifecycle, JobBoard, Handover, HelperDriver, AutoDriveDriver, Receipts, BoardSave, SharedBoard, BoardView,
+-- Load JobLifecycle, JobBoard, Handover, HelperDriver, Receipts, BoardSave, SharedBoard, BoardView,
 -- BoardEvents, BoardDialog, GameCargo, DriveShell and AutoShell first.
 -- `source()` defines the global `FaeMod` and installs its hooks once. `dofile` also returns the table.
 
@@ -73,7 +73,6 @@ end
 local JobBoard, BoardSave, BoardView, BoardDialog = FaeJobBoard, FaeBoardSave, FaeBoardView, FaeBoardDialog
 local DriveShell, Receipts = FaeDriveShell, FaeReceipts
 local SharedBoard, BoardEvents = FaeSharedBoard, FaeBoardEvents
-local AutoDriveDriver = FaeAutoDriveDriver
 local AutoShell, HelperDriver, GameCargo = FaeAutoShell, FaeHelperDriver, FaeGameCargo
 
 --- The listener table; a second load of this file reuses it, so the hooks stay installed once.
@@ -759,9 +758,11 @@ local function received(board)
 end
 
 local function refusedRequest(key)
+    -- A refused request cannot authorize acting on a later replacement row.
     local state = Mod.state
     if not state or not state.client then return end
     assert(BoardView.say(state.view, key))
+    if state.dialog then state.dialog.clearingId = nil end
     refreshDialog(state)
 end
 
@@ -949,8 +950,8 @@ local function actAt(id, fn, displayedStep)
     BoardView.say(view, why)
 end
 
---- Remove finished jobs after syncing a valid list `index`, storing any refusal on the view's message line.
-local function clearAt(index)
+--- Return the selected finished id only if the clear succeeded locally or was sent to the server.
+local function clearAt(index, id)
     local view = currentView()
     if view == nil then
         return
@@ -958,11 +959,13 @@ local function clearAt(index)
     if type(index) == "number" then
         BoardView.select(view, index)
     end
+    local job = id and JobBoard.get(view.board, id)
     local removed, why = BoardView.clear(view)
     if removed ~= nil then
         why = nil
     end
     BoardView.say(view, why)
+    if removed ~= nil and job and job.state == "finished" then return id end
 end
 
 --- Return the translated labels and the untranslated step key for `index`.
@@ -1186,10 +1189,10 @@ local function fillNative(engine, mission)
     engine.farmId = function() return player.farmId end
 end
 
---- Share the server and cargo bindings even when the native AI interface is incomplete.
+--- Refresh server and cargo bindings even when the native AI interface is incomplete.
 local function fillHelper(engine)
     engine.isServer, engine.limitReached, engine.types, engine.mission = nil, nil, nil, nil
-    engine.farmId, engine.station, engine.fillType, engine.place = nil, nil, nil, nil
+    engine.farmId, engine.station, engine.fillType = nil, nil, nil
     engine.system, engine.stopMessage, engine.canDeliver = nil, nil, nil
     local mission = g_currentMission
     if not present(mission, "g_currentMission", HELPER, "table") then return end
@@ -1210,38 +1213,16 @@ local function fillHelper(engine)
     engine.station = function(kind, id) return (GameCargo.find(game, kind, id)) end
     engine.canDeliver = GameCargo.canDeliver
     engine.fillType = function(name) return (GameCargo.fillType(game, name)) end
-    local stations
-    engine.place = function(kind, id)
-        stations = stations or GameCargo.stations(game)
-        local list = stations[kind]
-        for i = 1, #list do -- bound: station snapshots for this kind
-            local item = list[i]
-            if item.id == id then return item.x, item.z end
-        end
-    end
 end
 
---- Vehicles without AutoDrive normally use the native driver. Keep actual route refusals and stop warnings.
-local function helperLog(line, name, vehicle)
-    if name == "autodrive" and vehicle.spec_autodrive == nil then return end
-    log(line)
-end
-
---- Register drivers in preference order against one live engine and reopen saved helper claims.
+--- Register the game's helper and reopen saved claims from any helper.
 setupAuto = function(state, board)
     if not AutoShell or not HelperDriver then
         log("FAE: AutoShell or HelperDriver is not loaded, the hired helper is off")
         return
     end
     local helper = { now = function() return state.now end, log = log }
-    local drivers = {}
-    if AutoDriveDriver then
-        drivers[1] = AutoDriveDriver.new(helper)
-    else
-        log("FAE: AutoDriveDriver is not loaded, using the native helper only")
-    end
-    drivers[#drivers + 1] = HelperDriver.new(helper)
-    local auto, why = AutoShell.new(board, drivers, { log = helperLog })
+    local auto, why = AutoShell.new(board, { HelperDriver.new(helper) }, { log = log })
     if not auto then
         log("FAE: the hired helper is off: " .. tostring(why))
         return
@@ -1430,7 +1411,7 @@ local function hasRoadSplines(ai)
     return type(ai) == "table" and type(ai.getRoadSplines) == "function"
 end
 
---- AutoDrive vehicles can keep a guided plan through DriveShell's direct bearings without native road data.
+--- Require the game's road spline interface for every vehicle before attempting road import.
 local function guidanceAvailable()
     local player, mission = g_localPlayer, g_currentMission
     local ai = mission and mission.aiSystem
@@ -1442,10 +1423,8 @@ local function guidanceAvailable()
         and present(player.getPosition, "g_localPlayer.getPosition", what)
         and present(getWorldTranslation, "getWorldTranslation", what)
         and present(localDirectionToWorld, "localDirectionToWorld", what)
-        and (hasRoadSplines(ai)
-            or mission and AutoDriveDriver and (guidedVehicle() or {}).spec_autodrive
-            or present(ai, "g_currentMission.aiSystem", what, "table")
-                and present(ai.getRoadSplines, "g_currentMission.aiSystem.getRoadSplines", what))
+        and present(ai, "g_currentMission.aiSystem", what, "table")
+        and present(ai.getRoadSplines, "g_currentMission.aiSystem.getRoadSplines", what)
         and present(getSplineLength, "getSplineLength", what)
         and present(getSplinePosition, "getSplinePosition", what)
         and present(getIsSplineClosed, "getIsSplineClosed", what)

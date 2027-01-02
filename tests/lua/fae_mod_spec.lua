@@ -2027,6 +2027,97 @@ case("failed selection restoration blocks actions until reselection", function()
     end
 end)
 
+--- Keep the first row selected while a second job can replace it.
+local function finishedSelection(count)
+    local w = newWorld()
+    start(w)
+    seedJobs(w, count)
+    local view = w.mod.state.view
+    for _ = 1, 3 do -- bound: claim, start, finish the first job
+        assert(View.act(view))
+    end
+    press(w, "FAE_BOARD_TOGGLE")
+    return w, assert(w.gui.current), view
+end
+
+--- A reload callback and a second refresh must not count as player selections.
+case("refresh blocks the neighbour of a vanished selection", function()
+    for _, release in ipairs({ false, true }) do -- bound: claim and hand back
+        local w, dialog, view = finishedSelection(2)
+        if release then assert(Board.claim(view.board, "job-2", "player")) end
+        expectEqual(View.clear(view), 1, "selected job removed elsewhere")
+        dialog:refresh()
+        dialog:refresh()
+        if release then dialog:onClickRelease() else dialog:onClickAct() end
+        local job = Board.get(view.board, "job-2")
+        expectEqual(job.state, release and "claimed" or "open", "neighbour untouched")
+        expectEqual(dialog.messageText.text, "<fae_reason_no_job>", "vanished selection refusal")
+        if release then
+            dialog:onClickBack()
+            press(w, "FAE_BOARD_TOGGLE")
+            dialog:onClickRelease()
+        else
+            dialog.jobList:selectIndex(1)
+            dialog:onClickAct()
+        end
+        expectEqual(job.state, release and "open" or "claimed", "fresh choice accepted")
+    end
+end)
+
+--- A fresh list does not inherit a stale selection, even if the old job vanished while closed.
+case("opening and repopulating an empty board allow the first action", function()
+    local w, dialog, view = finishedSelection(2)
+    dialog:onClickBack()
+    expectEqual(View.clear(view), 1, "removed while closed")
+    press(w, "FAE_BOARD_TOGGLE")
+    dialog:onClickAct()
+    expectEqual(Board.get(view.board, "job-2").state, "claimed", "fresh opening")
+    w, dialog, view = finishedSelection(2)
+    assert(View.clear(view))
+    dialog:refresh()
+    for _ = 1, 3 do -- bound: finish the last job behind the dialog
+        assert(View.act(view))
+    end
+    assert(View.clear(view))
+    dialog:refresh()
+    expectEqual(#dialog.items, 0, "empty")
+    assert(Board.add(view.board, { id = "new", source = "A", destination = "B", cargo = "Rye", quantity = 1 }))
+    dialog:refresh()
+    dialog:onClickAct()
+    expectEqual(Board.get(view.board, "new").state, "claimed", "first job after empty")
+end)
+
+--- Deliberately clearing the highlighted finished job permits the next action.
+case("remove finished leaves the next job available", function()
+    local _, dialog, view = finishedSelection(2)
+    dialog:onClickClear()
+    dialog:onClickAct()
+    expectEqual(Board.get(view.board, "job-2").state, "claimed", "next job after clear")
+end)
+
+--- Preserve the reload error and accept real selection callbacks after recovery.
+case("a failed reload releases the refresh guard", function()
+    local _, dialog, view = finishedSelection(3)
+    expectEqual(View.clear(view), 1, "first row disappeared before reload")
+    local list = dialog.jobList
+    local reload = list.reloadData
+    -- Simulate a list binding failure.
+    list.reloadData = function() error("reload broke", 0) end
+    local ok, problem = pcall(dialog.refresh, dialog)
+    expectEqual(ok, false, "reload error propagated")
+    expectEqual(problem, "reload broke", "original reload error")
+    expectEqual(dialog.refreshing, false, "refresh guard after reload error")
+    list.reloadData = reload
+    dialog:onClickAct()
+    expectEqual(dialog.messageText.text, "<fae_reason_no_job>", "failed reload protects replacement")
+    expectEqual(Board.get(view.board, "job-2").state, "open", "replacement untouched after error")
+    assert(Board.claim(view.board, "job-3", "player"))
+    list:selectIndex(2)
+    expectEqual(dialog.actButton.text, "<fae_button_start>", "selection caption recovered")
+    dialog:onClickAct()
+    expectEqual(Board.get(view.board, "job-3").state, "active", "action after reload error")
+end)
+
 case("a vanished dialog job refuses both actions and refreshes the rows", function()
     for _, button in ipairs({ "onClickAct", "onClickRelease" }) do -- bound: two single-job buttons
         local w = newWorld()
@@ -2476,8 +2567,8 @@ end)
 local function loadDrive()
     if not FaeAutoShell then
         local names = { "Units", "RoadGraph", "RoadImport", "Guidance", "GameCargo", "JobDrive",
-            "Haul", "DriveShell", "Handover", "HelperDriver", "AutoDriveDriver", "AutoShell" }
-        for _, name in ipairs(names) do -- bound: twelve guidance and helper modules
+            "Haul", "DriveShell", "Handover", "HelperDriver", "AutoShell" }
+        for _, name in ipairs(names) do -- bound: eleven guidance and helper modules
             dofile(specDir .. "/../../lua/fae/" .. name .. ".lua")
         end
     end
@@ -3514,122 +3605,85 @@ local function helperSample(w, z, litres, settle)
     end
 end
 
---- Model additive selection and expose the live list for the adapter.
-local function attachSelection(state)
-    state.selected = { 3, 1 }
-    -- Look up a selected id.
-    local function position(id)
-        for i, value in ipairs(state.selected) do -- bound: fixture selection length
-            if value == id then return i end
-        end
-    end
-    -- A new type clears other selections only when it was absent.
-    function state:setFillType(id)
-        if id ~= self.FillType and not position(id) then self.selected = { id } end
-        self.FillType = id
-    end
-    -- Return the live selection.
-    function state:getSelectedFillTypes() return self.selected end
-    -- Add missing crops without clearing the old selection.
-    function state:setSelectedFillTypes(ids)
-        for _, id in ipairs(ids) do -- bound: adapter selection length
-            if not position(id) then table.insert(self.selected, id) end
-        end
-    end
-    -- Remove a selected crop and update the active one.
-    function state:toggleFillTypeSelection(id)
-        table.remove(self.selected, assert(position(id)))
-        if id == self.FillType then self.FillType = self.selected[1] or id end
-    end
+--- Count calls even if a driver catches errors during a check or stop.
+local function watchAutoDrive(w)
+    w.foreignCalls = 0
+    -- Record any attempt to use the other mod's vehicle hooks.
+    local function called() w.foreignCalls = w.foreignCalls + 1 end
+    w.vehicle.spec_autodrive = { GetAvailableDestinations = called, StartDriving = called }
+    w.vehicle.ad = { stateModule = { isActive = called } }
+    w.vehicle.stopAutoDrive = called
 end
 
---- Offer AutoDrive with two crops already selected.
-local function attachAutoDrive(w)
-    local state = { Mode = 2, FillType = 3, LoopCounter = 9, StartHelper = true }
-    local vehicle = w.vehicle
-    w.markers = { [8] = { id = 8, x = 30, z = -220 }, [30] = { id = 30, x = 30, z = 265 } }
-    vehicle.ad = { stateModule = state }
-    vehicle.spec_autodrive = { MODE_PICKUPANDDELIVER = 4, GetAvailableDestinations = function() return w.markers end }
-    function state:isActive() return w.aiActive == true end
-    for _, key in ipairs({ "Mode", "FillType", "LoopCounter", "StartHelper" }) do -- bound: four saved settings
-        state["get" .. key] = function(self) return self[key] end
-        state["set" .. key] = function(self, value) self[key] = value end
-    end
-    function state:getFirstMarkerId() return self.first end
-    function state:getSecondMarkerId() return self.second end
-    function state:setLoopsDone(value) self.done = value end
-    attachSelection(state)
-    function state:setAutomaticPickupTarget(value) self.pickup = value end
-    function state:setAutomaticUnloadTarget(value) self.unload = value end
-    -- Only the requested crop may remain at the start call.
-    function vehicle.spec_autodrive:StartDriving(rig, first, second)
-        assert(#state.selected == 1 and state.selected[1] == 1)
-        assert(rig == vehicle and first == 8 and second == 30 and state.FillType == 1)
-        if w.aiActive then return end
-        w.aiActive, state.first, state.second = true, first, second
-    end
-    function vehicle:stopAutoDrive()
-        assert(state.StartHelper == false)
-        w.aiActive = false
-    end
-end
-
-case("AutoDrive gets the guided job before native and reopens it on load", function()
-    local w = helperWorld(attachAutoDrive)
+--- The native helper owns the whole trip even with another vehicle specialization present.
+case("a vehicle with spec_autodrive uses only the native helper", function()
+    local w = helperWorld(watchAutoDrive)
+    w.mod:update(500)
+    local before = #w.printed
+    press(w, "FAE_HELPER")
+    expectEqual(w.helperStarts, 1, "native start")
+    expectEqual(w.startedPlan.vehicle, w.vehicle, "native vehicle")
+    expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "helper:native", "native claim")
+    expectEqual(#w.printed, before, "no adapter refusal")
+    expectEqual(#w.mod.state.auto.names, 1, "only one driver")
+    assert(frame(w):find("<fae_auto_driving>", 1, true))
     w.mod:update(500)
     press(w, "FAE_HELPER")
-    expectEqual(w.aiActive, true, "driving")
-    expectEqual(w.helperStarts, 0, "no native job")
-    expectEqual(w.startedPlan.vehicle, nil, "no native preparation")
-    expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "helper:autodrive", "claim")
-    assert(frame(w):find("<fae_auto_driving_autodrive>", 1, true))
+    expectEqual(w.helperStops, 1, "native stop")
+    expectEqual(w.aiActive, false, "manual takeover")
+    expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "player", "claim returned")
+    expectEqual(w.foreignCalls, 0, "no AutoDrive calls")
+end)
+
+--- Vehicle specializations cannot replace the game's road spline interface.
+case("missing road bindings disable guidance with spec_autodrive", function()
+    for _, name in ipairs({ "aiSystem", "aiSystem.getRoadSplines" }) do -- bound: missing system or method
+        local w = helperWorld(watchAutoDrive)
+        if name == "aiSystem" then g_currentMission.aiSystem = nil
+        else g_currentMission.aiSystem.getRoadSplines = nil end
+        w.mod:update(500)
+        w.mod:update(500)
+        expectEqual(printed(w, name .. " is missing"), 1, "road binding reported")
+        expectEqual(frame(w), "", "no guidance")
+        press(w, "FAE_HELPER")
+        expectEqual(w.helperStarts, 0, "no unguided start")
+        expectEqual(w.foreignCalls, 0, "no other driver")
+        expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "player", "player keeps job")
+    end
+end)
+
+--- Save a real legacy claim so the checksum and load path both cover the old claimant.
+case("a saved helper:autodrive job reopens without the adapter", function()
+    local w = driveWorld()
+    local board = w.mod.state.view.board
+    local epoch = Board.get(board, "j").claimEpoch
+    assert(Board.handOff(board, "j", "player", epoch, "helper:autodrive"))
     save(w)
     expectEqual(w.files[PATH]["faeJobBoard.jobs.job(0)#claimant"], "helper:autodrive", "saved")
     local again = resume(w.files)
     local job = assert(Board.get(again.mod.state.view.board, "j"))
     expectEqual(job.state, "open", "reopened")
     expectEqual(job.claimant, nil, "released")
+    assert(View.act(again.mod.state.view))
+    expectEqual(job.claimant, "player", "claimable")
 end)
 
-case("AutoDrive can start without native AI names", function()
-    local w = helperWorld(attachAutoDrive)
-    g_currentMission.aiSystem, g_currentMission.aiJobTypeManager, AIMessageSuccessStoppedByUser = nil, nil, nil
+--- A plain vehicle starts quietly, and its claimed job is available again after reload.
+case("native handover starts quietly and reopens on load", function()
+    local w = helperWorld()
     w.mod:update(500)
+    local before = #w.printed
     press(w, "FAE_HELPER")
-    expectEqual(w.aiActive, true, "AutoDrive started")
-    expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "helper:autodrive", "driver")
-    expectEqual(w.helperStarts, 0, "no native job")
-    press(w, "FAE_HELPER")
-    expectEqual(w.aiActive, false, "manual takeover")
-end)
-
-case("no AutoDrive vehicle stays quiet but missing markers log once and fall back", function()
-    for _, supported in ipairs({ false, true }) do -- bound: unsupported vehicle and missing marker
-        local w = helperWorld()
-        if supported then
-            attachAutoDrive(w)
-            w.markers[8] = nil
-        end
-        w.mod:update(500)
-        local before = #w.printed
-        press(w, "FAE_HELPER")
-        expectEqual(w.helperStarts, 1, "native fallback")
-        expectEqual(#w.printed - before, supported and 1 or 0, "refusal count")
-        expectEqual(printed(w, "no loading marker"), supported and 1 or 0, "reason")
-    end
-end)
-
-case("unloaded AutoDrive driver logs once and leaves native available", function()
-    loadDrive()
-    local saved = FaeAutoDriveDriver
-    local w = driveWorld(function() FaeAutoDriveDriver = nil end)
-    FaeAutoDriveDriver = saved
-    attachHelper(w)
-    attachAutoDrive(w)
-    w.mod:update(500)
-    press(w, "FAE_HELPER")
-    expectEqual(printed(w, "AutoDriveDriver is not loaded"), 1, "one line")
-    expectEqual(w.helperStarts, 1, "native available")
+    expectEqual(w.aiActive, true, "driving")
+    expectEqual(w.helperStarts, 1, "one native job")
+    expectEqual(#w.printed, before, "no refusal")
+    expectEqual(Board.get(w.mod.state.view.board, "j").claimant, "helper:native", "claim")
+    save(w)
+    expectEqual(w.files[PATH]["faeJobBoard.jobs.job(0)#claimant"], "helper:native", "saved")
+    local again = resume(w.files)
+    local job = assert(Board.get(again.mod.state.view.board, "j"))
+    expectEqual(job.state, "open", "reopened")
+    expectEqual(job.claimant, nil, "released")
 end)
 
 case("hand over in the vehicle", function()
@@ -4896,6 +4950,42 @@ case("client add act release and clear each wait for a server board", function()
     expectEqual(#Board.list(view.board), 1, "pending clear")
     publish(w)
     expectEqual(#dialog.jobList.cells, 0, "cleared")
+end)
+
+--- Only the client that requested removal may act immediately on the replacement row.
+case("a client distinguishes its clear from another player's clear", function()
+    for _, mode in ipairs({ "remote", "own", "refused" }) do -- bound: three clear outcomes
+        local w = clientWorld()
+        seedJobs({ mod = w.server }, 2)
+        local view = w.server.state.view
+        for _ = 1, 3 do assert(View.act(view)) end -- bound: claim, start, finish
+        w.mod:update(16)
+        request(w, "hello")
+        press(w, "FAE_BOARD_TOGGLE")
+        local dialog = assert(w.gui.current)
+        if mode == "own" then
+            dialog:onClickClear()
+            request(w, "clear")
+        else
+            if mode == "refused" then
+                dialog:onClickClear()
+                w.queue[1].stream[2] = "invalid"
+                drain(w)
+                expectEqual(dialog.messageText.text, "<fae_shared_bad>", "server refused the request")
+            end
+            assert(View.clear(view))
+        end
+        publish(w)
+        expectEqual(dialog.items[1].id, "job-2", "replacement row")
+        dialog:onClickAct()
+        if mode == "own" then
+            request(w, "claim")
+            expectEqual(Board.get(view.board, "job-2").state, "claimed", "accepted after own clear")
+        else
+            expectEqual(#w.queue, 0, "no request for neighbour")
+            expectEqual(dialog.messageText.text, "<fae_reason_no_job>", "client refusal")
+        end
+    end
 end)
 
 --- Change the mirror behind the selected row to exercise the guard before any request is sent.

@@ -213,24 +213,18 @@ class ModDescTest(unittest.TestCase):
         for path in SOURCE.glob("*.lua"):  # bound: Lua files
             code = code_of(path)
             asked.update(lua_keys_in(code))
-            # AutoShell appends the registered driver name for every non-native driving line.
-            if path.name.endswith("Driver.lua"):
-                for name in re.findall(r'local driver = \{ name = "([a-z]+)"', code):  # bound: driver declarations
-                    if name != "native":
-                        asked.add(f"fae_auto_driving_{name}")
         self.assertIn("fae_title", asked)
         self.assertIn("fae_dialog_title", asked)
         self.assertIn("fae_job", asked)
         self.assertIn("fae_auto_driving", asked)
         self.assertIn("fae_auto_ended", asked)
-        self.assertIn("fae_auto_driving_autodrive", asked)
         root = parse()
         texts = l10n_texts(root)
         self.assertEqual(sorted(asked - set(texts)), [])
         self.assertEqual(check_l10n_entries(root, asked), [])
-        driving = texts["fae_auto_driving_autodrive"]
-        self.assertEqual(driving.findtext("en"), "AutoDrive is driving the job")
-        self.assertEqual(driving.findtext("de"), "AutoDrive fährt den Auftrag")
+        driving = texts["fae_auto_driving"]
+        self.assertEqual(driving.findtext("en"), "Helper is driving the job")
+        self.assertEqual(driving.findtext("de"), "Helfer fährt den Auftrag")
         self.assertEqual(texts["fae_job"].findtext("en"), "job")
         self.assertEqual(texts["fae_job"].findtext("de"), "Auftrag")
         snippet = (
