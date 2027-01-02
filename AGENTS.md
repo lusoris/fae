@@ -1,6 +1,6 @@
 <!-- markdownlint-capture -->
 <!-- markdownlint-disable MD013 -->
-# lusoris/fae Agent Operating Harness
+# lusoris/bullshift Agent Operating Harness
 
 <!-- praetor:head -->
 

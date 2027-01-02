@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Specification of lua/fae/JobBoard.lua, run outside the game.
+--- Specification of lua/bullshift/JobBoard.lua, run outside the game.
 -- usage: lua5.1 job_board_spec.lua <path to JobLifecycle.lua> <path to JobBoard.lua>
 -- The board needs the lifecycle loaded first. Output and exit status come from tests/lua/spec_harness.lua.
 
@@ -645,7 +645,7 @@ case("JobBoard integer limits match float inputs", function()
 end)
 
 case("loading defines the global the game's source() relies on", function()
-    expectEqual(FaeJobBoard, Board, "global")
+    expectEqual(BullShiftJobBoard, Board, "global")
 end)
 
 Spec.run()

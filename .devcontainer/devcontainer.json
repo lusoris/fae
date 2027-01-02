@@ -1,5 +1,5 @@
 {
-  "name": "lusoris/fae",
+  "name": "lusoris/bullshift",
   "build": {
     "dockerfile": "Dockerfile.praetor",
     "context": "."

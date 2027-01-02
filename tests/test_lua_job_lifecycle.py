@@ -8,7 +8,7 @@ import unittest
 
 import lua_spec
 
-MODULE = lua_spec.ROOT / "lua" / "fae" / "JobLifecycle.lua"
+MODULE = lua_spec.ROOT / "lua" / "bullshift" / "JobLifecycle.lua"
 
 # Each mutant plants one defect the spec must catch: (name, original text, replacement).
 LIFECYCLE_MUTANTS = (

@@ -270,7 +270,7 @@ case("only a refused load with cargo aboard starts a single delivery", function(
     equal(w.starts, 1, "one start")
     equal(w.stops, 1, "one stop")
     equal(#w.logs, 1, "logged once")
-    equal(w.logs[1], "FAE: native helper delivers the cargo aboard, loading was refused: " .. w.message, "reason")
+    equal(w.logs[1], "BullShift: native helper delivers the cargo aboard, loading was refused: " .. w.message, "reason")
     w = loaded()
     w.expectedJob = w.deliver
     assert(w.driver.check(w.plan))
@@ -332,7 +332,7 @@ case("failed delivery checks preserve the loading refusal", function()
 end)
 
 case("native prepares validates and starts in order with the requested values", function()
-    equal(FaeHelperDriver, Helper, "global")
+    equal(BullShiftHelperDriver, Helper, "global")
     local w = fixture()
     equal(w.driver.name, "native", "driver")
     equal(#w.calls, 0, "construction does not read the engine")
@@ -477,13 +477,13 @@ case("rollback restores the player while a published native job needs a retry", 
     assert(H.register(h, w.driver))
     w.startResult, w.fault = false, "stop"
     local result, why, returned = H.begin(h, job.id, "player", epoch, "native", w.plan)
-    refused("fae_auto_start", result, why)
+    refused("bullshift_auto_start", result, why)
     equal(returned, 3, "new epoch")
     equal(job.claimant, "player", "rights restored despite failed stop")
     equal(job.claimEpoch, returned, "returned epoch")
     equal(H.tick(h), "stopping", "cleanup pending")
     equal(warnings, 1, "one warning")
-    refused("fae_auto_busy", H.begin(h, job.id, "player", returned, "native", w.plan))
+    refused("bullshift_auto_busy", H.begin(h, job.id, "player", returned, "native", w.plan))
     w.fault = nil
     equal(H.tick(h), "idle", "cleaned up")
     equal(w.stops, 1, "stopped once")

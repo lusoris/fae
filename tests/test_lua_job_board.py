@@ -8,8 +8,8 @@ import unittest
 
 import lua_spec
 
-LIFECYCLE = lua_spec.ROOT / "lua" / "fae" / "JobLifecycle.lua"
-BOARD = lua_spec.ROOT / "lua" / "fae" / "JobBoard.lua"
+LIFECYCLE = lua_spec.ROOT / "lua" / "bullshift" / "JobLifecycle.lua"
+BOARD = lua_spec.ROOT / "lua" / "bullshift" / "JobBoard.lua"
 
 # Each mutant plants one defect in JobBoard.lua the spec must catch: (name, original text, replacement).
 BOARD_MUTANTS = (

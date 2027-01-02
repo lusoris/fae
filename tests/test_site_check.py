@@ -39,14 +39,14 @@ CLEAN_INDEX = """<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8">
-    <title>FAE</title>
-    <link rel="canonical" href="https://lusoris.github.io/fae/">
-    <link rel="sitemap" type="application/xml" href="https://lusoris.github.io/fae/sitemap.xml">
+    <title>BullShift</title>
+    <link rel="canonical" href="https://lusoris.github.io/bullshift/">
+    <link rel="sitemap" type="application/xml" href="https://lusoris.github.io/bullshift/sitemap.xml">
     <link rel="stylesheet" href="assets/stylesheets/theme.css">
     <script src="assets/javascripts/bundle.js"></script>
   </head>
   <body>
-    <a href="https://github.com/lusoris/fae">Repository</a>
+    <a href="https://github.com/lusoris/bullshift">Repository</a>
     <a href="http://example.org/plain-link">Plain HTTP link</a>
     <a href="//example.org/protocol-relative-link">Protocol-relative link</a>
     <img src="assets/figures/job-flow.light.svg#only-light" alt="Job flow">
@@ -332,7 +332,7 @@ class NegativeTests(unittest.TestCase):
             ),
             (
                 {
-                    "index.html": '<a href="https://github.com/lusoris/fae" '
+                    "index.html": '<a href="https://github.com/lusoris/bullshift" '
                     "style=\"background: url('http://cdn.example.invalid/inline.png')\">Repo</a>"
                 },
                 "external css url()",
@@ -948,7 +948,7 @@ class BoundaryTests(unittest.TestCase):
 
     def test_cli_usage_and_file_cap_boundaries(self) -> None:
         """Zero arguments, two arguments, missing directories, and exceeding MAX_SITE_FILES exit 1."""
-        for bad_args in ([], ["a", "b"], ["/nonexistent/fae-site-check-dir"]):  # bound: three CLI error cases
+        for bad_args in ([], ["a", "b"], ["/nonexistent/bullshift-site-check-dir"]):  # bound: three CLI error cases
             with self.subTest(args=bad_args):
                 code, _, stderr = run_cli(bad_args)
                 self.assertEqual(code, 1)
@@ -1018,7 +1018,7 @@ class BoundaryTests(unittest.TestCase):
                 },
                 "sub: directory entry count exceeds 2",
             )
-        exact_bytes = "<!doctype html><title>FAE</title>" + (" " * 31)
+        exact_bytes = "<!doctype html><title>BullShift</title>".ljust(64)
         self.assertEqual(len(exact_bytes.encode("utf-8")), 64)
         with mock.patch.object(site_check, "MAX_FILE_BYTES", 64):
             assert_clean_site(self, {"index.html": exact_bytes})

@@ -4,7 +4,7 @@
 
 .github/workflows/branch-policy.yml starts on pull_request_target only, so GitHub takes that file from the default
 branch, and the checkout without a ref gives this module and its imports from the default branch too. The pull request
-head sits in scan-target/, and FAE_BRANCH_POLICY_ROOT names it. Nothing under that directory is imported or executed:
+head sits in scan-target/, and BULLSHIFT_BRANCH_POLICY_ROOT names it. Nothing under that directory is imported or executed:
 Git reads its history and blobs, and the ADR files are read as text. The data checkout sets no repository, so it stays
 on the base repository and refs/remotes/origin/main is the base repository's main; a checkout of the fork would supply
 the fork's own main. A missing ref raises MissingRefError instead of skipping, so a checkout without that ref cannot
@@ -14,7 +14,7 @@ require it.
 The two checks are those of tests/test_scope_owners.py (branch_scope_faults) and tests/test_adr_index.py
 (read_adr_dir, check_index); the variable is read by scan_root of tests/scope_helpers.py. This module does not import
 tests/test_secret_scope.py, which reads scan data at import and skips itself on a platform without os.O_NOFOLLOW or
-os.O_NONBLOCK. Without FAE_BRANCH_POLICY_ROOT the live test skips and names the variable (the
+os.O_NONBLOCK. Without BULLSHIFT_BRANCH_POLICY_ROOT the live test skips and names the variable (the
 sibling modules check the local checkout); a set but bad value raises ValueError. The other tests replay the checks
 against temporary Git repositories and compare the workflow with its expected document.
 """
@@ -43,7 +43,7 @@ from test_scope_owners import (GIT_IDENTITY_ARGS, OWNED_SEED_FILES, OWNERS_REL_P
 from unique_yaml import load_unique_yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-POLICY_ROOT_ENV = "FAE_BRANCH_POLICY_ROOT"
+POLICY_ROOT_ENV = "BULLSHIFT_BRANCH_POLICY_ROOT"
 WORKFLOW_NAME = "branch-policy.yml"
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / WORKFLOW_NAME
 SECRETS_PATH = ROOT / ".github" / "workflows" / "secrets.yml"
@@ -160,7 +160,7 @@ def workflow_faults(text: str, contexts: list[str]) -> list[str]:
 
 
 class LiveBranchPolicyTest(unittest.TestCase):
-    """Check the directory that FAE_BRANCH_POLICY_ROOT names."""
+    """Check the directory that BULLSHIFT_BRANCH_POLICY_ROOT names."""
 
     def test_named_head_has_no_branch_policy_faults(self) -> None:
         """The head named by the variable passes both checks; unset skips, a bad value raises."""
@@ -339,9 +339,9 @@ class WorkflowShapeTest(unittest.TestCase):
     def test_step_changes_fault(self) -> None:
         """Each change to the data checkout or to the check step is one fault on that step."""
         ref = "          ref: ${{ github.event.pull_request.head.sha }}\n"
-        variable = "          FAE_BRANCH_POLICY_ROOT: ${{ github.workspace }}/scan-target\n"
+        variable = "          BULLSHIFT_BRANCH_POLICY_ROOT: ${{ github.workspace }}/scan-target\n"
         run = "          python3 -I -B -m unittest discover -s tests -p"
-        shell = "        shell: bash\n        env:\n          FAE_BRANCH"
+        shell = "        shell: bash\n        env:\n          BULLSHIFT_BRANCH"
         cases = (
             ("repository key", 2, ref, "          repository: owner/fork\n" + ref),
             ("ref removed", 2, ref, ""),

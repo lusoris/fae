@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Positive, negative, and boundary tests for tools/release_pack/mod_zip.py through pack.py.
 
-Each case commits a small mod/ and lua/fae tree into a throwaway Git repository (the
+Each case commits a small mod/ and lua/bullshift tree into a throwaway Git repository (the
 isolated environment of test_release_pack.py) and runs pack.main on it. Refusal cases
 assert exit status 2, the refusal text and that no --out directory was created. The checks on the content of
 modDesc.xml are in test_release_mod_desc.py, which reuses the RepoFixture of this module.
@@ -24,9 +24,9 @@ import test_release_pack as fixtures
 pack = fixtures.pack
 mod_zip = pack.mod_zip
 
-SOURCE_LINE = '<sourceFile filename="lua/fae/Main.lua"/>'
+SOURCE_LINE = '<sourceFile filename="lua/bullshift/Main.lua"/>'
 ICON_LINE = "<iconFilename>icon.dds</iconFilename>"
-ENTRY_NAMES = ["LICENSE.txt", "icon.dds", "lua/fae/Main.lua", "modDesc.xml"]
+ENTRY_NAMES = ["LICENSE.txt", "icon.dds", "lua/bullshift/Main.lua", "modDesc.xml"]
 LICENSE_SOURCE = "LICENSES/EUPL-1.2.txt"
 LICENSE_TEXT = "licence text\n"
 
@@ -52,7 +52,7 @@ class RepoFixture(unittest.TestCase):
         self.write("handoff/MANIFEST.json", fixtures.SAMPLE_MANIFEST.decode("utf-8"))
         self.write("mod/modDesc.xml", mod_desc())
         self.write("mod/icon.dds", "icon\n")
-        self.write("lua/fae/Main.lua", "return {}\n")
+        self.write("lua/bullshift/Main.lua", "return {}\n")
         self.write(LICENSE_SOURCE, LICENSE_TEXT)
         self.commit()
         self.runs = 0
@@ -83,7 +83,7 @@ class RepoFixture(unittest.TestCase):
         """Build successfully and return the zip entry names in archive order."""
         code, err, out_dir = self.build(ref_name)
         self.assertEqual(code, 0, err)
-        with zipfile.ZipFile(out_dir / "FS25_FAE.zip") as archive:
+        with zipfile.ZipFile(out_dir / "FS25_BullShift.zip") as archive:
             return archive.namelist()
 
     def assert_refused(self, expected: str, ref_name: str | None = None) -> None:
@@ -103,10 +103,10 @@ class ModZipTests(RepoFixture):
         """Positive: sorted entries, modDesc.xml at the root, fixed time, mode, system, deflate, no extras."""
         code, err, out_dir = self.build()
         self.assertEqual(code, 0, err)
-        with zipfile.ZipFile(out_dir / "FS25_FAE.zip") as archive:
+        with zipfile.ZipFile(out_dir / "FS25_BullShift.zip") as archive:
             self.assertEqual(archive.namelist(), ENTRY_NAMES)
             self.assertEqual(archive.read("modDesc.xml"), mod_desc().encode("utf-8"))
-            self.assertEqual(archive.read("lua/fae/Main.lua"), b"return {}\n")
+            self.assertEqual(archive.read("lua/bullshift/Main.lua"), b"return {}\n")
             self.assertEqual(archive.read("LICENSE.txt"), LICENSE_TEXT.encode("utf-8"))
             for info in archive.infolist():  # bound: four fixture entries
                 self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
@@ -121,15 +121,15 @@ class ModZipTests(RepoFixture):
         os.utime(self.repo / "mod" / "icon.dds", (0, 0))
         second_code, second_err, second = self.build()
         self.assertEqual((first_code, second_code), (0, 0), first_err + second_err)
-        data = (first / "FS25_FAE.zip").read_bytes()
-        self.assertEqual(data, (second / "FS25_FAE.zip").read_bytes())
-        line = f"{hashlib.sha256(data).hexdigest()}  FS25_FAE.zip\n"
+        data = (first / "FS25_BullShift.zip").read_bytes()
+        self.assertEqual(data, (second / "FS25_BullShift.zip").read_bytes())
+        line = f"{hashlib.sha256(data).hexdigest()}  FS25_BullShift.zip\n"
         self.assertIn(line, (first / "SHA256SUMS").read_text(encoding="utf-8"))
 
     def test_zip_reads_the_commit_and_skips_ignored_and_other_lua_files(self) -> None:
-        """Positive: ignored working files and non-Lua files under lua/fae stay out of the zip."""
+        """Positive: ignored working files and non-Lua files under lua/bullshift stay out of the zip."""
         self.write(".gitignore", "*.bak\n")
-        self.write("lua/fae/notes.txt", "notes\n")
+        self.write("lua/bullshift/notes.txt", "notes\n")
         self.write("lua/other.lua", "return {}\n")
         self.commit()
         self.write("mod/stray.bak", "working file only\n")
@@ -143,8 +143,8 @@ class ModZipTests(RepoFixture):
 
     @unittest.skipUnless(os.name == "posix", "creating a symlink needs extra rights elsewhere")
     def test_symlink_under_either_source_folder_refused(self) -> None:
-        """Negative: a committed symlink under mod/ or lua/fae/ is refused."""
-        for rel in ("mod/link.dds", "lua/fae/Link.lua"):  # bound: two source folders
+        """Negative: a committed symlink under mod/ or lua/bullshift/ is refused."""
+        for rel in ("mod/link.dds", "lua/bullshift/Link.lua"):  # bound: two source folders
             with self.subTest(rel=rel):
                 os.symlink("elsewhere", self.repo / rel)
                 self.commit()
@@ -161,18 +161,18 @@ class ModZipTests(RepoFixture):
         self.assert_refused("not a regular file: 'mod/sub'")
 
     def test_regular_file_in_place_of_a_source_folder_refused(self) -> None:
-        """Negative: lua/fae committed as a regular file is refused."""
-        (self.repo / "lua" / "fae" / "Main.lua").unlink()
-        (self.repo / "lua" / "fae").rmdir()
-        self.write("lua/fae", "not a folder\n")
+        """Negative: lua/bullshift committed as a regular file is refused."""
+        (self.repo / "lua" / "bullshift" / "Main.lua").unlink()
+        (self.repo / "lua" / "bullshift").rmdir()
+        self.write("lua/bullshift", "not a folder\n")
         self.commit()
-        self.assert_refused("not a regular file: 'lua/fae'")
+        self.assert_refused("not a regular file: 'lua/bullshift'")
 
     def test_two_sources_for_one_zip_path_refused(self) -> None:
-        """Negative: mod/lua/fae/Main.lua and lua/fae/Main.lua collide."""
-        self.write("mod/lua/fae/Main.lua", "return 1\n")
+        """Negative: mod/lua/bullshift/Main.lua and lua/bullshift/Main.lua collide."""
+        self.write("mod/lua/bullshift/Main.lua", "return 1\n")
         self.commit()
-        self.assert_refused("two sources for one mod zip path: 'lua/fae/Main.lua'")
+        self.assert_refused("two sources for one mod zip path: 'lua/bullshift/Main.lua'")
 
     def test_missing_licence_refused(self) -> None:
         """Negative: a tree without the committed licence text is refused."""
@@ -215,8 +215,8 @@ class ModZipTests(RepoFixture):
             self.assert_refused(f"content exceeds {total - 1} bytes")
 
     def test_nested_lua_script_refused(self) -> None:
-        """Negative: a .lua file in a folder below lua/fae is refused, also when a sourceFile names it."""
-        rel = "lua/fae/deep/Nested.lua"
+        """Negative: a .lua file in a folder below lua/bullshift is refused, also when a sourceFile names it."""
+        rel = "lua/bullshift/deep/Nested.lua"
         self.write(rel, "return {}\n")
         for sources in (SOURCE_LINE, SOURCE_LINE + f'<sourceFile filename="{rel}"/>'):  # bound: two documents
             with self.subTest(sources=sources):
@@ -233,7 +233,7 @@ class ModZipTests(RepoFixture):
             raise OSError("injected zip write failure")
 
         with mock.patch.object(mod_zip, "_write_zip", side_effect=fail_midway):
-            self.assert_refused("cannot build FS25_FAE.zip: injected zip write failure")
+            self.assert_refused("cannot build FS25_BullShift.zip: injected zip write failure")
         self.assertEqual([entry.name for entry in self.base.iterdir()], ["repo"])
 
 

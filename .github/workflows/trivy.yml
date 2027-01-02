@@ -70,8 +70,8 @@ jobs:
         if: github.event.pull_request.draft != true
         shell: bash
         env:
-          FAE_REQUIRE_TRIVY: '1'
-          FAE_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
+          BULLSHIFT_REQUIRE_TRIVY: '1'
+          BULLSHIFT_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
         run: python3 -I -B -m unittest discover -s tests -p test_trivy_scope.py
 
       - name: Prepare the Trivy vulnerability database
@@ -79,7 +79,7 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}
         env:
-          FAE_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
+          BULLSHIFT_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
         run: |
           python3 -I -B - <<'PY'
           import os
@@ -93,7 +93,7 @@ jobs:
           env = scan["tree"].scanner_environment()
           subprocess.run(["trivy", "--version"], env=env, check=True, timeout=30)
           subprocess.run(
-              ["trivy", "fs", "--config", "", "--cache-dir", os.environ["FAE_TRIVY_CACHE"],
+              ["trivy", "fs", "--config", "", "--cache-dir", os.environ["BULLSHIFT_TRIVY_CACHE"],
                "--download-db-only", "--skip-version-check", "--no-progress", "--disable-telemetry", "."],
               env=env, check=True, timeout=120,
           )
@@ -103,7 +103,7 @@ jobs:
         if: github.event.pull_request.draft != true
         shell: bash
         env:
-          FAE_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
+          BULLSHIFT_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
         run: |
           set -euo pipefail
           work_dir="$(realpath "$(mktemp -d "${RUNNER_TEMP}/trivy-fixture.XXXXXX")")"
@@ -119,7 +119,7 @@ jobs:
           cp README.md tests/diagram.svg
           # Include a binary at the path of each binary exemption of the checkout.
           printf '\000\001\002\003\004\005\006\007\010\011\012\013' > handoff/registries/research.sqlite3
-          cp handoff/registries/research.sqlite3 mod/icon_fae.dds
+          cp handoff/registries/research.sqlite3 mod/icon_bullshift.dds
           status=0
           python3 -I -B - "${GITHUB_WORKSPACE}" > "$report" 2>&1 <<'PY' || status=$?
           import os
@@ -156,5 +156,5 @@ jobs:
         if: github.event.pull_request.draft != true
         shell: bash
         env:
-          FAE_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
+          BULLSHIFT_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
         run: python3 -I -B tools/trivy_scan/scan.py

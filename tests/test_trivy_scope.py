@@ -623,7 +623,7 @@ class TrivyScopeTests(unittest.TestCase):
     def test_trivy_override_stops_before_scan_and_omits_value(self):
         overrides = {"TRIVY_SKIP_FILES": "omitted-value", "TRIVY_CACHE_DIR": "another-omitted-value"}
         output = io.StringIO()
-        with mock.patch.dict(os.environ, {"FAE_TRIVY_CACHE": "dummy", **overrides}), contextlib.redirect_stdout(output):
+        with mock.patch.dict(os.environ, {"BULLSHIFT_TRIVY_CACHE": "dummy", **overrides}), contextlib.redirect_stdout(output):
             with mock.patch.object(scan, "scan_checkout") as checkout:
                 self.assertEqual(scan.main(), 1)
         checkout.assert_not_called()
@@ -633,11 +633,11 @@ class TrivyScopeTests(unittest.TestCase):
 
     def test_empty_cache_stops_before_scan(self):
         output = io.StringIO()
-        with mock.patch.dict(os.environ, {"FAE_TRIVY_CACHE": ""}), contextlib.redirect_stdout(output):
+        with mock.patch.dict(os.environ, {"BULLSHIFT_TRIVY_CACHE": ""}), contextlib.redirect_stdout(output):
             with mock.patch.object(scan, "scan_checkout") as checkout:
                 self.assertEqual(scan.main(), 1)
         checkout.assert_not_called()
-        self.assertIn("::error::FAE_TRIVY_CACHE must name a cache directory", output.getvalue())
+        self.assertIn("::error::BULLSHIFT_TRIVY_CACHE must name a cache directory", output.getvalue())
 
     @unittest.skipUnless(
         os.name == "posix", "the trivy stub is a shebang script found on PATH; Windows cannot launch it")
@@ -664,7 +664,7 @@ class TrivyScopeTests(unittest.TestCase):
                 output = io.StringIO()
                 with (
                     self.subTest(status=status),
-                    mock.patch.dict(os.environ, {"PATH": temp, "FAE_TRIVY_CACHE": temp}),
+                    mock.patch.dict(os.environ, {"PATH": temp, "BULLSHIFT_TRIVY_CACHE": temp}),
                     mock.patch.object(scan, "tracked_paths", return_value={"tracked.txt"}),
                     mock.patch.object(scan, "tracked_sizes", return_value={}),
                     contextlib.redirect_stdout(output),
@@ -705,7 +705,7 @@ class TrivyScopeTests(unittest.TestCase):
                 root = Path(temp)
                 path = "source.txt"
                 (root / path).write_text("a regular fixture\n", encoding="utf-8")
-                secrets = [{"RuleID": "fae-coverage", "Severity": "CRITICAL"}]
+                secrets = [{"RuleID": "bullshift-coverage", "Severity": "CRITICAL"}]
                 if severity:
                     secrets.append({"RuleID": "fixture-rule", "Severity": severity})
                 reports = {"SchemaVersion": 2, "ArtifactName": ".", "ArtifactType": "filesystem"}
@@ -737,10 +737,10 @@ class TrivyScopeTests(unittest.TestCase):
             "Results": [
                 {
                     "Target": "vuln.txt",
-                    "Vulnerabilities": [{"VulnerabilityID": "fae-coverage", "Severity": "CRITICAL"}],
+                    "Vulnerabilities": [{"VulnerabilityID": "bullshift-coverage", "Severity": "CRITICAL"}],
                 },
-                {"Target": "high.txt", "Secrets": [{"RuleID": "fae-coverage", "Severity": "HIGH"}]},
-                {"Target": "critical.txt", "Secrets": [{"RuleID": "fae-coverage", "Severity": "CRITICAL"}]},
+                {"Target": "high.txt", "Secrets": [{"RuleID": "bullshift-coverage", "Severity": "HIGH"}]},
+                {"Target": "critical.txt", "Secrets": [{"RuleID": "bullshift-coverage", "Severity": "CRITICAL"}]},
             ],
         }
         run = subprocess.CompletedProcess("trivy", 0, json.dumps(report).encode())
@@ -749,12 +749,12 @@ class TrivyScopeTests(unittest.TestCase):
             with mock.patch.object(scan, "run_trivy", return_value=run), contextlib.redirect_stdout(io.StringIO()):
                 targets, secrets = scan.coverage_targets(root, root, root / "config.yaml", FIXTURE_ENV)
         self.assertEqual(targets, {"critical.txt"})
-        self.assertEqual(secrets, {("high.txt", "fae-coverage", "HIGH")})
+        self.assertEqual(secrets, {("high.txt", "bullshift-coverage", "HIGH")})
 
     def test_main_refuses_pythonpath_before_scanning(self) -> None:
         """An inherited Python import setting causes an error before Trivy starts."""
         output = io.StringIO()
-        with mock.patch.dict(os.environ, {"PYTHONPATH": "fixture-value", "FAE_TRIVY_CACHE": "unused"}):
+        with mock.patch.dict(os.environ, {"PYTHONPATH": "fixture-value", "BULLSHIFT_TRIVY_CACHE": "unused"}):
             with mock.patch.object(scan, "run_trivy") as runner, contextlib.redirect_stdout(output):
                 self.assertEqual(scan.main(), 1)
             runner.assert_not_called()
@@ -774,7 +774,7 @@ class TrivyScopeTests(unittest.TestCase):
             stub.chmod(0o755)
             runtime = {"PATH": temp, "HOME": temp, "LANG": "C", "LC_ALL": "C", "TMPDIR": temp, "NO_COLOR": "1"}
             expected = sorted([*runtime, "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"])
-            with mock.patch.dict(os.environ, dict(runtime, GIT_DIR="unwanted", FAE_EXTRA="unwanted")):
+            with mock.patch.dict(os.environ, dict(runtime, GIT_DIR="unwanted", BULLSHIFT_EXTRA="unwanted")):
                 # The module runs one coverage scan and one findings scan.
                 for coverage in (True, False):
                     with self.subTest(coverage=coverage):
@@ -793,7 +793,7 @@ class TrivyLiveTests(unittest.TestCase):
         scope_helpers.clear_import_settings(self, IMPORT_SETTINGS)
         if shutil.which("trivy") is None:
             message = "Trivy v0.76.2 is required on PATH for the live scope cases"
-            if os.environ.get("FAE_REQUIRE_TRIVY") == "1":
+            if os.environ.get("BULLSHIFT_REQUIRE_TRIVY") == "1":
                 self.fail(message)
             self.skipTest(message)
         temp_dir = tempfile.TemporaryDirectory()
@@ -831,7 +831,7 @@ class TrivyLiveTests(unittest.TestCase):
     def module_run(self) -> tuple[int, list[str]]:
         """Run the module entry point with only the secret scanner enabled."""
         output = io.StringIO()
-        with mock.patch.dict(os.environ, {"FAE_TRIVY_CACHE": str(self.cache)}), contextlib.redirect_stdout(output):
+        with mock.patch.dict(os.environ, {"BULLSHIFT_TRIVY_CACHE": str(self.cache)}), contextlib.redirect_stdout(output):
             status = scan.main(self.root, scanners="secret", git_env=FIXTURE_ENV)
         return status, output.getvalue().splitlines()
 
@@ -862,7 +862,7 @@ class TrivyLiveTests(unittest.TestCase):
         self.assertEqual(lines, [
             "::error::.gitattributes: unsupported Git attribute filter: 'lfs'",
             "::error::handoff/registries/research.sqlite3: unsupported Git attribute filter: 'lfs'",
-            "::error::mod/icon_fae.dds: unsupported Git attribute filter: 'lfs'",
+            "::error::mod/icon_bullshift.dds: unsupported Git attribute filter: 'lfs'",
             "::error::source.py: unsupported Git attribute filter: 'lfs'",
         ])
         run_trivy.assert_not_called()
@@ -903,7 +903,7 @@ class TrivyLiveTests(unittest.TestCase):
     def test_checkout_paths_skipped_by_trivy_are_refused(self):
         files = {
             "dev/a.py": b"ignored = True\n",
-            "fae-trivy-secret.yaml": b"ignored: true\n",
+            "bullshift-trivy-secret.yaml": b"ignored: true\n",
             "unlisted.bin": BINARY,
         }
         self.stage(files)
@@ -912,9 +912,8 @@ class TrivyLiveTests(unittest.TestCase):
         self.assertEqual(
             lines[:-1],
             [
-                "::error::dev/a.py: missing secret coverage or stale binary exemption",
-                "::error::fae-trivy-secret.yaml: missing secret coverage or stale binary exemption",
-                "::error::unlisted.bin: missing secret coverage or stale binary exemption",
+                f"::error::{name}: missing secret coverage or stale binary exemption"
+                for name in sorted(files)
             ],
         )
 

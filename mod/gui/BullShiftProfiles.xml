@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!--
+SPDX-FileCopyrightText: 2026 Lusoris
+SPDX-License-Identifier: EUPL-1.2
+-->
+<GUIProfiles>
+    <Profile name="bullshiftContentBox" extends="fs25_dialogContentContainer">
+        <size value="1100px 500px"/>
+        <position value="0px -10px"/>
+        <flowDirection value="vertical"/>
+        <alignmentX value="center"/>
+        <elementSpacing value="8px"/>
+    </Profile>
+    <Profile name="bullshiftTitleText" extends="fs25_textDarkHighlight" with="anchorTopCenter">
+        <size value="1060px 36px"/>
+        <textSize value="22px"/>
+    </Profile>
+    <Profile name="bullshiftHeaderBox" extends="emptyPanel" with="anchorTopCenter">
+        <size value="1060px 28px"/>
+    </Profile>
+    <Profile name="bullshiftHeaderText" extends="fs25_textDarkHighlight" with="anchorTopLeft">
+        <textOffset value="8px 0px"/>
+        <textSize value="16px"/>
+    </Profile>
+    <Profile name="bullshiftListRow" extends="emptyPanel" with="anchorTopCenter">
+        <size value="1060px 320px"/>
+    </Profile>
+    <Profile name="bullshiftList" extends="emptyPanel" with="anchorStretchingYStretchingX pivotTopLeft">
+        <size value="1060px 320px"/>
+        <position value="0px 0px"/>
+    </Profile>
+    <Profile name="bullshiftListItem" extends="baseReference" with="anchorTopStretchingX alternating">
+        <height value="32px"/>
+        <imageColor value="$preset_fs25_colorGrey"/>
+        <imageSelectedColor value="$preset_fs25_colorMainHighlight"/>
+        <alternateBackgroundColor value="$preset_fs25_colorGreyDark_50"/>
+    </Profile>
+    <Profile name="bullshiftListText" extends="fs25_textDarkHighlight" with="anchorTopLeft">
+        <textOffset value="8px 0px"/>
+        <textSize value="16px"/>
+    </Profile>
+    <Profile name="bullshiftListSliderBox" extends="fs25_listSliderBox" with="anchorTopRight"/>
+    <Profile name="bullshiftEmptyText" extends="fs25_textDarkHighlight" with="anchorTopCenter">
+        <size value="1060px 24px"/>
+        <textSize value="16px"/>
+    </Profile>
+    <Profile name="bullshiftMessageText" extends="fs25_textDarkHighlight" with="anchorTopCenter">
+        <size value="1060px 40px"/>
+        <textSize value="16px"/>
+    </Profile>
+</GUIProfiles>

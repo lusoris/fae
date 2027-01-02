@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Specification of lua/fae/RoadImport.lua, run outside the game.
+--- Specification of lua/bullshift/RoadImport.lua, run outside the game.
 -- usage: lua5.1 road_import_spec.lua <path to Units.lua> <path to RoadGraph.lua> <path to RoadImport.lua>
 -- RoadImport needs Units and RoadGraph loaded first. Output and exit status come from tests/lua/spec_harness.lua.
 

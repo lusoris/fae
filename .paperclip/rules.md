@@ -1,4 +1,4 @@
-# Paperclip Operating Rules (lusoris/fae)
+# Paperclip Operating Rules (lusoris/bullshift)
 
 ## Operating Contract
 

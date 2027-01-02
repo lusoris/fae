@@ -8,13 +8,24 @@ import unittest
 
 import lua_spec
 
-LIFECYCLE = lua_spec.ROOT / "lua" / "fae" / "JobLifecycle.lua"
-BOARD = lua_spec.ROOT / "lua" / "fae" / "JobBoard.lua"
-RECEIPTS = lua_spec.ROOT / "lua" / "fae" / "Receipts.lua"
-SAVE = lua_spec.ROOT / "lua" / "fae" / "BoardSave.lua"
+LIFECYCLE = lua_spec.ROOT / "lua" / "bullshift" / "JobLifecycle.lua"
+BOARD = lua_spec.ROOT / "lua" / "bullshift" / "JobBoard.lua"
+RECEIPTS = lua_spec.ROOT / "lua" / "bullshift" / "Receipts.lua"
+SAVE = lua_spec.ROOT / "lua" / "bullshift" / "BoardSave.lua"
 
 # Each mutant plants one defect in BoardSave.lua the spec must catch: (name, original text, replacement).
 SAVE_MUTANTS = (
+    ("unknown root queried", "if root ~= BoardSave.ROOT and root ~= BoardSave.OLD_ROOT then", "if false then"),
+    ("old version ignored", "local source = readDocument(xml, root)", "local source = readDocument(xml)"),
+    ("old paths ignored", "local source, invalid = readDocument(xml, root)",
+     "local source, invalid = readDocument(xml)"),
+    ("old scope retained", 'receipts and receipts.scope == "fae"', "false"),
+    ("scope change failure ignored", "if not migrated then return nil, reason end", ""),
+    ("other scopes migrated", 'receipts and receipts.scope == "fae"', "receipts"),
+    ("current scope silently repaired", "root == BoardSave.OLD_ROOT and receipts", "receipts"),
+    ("old checksum ignored", "if mismatch ~= nil then", "if mismatch ~= nil and root ~= BoardSave.OLD_ROOT then"),
+    ("old retired ids lost", "local id = xml.getString(retiredPath(index))",
+     "local id = xml.root ~= BoardSave.OLD_ROOT and xml.getString(retiredPath(index)) or nil"),
     ("checksum without receipts", "        sum = addRecords(sum, receipts.entries, RECEIPT)\n", ""),
     ("checksum without scope", "        sum = addToSum(sum, receipts.scope)\n", ""),
     ("version 1 refused", "if version ~= 1 and version ~= BoardSave.FORMAT_VERSION then",
@@ -73,6 +84,15 @@ SAVE_MUTANTS = (
 
 # The spec case each mutant must fail, by mutant name.
 SAVE_CASES = {
+    "unknown root queried": "read accepts only the two board roots and defaults to BullShift",
+    "old version ignored": "read accepts only the two board roots and defaults to BullShift",
+    "old paths ignored": "read accepts only the two board roots and defaults to BullShift",
+    "old scope retained": "old scope upgrades only after validating the original board and receipts",
+    "scope change failure ignored": "a failed scope change refuses the whole import",
+    "other scopes migrated": "old scope upgrades only after validating the original board and receipts",
+    "current scope silently repaired": "old scope upgrades only after validating the original board and receipts",
+    "old checksum ignored": "old scope upgrades only after validating the original board and receipts",
+    "old retired ids lost": "old scope upgrades only after validating the original board and receipts",
     "checksum without receipts": "checksum covers a changed receipt digit, scope and count",
     "checksum without scope": "checksum covers a changed receipt digit, scope and count",
     "version 1 refused": "version 1 checks its original checksum and supplies an empty ledger",

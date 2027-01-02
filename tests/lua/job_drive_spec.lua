@@ -70,14 +70,14 @@ local function start(observation, world)
 end
 
 case("place prefers exact ids and filters duplicate names by cargo", function()
-    equal(FaeJobDrive, Drive, "source global")
+    equal(BullShiftJobDrive, Drive, "source global")
     local a, b = station("only", " Farm ", 1, 2), station("other", "FARM", 3, 4)
     a.cargo = { OATS = true }
     equal(assert(Drive.place({ a, b }, "  fArM\t", "WHEAT")).id, b.id, "second matches")
     equal(assert(Drive.place({ b, a }, "farm", "WHEAT")).id, b.id, "first matches")
-    refused("fae_drive_wrong_cargo", Drive.place({ a, b }, "only", "WHEAT"))
+    refused("bullshift_drive_wrong_cargo", Drive.place({ a, b }, "only", "WHEAT"))
     a.cargo.WHEAT = true
-    refused("fae_drive_place_twice", Drive.place({ a, b }, "farm", "WHEAT"))
+    refused("bullshift_drive_place_twice", Drive.place({ a, b }, "farm", "WHEAT"))
     b.id = " Farm "
     equal(assert(Drive.place({ a, b }, b.id, "WHEAT")).east, 3, "id beats both names")
     local copy = assert(Drive.place({ a }, "only", "WHEAT"))
@@ -88,12 +88,12 @@ end)
 
 case("place refuses unknown names unsuitable cargo and missing coordinates", function()
     local a = station(nil, "Höfe", 0, 0)
-    refused("fae_drive_no_place", Drive.place({ a }, "Höfe!", "WHEAT"))
-    refused("fae_drive_no_place", Drive.place({ a }, "HÖFE", "WHEAT"))
-    refused("fae_drive_wrong_cargo", Drive.place({ a }, "höfe", "OATS"))
-    refused("fae_drive_no_place", Drive.place({ a, [100] = a }, "höfe", "WHEAT"))
+    refused("bullshift_drive_no_place", Drive.place({ a }, "Höfe!", "WHEAT"))
+    refused("bullshift_drive_no_place", Drive.place({ a }, "HÖFE", "WHEAT"))
+    refused("bullshift_drive_wrong_cargo", Drive.place({ a }, "höfe", "OATS"))
+    refused("bullshift_drive_no_place", Drive.place({ a, [100] = a }, "höfe", "WHEAT"))
     a.north = nil
-    refused("fae_drive_no_position", Drive.place({ a }, "höfe", "WHEAT"))
+    refused("bullshift_drive_no_position", Drive.place({ a }, "höfe", "WHEAT"))
 end)
 
 case("goal compares reachable endpoints and enforces the road radius", function()
@@ -105,9 +105,9 @@ case("goal compares reachable endpoints and enforces the road radius", function(
     equal(assert(Drive.goal(world, at(215, 185), at(50, 0), CAR)).node, "C", "shorter walk")
     equal(assert(Drive.goal(world, at(100, 0), at(50, 0), CAR)).node, "B", "A unreachable")
     equal(assert(Drive.goal(world, at(100, -250), at(50, 0), CAR)).node, "B", "reach inclusive")
-    refused("fae_drive_no_road", Drive.goal(world, at(100, -251), at(50, 0), CAR))
-    refused("fae_drive_no_route", Drive.goal(world, at(400, 200), at(50, 0), { width = 7, height = 2 }))
-    refused("fae_drive_no_road", Drive.goal(world, at(400, 200), at(-500, 0), CAR))
+    refused("bullshift_drive_no_road", Drive.goal(world, at(100, -251), at(50, 0), CAR))
+    refused("bullshift_drive_no_route", Drive.goal(world, at(400, 200), at(50, 0), { width = 7, height = 2 }))
+    refused("bullshift_drive_no_road", Drive.goal(world, at(400, 200), at(-500, 0), CAR))
 end)
 
 --- Rows give edge id, north, east endpoints, optional length, width and shared node ids.
@@ -182,7 +182,7 @@ end)
 case("only a common road within 250 m inclusive can win", function()
     local world = lanes({ { "yard", 0, 381, 400 }, { "main", 250, 0, 400 } })
     equal(assert(Drive.goal(world, at(400, 0), at(10, 250), CAR)).node, "mainB", "exact reach")
-    refused("fae_drive_no_route", Drive.goal(world, at(400, -1), at(10, 250), CAR))
+    refused("bullshift_drive_no_route", Drive.goal(world, at(400, -1), at(10, 250), CAR))
 end)
 
 local function divided()
@@ -195,7 +195,7 @@ case("a closed bridge forces the next component or no route", function()
     assert(Roads.closeEdge(world.graph, "bridge"))
     equal(pickup(world, seen(10, 0)).guidance.goalNode, "otherB", "second component")
     assert(Roads.closeEdge(world.graph, "other"))
-    refused("fae_drive_no_route", Drive.goal(world, at(400, 0), at(10, 0), CAR))
+    refused("bullshift_drive_no_route", Drive.goal(world, at(400, 0), at(10, 0), CAR))
 end)
 
 case("breaking a live route reselects both roads immediately", function()
@@ -272,7 +272,7 @@ case("only eight components in combined offset order reach the planner", functio
     end
     local goal, reason = Drive.goal(world, at(400, 0), at(10, 0), CAR)
     Guidance.start = original
-    refused("fae_drive_no_route", goal, reason)
+    refused("bullshift_drive_no_route", goal, reason)
     equal(#calls, 16, "both ends of eight")
     equal(calls[1], "road1A", "closest first")
     equal(calls[16], "road8B", "eighth last")
@@ -377,7 +377,7 @@ end)
 case("height changes survive retargeting and preserve the original leg", function()
     local drive = start(seen(110, 0))
     local first = drive.guidance
-    refused("fae_drive_no_route", Drive.resize(drive, { width = 2, height = 0 }))
+    refused("bullshift_drive_no_route", Drive.resize(drive, { width = 2, height = 0 }))
     equal(drive.guidance, first, "invalid dimensions cannot clear a plan")
     local size = { width = 2, height = 5.01 }
     assert(Drive.resize(drive, size))
@@ -566,12 +566,12 @@ end)
 
 local function translate(key)
     local formats = {
-        fae_drive_to_source = "From %s %s %s l", fae_drive_to_destination = "To %s %s %s l",
-        fae_drive_loading = "Load at %s %s %s l left", fae_drive_unloading = "Unload at %s %s %s l aboard",
-        fae_drive_turn_around = "Turn around",
-        fae_drive_turn_left = "Left in %s", fae_drive_turn_right = "Right in %s",
-        fae_drive_direct = "Direct %d", fae_drive_straight = "Straight", fae_drive_no_route = "No route",
-        fae_drive_done = "Done",
+        bullshift_drive_to_source = "From %s %s %s l", bullshift_drive_to_destination = "To %s %s %s l",
+        bullshift_drive_loading = "Load at %s %s %s l left", bullshift_drive_unloading = "Unload at %s %s %s l aboard",
+        bullshift_drive_turn_around = "Turn around",
+        bullshift_drive_turn_left = "Left in %s", bullshift_drive_turn_right = "Right in %s",
+        bullshift_drive_direct = "Direct %d", bullshift_drive_straight = "Straight", bullshift_drive_no_route = "No route",
+        bullshift_drive_done = "Done",
     }
     return formats[key]
 end
@@ -591,13 +591,13 @@ case("the report carries valid litres aboard even at pickup", function()
     local report = step(start(), seen(20, 0))
     equal(report.aboard, 0, "empty")
     report.turnAround = "yes"
-    refused("fae_reason_view", Drive.lines(report, translate))
+    refused("bullshift_reason_view", Drive.lines(report, translate))
     report.turnAround = false
     report.aboard = nil
-    refused("fae_reason_view", Drive.lines(report, translate))
+    refused("bullshift_reason_view", Drive.lines(report, translate))
     for _, value in ipairs({ -1, "1", false, math.huge, 0 / 0 }) do -- bound: five invalid amounts
         report.aboard = value
-        refused("fae_reason_view", Drive.lines(report, translate))
+        refused("bullshift_reason_view", Drive.lines(report, translate))
     end
 end)
 
@@ -958,14 +958,14 @@ case("a U-turn spells out the manoeuvre and distance in both languages", functio
     report.turn.turn, report.turn.distance = "u_turn", 20
     local function instruction(format)
         local lines = assert(Drive.lines(report, function(key)
-            if key == "fae_drive_u_turn" then return format end
+            if key == "bullshift_drive_u_turn" then return format end
             return translate(key)
         end))
         return lines[2]
     end
     equal(instruction("Turn around in %s"), "Turn around in 20 m", "English")
     equal(instruction("In %s wenden"), "In 20 m wenden", "German")
-    refused("fae_reason_translate", Drive.lines(report, translate))
+    refused("bullshift_reason_translate", Drive.lines(report, translate))
 end)
 
 case("lines round metres and kilometres and show the next turn", function()

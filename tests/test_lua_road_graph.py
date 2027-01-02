@@ -8,8 +8,8 @@ import unittest
 
 import lua_spec
 
-UNITS = lua_spec.ROOT / "lua" / "fae" / "Units.lua"
-ROADS = lua_spec.ROOT / "lua" / "fae" / "RoadGraph.lua"
+UNITS = lua_spec.ROOT / "lua" / "bullshift" / "Units.lua"
+ROADS = lua_spec.ROOT / "lua" / "bullshift" / "RoadGraph.lua"
 
 # Each mutant plants one defect in RoadGraph.lua the spec must catch: (name, original text, replacement).
 # Not planted: expanding a closed node again. The search orders by the length driven so far and every edge length is

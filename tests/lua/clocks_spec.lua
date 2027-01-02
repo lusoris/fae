@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Specification of lua/fae/Clocks.lua, run outside the game.
+--- Specification of lua/bullshift/Clocks.lua, run outside the game.
 -- usage: lua5.1 clocks_spec.lua <path to Clocks.lua>
 -- Output and exit status come from tests/lua/spec_harness.lua.
 
@@ -209,7 +209,7 @@ case("no function raises on bad input", function()
 end)
 
 case("loading defines the global the game's source() relies on", function()
-    expectEqual(FaeClocks, Clocks, "global")
+    expectEqual(BullShiftClocks, Clocks, "global")
 end)
 
 Spec.run()

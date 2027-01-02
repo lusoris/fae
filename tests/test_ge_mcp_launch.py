@@ -438,7 +438,7 @@ class Fixture(unittest.TestCase):
         (self.root / "scenes").mkdir(parents=True)
         self.home_re = launch.home_pattern(self.home)
         (self.root / "scenes" / "map.i3d").write_bytes(b"<i3D/>\n")
-        (self.root / "mods" / "fae").mkdir(parents=True)
+        (self.root / "mods" / "bullshift").mkdir(parents=True)
         self.prefix = self.base / "prefix"
         self.appdata = self.prefix / "drive_c" / "users" / "steamuser" / "AppData" / "Local" / "GE"
         self.appdata.mkdir(parents=True)
@@ -721,7 +721,7 @@ class Positive(Fixture):
             with self.subTest(wrapped=wrapped):
                 box = self.appdata / str(wrapped)
                 box.mkdir()
-                spec = importlib.util.spec_from_file_location(f"fae_delayed_delete_bridge_{wrapped}", source)
+                spec = importlib.util.spec_from_file_location(f"bullshift_delayed_delete_bridge_{wrapped}", source)
                 self.assertIsNotNone(spec)
                 self.assertIsNotNone(spec.loader)
                 upstream = importlib.util.module_from_spec(spec)
@@ -754,8 +754,8 @@ class Positive(Fixture):
                     self.assertEqual(len(seen), 1)
 
     def test_require_appdata_returns_folder(self) -> None:
-        """require_appdata returns the AppData folder FAE_GE_APPDATA names."""
-        self.assertEqual(launch.require_appdata({"FAE_GE_APPDATA": str(self.appdata)}), self.appdata)
+        """require_appdata returns the AppData folder BULLSHIFT_GE_APPDATA names."""
+        self.assertEqual(launch.require_appdata({"BULLSHIFT_GE_APPDATA": str(self.appdata)}), self.appdata)
 
     def test_verify_tree_passes(self) -> None:
         """A tree that matches its pin passes."""
@@ -763,7 +763,7 @@ class Positive(Fixture):
 
     def test_require_env_and_find_prefix(self) -> None:
         """require_env returns AppData and no game folder; find_prefix finds the prefix above AppData only."""
-        appdata, game = launch.require_env({"FAE_GE_APPDATA": str(self.appdata)})
+        appdata, game = launch.require_env({"BULLSHIFT_GE_APPDATA": str(self.appdata)})
         self.assertEqual((appdata, game), (self.appdata, None))
         self.assertEqual(launch.find_prefix(self.appdata), self.prefix)
         self.assertIsNone(launch.find_prefix(self.root))
@@ -1122,7 +1122,7 @@ class Positive(Fixture):
         fake_types_mod.ToolAnnotations = lambda **kw: kw
         mods = {"mcp": fake_mcp, "mcp.server": fake_server_mod,
                 "mcp.server.fastmcp": fake_fastmcp_mod, "mcp.types": fake_types_mod}
-        env = {"FAE_GE_APPDATA": str(self.appdata)}
+        env = {"BULLSHIFT_GE_APPDATA": str(self.appdata)}
         with mock.patch.dict(sys.modules, mods), _editor_environment(**env), \
                 mock.patch.object(launch, "CHECKOUT", self.src), mock.patch.object(launch, "HERE", self.base), \
                 mock.patch.object(launch, "ROOT", self.root), \
@@ -1865,10 +1865,10 @@ raise AssertionError("watchdog returned with a live worker")
         """Allowed actions and mod paths inside the root, in any form, reach the tool as host paths."""
         tools, _ = self.load()
         guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root, home_re=self.home_re)
-        mod = self.root / "mods" / "fae"
+        mod = self.root / "mods" / "bullshift"
         (mod / "modDesc.xml").write_bytes(b"<modDesc/>")
         self.assertEqual(guarded["mod_ops"]("desc", str(mod)), f"mod_ops action=desc path={mod}")
-        self.assertEqual(guarded["mod_ops"]("validate", path="~/repo/mods/fae"), f"mod_ops action=validate path={mod}")
+        self.assertEqual(guarded["mod_ops"]("validate", path="~/repo/mods/bullshift"), f"mod_ops action=validate path={mod}")
         self.assertEqual(guarded["mod_ops"]("desc", self.z_form(mod)), f"mod_ops action=desc path={mod}")
 
     def test_scene_inside_root_reaches_tool_as_host_path(self) -> None:
@@ -2398,8 +2398,8 @@ class Negative(Fixture):
                              shot_lock=self.shot_lock, home_re=pattern)
         with self.assertRaises(RuntimeError) as caught:
             built["ping_editor"]()
-        self.assertEqual(str(caught.exception), "fae launcher tool ping_editor: ValueError")
-        expected = "[ERR] fae launcher: cannot bind tool arguments: TypeError"
+        self.assertEqual(str(caught.exception), "bullshift launcher tool ping_editor: ValueError")
+        expected = "[ERR] bullshift launcher: cannot bind tool arguments: TypeError"
         self.assertEqual(built["mod_ops"]("desc", **{path: ""}), expected)
 
     def test_writers_and_giants_tools_never_registered(self) -> None:
@@ -2521,7 +2521,7 @@ class Negative(Fixture):
         pin = fixture_pin(checkout)
         pin_path.write_text(json.dumps(pin), encoding="utf-8")
         target = checkout / "LICENSE"
-        env = {"FAE_GE_APPDATA": str(self.appdata), "FAE_GE_GAME_DIR": ""}
+        env = {"BULLSHIFT_GE_APPDATA": str(self.appdata), "BULLSHIFT_GE_GAME_DIR": ""}
         cases = (
             (mock.patch.object(pinlib, "sha256_file", return_value="0" * 64),
              "ge-mcp launch: LICENSE: sha256 differs from the pin\n"),
@@ -2562,9 +2562,9 @@ class Negative(Fixture):
         a_file.write_text("x", encoding="utf-8")
         cases = [
             {},
-            {"FAE_GE_APPDATA": ""},
-            {"FAE_GE_APPDATA": str(a_file)},
-            {"FAE_GE_APPDATA": str(self.appdata), "FAE_GE_GAME_DIR": str(self.base / "no-such-dir")},
+            {"BULLSHIFT_GE_APPDATA": ""},
+            {"BULLSHIFT_GE_APPDATA": str(a_file)},
+            {"BULLSHIFT_GE_APPDATA": str(self.appdata), "BULLSHIFT_GE_GAME_DIR": str(self.base / "no-such-dir")},
         ]
         for env in cases:
             with self.subTest(env=sorted(env)), self.assertRaises(launch.LaunchError):
@@ -2598,10 +2598,10 @@ class Negative(Fixture):
             guarded["mod_ops"]("delete_all"),
             guarded["mod_ops"]("desc", str(outside)),
             guarded["mod_ops"]("desc", str(self.root / "escape")),
-            guarded["mod_ops"]("desc", "mods/fae"),
+            guarded["mod_ops"]("desc", "mods/bullshift"),
             guarded["mod_ops"]("desc", f"{self.root}/../outside"),
         ]
-        self.assertTrue(all(text.startswith("[ERR] fae launcher") for text in refused), refused)
+        self.assertTrue(all(text.startswith("[ERR] bullshift launcher") for text in refused), refused)
         self.assertEqual(self.stub().TOOL_CALLS, [])
 
     def test_scene_hook_refuses_foreign_scenes(self) -> None:
@@ -2743,7 +2743,7 @@ class Negative(Fixture):
 
     def test_scene_and_path_guards_refuse_casefolded_checkout_sibling(self) -> None:
         """Reject a real sibling even when lexical containment aliases its directory name."""
-        root, sibling = self.base / "fae", self.base / "FAE"
+        root, sibling = self.base / "bullshift", self.base / "BullShift"
         root.mkdir()
         try:
             sibling.mkdir()
@@ -2784,7 +2784,7 @@ class Negative(Fixture):
 
     def _assert_dependency_refusal(self) -> None:
         """Call the launcher with a valid pin and capture its fixed receipt diagnostic."""
-        with _editor_environment(FAE_GE_APPDATA=str(self.appdata)), \
+        with _editor_environment(BULLSHIFT_GE_APPDATA=str(self.appdata)), \
                 mock.patch.object(launch, "CHECKOUT", self.src), mock.patch.object(launch, "HERE", self.base), \
                 mock.patch.object(launch, "ROOT", self.root), \
                 mock.patch.object(sys, "prefix", str(fetch.venv_dir(self.root))), \
@@ -2799,7 +2799,7 @@ class Negative(Fixture):
         self.write_launch_pin_and_lock(b"# baseline fixture lock\n")
         self.dependency_sync()
         expected = "ge-mcp launcher must run inside the cache venv; use the interpreter under .cache/ge-mcp/venv"
-        with _editor_environment(FAE_GE_APPDATA=str(self.appdata)), \
+        with _editor_environment(BULLSHIFT_GE_APPDATA=str(self.appdata)), \
                 mock.patch.object(launch, "CHECKOUT", self.src), mock.patch.object(launch, "HERE", self.base), \
                 mock.patch.object(launch, "ROOT", self.root), mock.patch.object(sys, "prefix", str(self.base)), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
@@ -2899,7 +2899,7 @@ class Negative(Fixture):
                 fixture.link_directory(home, new_target)
                 raise ExceptionGroup("stdio task group", [BrokenPipeError(private_detail)])
 
-        with _editor_environment(FAE_GE_APPDATA=str(self.appdata)), \
+        with _editor_environment(BULLSHIFT_GE_APPDATA=str(self.appdata)), \
                 mock.patch.object(launch, "CHECKOUT", self.src), mock.patch.object(launch, "HERE", self.base), \
                 mock.patch.object(launch, "ROOT", self.root), mock.patch.object(launch.Path, "home", return_value=home), \
                 mock.patch.object(launch, "_mcp_server", return_value=(BrokenStdio, dict)), \
@@ -3022,18 +3022,18 @@ class Negative(Fixture):
 
     def test_appdata_refusal_omits_raw_logical_spelling(self) -> None:
         """A missing AppData folder cannot expose an interior dot component in HOME."""
-        self._assert_folder_refusal("FAE_GE_APPDATA", "FAE_GE_APPDATA is not an existing folder")
+        self._assert_folder_refusal("BULLSHIFT_GE_APPDATA", "BULLSHIFT_GE_APPDATA is not an existing folder")
 
     def test_game_folder_refusal_omits_raw_logical_spelling(self) -> None:
         """A missing game folder cannot expose an interior dot component in HOME."""
-        self._assert_folder_refusal("FAE_GE_GAME_DIR", "FAE_GE_GAME_DIR is not an existing folder")
+        self._assert_folder_refusal("BULLSHIFT_GE_GAME_DIR", "BULLSHIFT_GE_GAME_DIR is not an existing folder")
 
     def _assert_folder_refusal(self, variable: str, expected: str) -> None:
         """Exercise launcher startup with a real home and a missing configured folder."""
         home = self.base / "qa"
         home.mkdir()
         missing = f"{self.base}/./qa/missing"
-        values = {"FAE_GE_APPDATA": str(self.appdata), "FAE_GE_GAME_DIR": "", variable: missing}
+        values = {"BULLSHIFT_GE_APPDATA": str(self.appdata), "BULLSHIFT_GE_GAME_DIR": "", variable: missing}
         with _editor_environment(**values), mock.patch.object(launch.Path, "home", return_value=home), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(launch.main(), 1)
@@ -3055,7 +3055,7 @@ class Negative(Fixture):
         for tool in (failing, wrapped):
             with self.subTest(tool=tool.__name__), self.assertRaises(RuntimeError) as caught:
                 launch.masked(tool, self.home_re, name="mod_ops")()
-            self.assertEqual(str(caught.exception), "fae launcher tool mod_ops: PermissionError (EACCES)")
+            self.assertEqual(str(caught.exception), "bullshift launcher tool mod_ops: PermissionError (EACCES)")
 
     def test_startup_oserror_omits_filename(self) -> None:
         """The startup failure sink omits an OS error's filename and wrapper text."""
@@ -3079,7 +3079,7 @@ class Negative(Fixture):
         wrapped = launch._guarded("audit_ops", action, ("scene",), None, self.home, self.root, self.home_re)
         with self.assertRaises(RuntimeError) as caught:
             launch.masked(wrapped, self.home_re, name="mod_ops")("scene")
-        expected = "fae launcher tool mod_ops: FileNotFoundError (ENOENT)"
+        expected = "bullshift launcher tool mod_ops: FileNotFoundError (ENOENT)"
         self.assertEqual(str(caught.exception), expected)
         self.assertEqual(self._call_masked_server(self.home_re, caught.exception), expected)
 
@@ -3087,8 +3087,8 @@ class Negative(Fixture):
         """Unset, empty, missing or file AppData is refused."""
         a_file = self.base / "file.txt"
         a_file.write_text("x", encoding="utf-8")
-        for env in ({}, {"FAE_GE_APPDATA": ""}, {"FAE_GE_APPDATA": str(self.base / "absent")},
-                    {"FAE_GE_APPDATA": str(a_file)}):
+        for env in ({}, {"BULLSHIFT_GE_APPDATA": ""}, {"BULLSHIFT_GE_APPDATA": str(self.base / "absent")},
+                    {"BULLSHIFT_GE_APPDATA": str(a_file)}):
             with self.subTest(env=env), self.assertRaises(launch.LaunchError):
                 launch.require_appdata(env)
 
@@ -3111,7 +3111,7 @@ class Negative(Fixture):
         with self.assertRaises(RuntimeError) as caught:
             launch.masked(boom, home_re, name="ping_editor")()
         message = str(caught.exception)
-        self.assertEqual(message, "fae launcher tool ping_editor: ValueError")
+        self.assertEqual(message, "bullshift launcher tool ping_editor: ValueError")
         self.assertIsNone(caught.exception.__cause__)
         self.assertTrue(caught.exception.__suppress_context__)
 
@@ -3121,7 +3121,7 @@ class Negative(Fixture):
         for tag in ("[ERR]", "[ERROR]", "[BLOCKED]", "[NOHELPERS]"):
             with self.subTest(tag=tag):
                 fn = launch.masked(lambda: f" \n{tag} {path}", self.home_re, name="mod_ops")
-                self.assertEqual(fn(), f"fae launcher tool mod_ops: upstream reported {tag} (details withheld)")
+                self.assertEqual(fn(), f"bullshift launcher tool mod_ops: upstream reported {tag} (details withheld)")
         result = launch.masked(lambda: f"[OK] {self.home}/map", self.home_re, name="mod_ops")
         self.assertEqual(result(), "[OK] ~/map")
 
@@ -3202,7 +3202,7 @@ class Negative(Fixture):
         host_shot = str(outside_appdata / "mcp_shot.png").replace("\\", "/")
         lua = f'renderScreenshot("{host_shot}", 64, 64, 1.0, "srgb")'
         reply = launch.shot_bridge(self.stub().bridge, outside_appdata, no_drive)(lua)
-        want_err = "[ERR] fae launcher: the screenshot target has no Wine drive path"
+        want_err = "[ERR] bullshift launcher: the screenshot target has no Wine drive path"
         self.assertEqual(reply, {"ok": False, "result": want_err})
         self.assertEqual(self.stub().CALLS, [])
         for bad_name in ('bad"quote', "bad\\slash", "bad\nctrl", "bad\x7fdel"):
@@ -3215,7 +3215,7 @@ class Negative(Fixture):
         host_shot = str(self.appdata / "mcp_shot.png").replace("\\", "/")
         lua = f'renderScreenshot("{host_shot}", 64, 64, 1.0, "srgb")'
         want_err = (
-            "[ERR] fae launcher: no Wine prefix found above FAE_GE_APPDATA; "
+            "[ERR] bullshift launcher: no Wine prefix found above BULLSHIFT_GE_APPDATA; "
             "set it to the AppData path under the prefix's drive_c, not a link to it from outside"
         )
         self.assertEqual(launch.SHOT_PREFIX_ERR, want_err)
@@ -3271,7 +3271,7 @@ class Negative(Fixture):
         with self.assertRaises(RuntimeError) as caught:
             asyncio.run(launch.masking_server(BoundRaising, home_re)().call_tool("get_events", {}))
         text = str(caught.exception)
-        self.assertEqual(text, "fae launcher tool get_events: ValueError")
+        self.assertEqual(text, "bullshift launcher tool get_events: ValueError")
         self.assertNotIn(str(self.home), text)
         self.assertNotIn(FAKE_STEAM_ID, text)
         self.assertIsNone(caught.exception.__cause__)
@@ -3313,7 +3313,7 @@ class Negative(Fixture):
         validation = RuntimeError("planted inner value")
         validation.errors = mock.Mock(return_value=[{"loc": ("limit",), "msg": "/outside-home"}])
         wrapped.__cause__ = validation
-        self.assertEqual(self._call_masked_server(self.home_re, wrapped), "fae launcher tool get_events: RuntimeError")
+        self.assertEqual(self._call_masked_server(self.home_re, wrapped), "bullshift launcher tool get_events: RuntimeError")
         validation.errors.assert_not_called()
 
     def test_raw_arg_error_refuses_coercible_limit_and_step(self) -> None:
@@ -3844,10 +3844,10 @@ class Boundary(Fixture):
         self.assertFalse(pathlib.Path(case.tmp.name).exists())
 
     def test_game_dir_empty_is_none(self) -> None:
-        """An empty FAE_GE_GAME_DIR means no game folder; a set one is returned."""
-        env = {"FAE_GE_APPDATA": str(self.appdata), "FAE_GE_GAME_DIR": ""}
+        """An empty BULLSHIFT_GE_GAME_DIR means no game folder; a set one is returned."""
+        env = {"BULLSHIFT_GE_APPDATA": str(self.appdata), "BULLSHIFT_GE_GAME_DIR": ""}
         self.assertEqual(launch.require_env(env), (self.appdata, None))
-        env["FAE_GE_GAME_DIR"] = str(self.root)
+        env["BULLSHIFT_GE_GAME_DIR"] = str(self.root)
         self.assertEqual(launch.require_env(env), (self.appdata, self.root))
 
     def test_sha256_chunk_edges(self) -> None:
@@ -3897,7 +3897,7 @@ class Boundary(Fixture):
         """Unknown or missing arguments return an error text and never reach the tool."""
         tools, _ = self.load()
         guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root, home_re=self.home_re)
-        self.assertTrue(guarded["mod_ops"]().startswith("[ERR] fae launcher: "))
+        self.assertTrue(guarded["mod_ops"]().startswith("[ERR] bullshift launcher: "))
         self.assertEqual(self.stub().TOOL_CALLS, [])
 
     def test_lock_wait_is_bounded(self) -> None:
@@ -3947,7 +3947,7 @@ class Boundary(Fixture):
         self.assertEqual(exists.call_args_list.count(mock.call(request)), 1)
         self.assertEqual(reply, {
             "ok": False,
-            "result": "[ERR] fae launcher: previous editor request was not consumed within the wait: 0 s",
+            "result": "[ERR] bullshift launcher: previous editor request was not consumed within the wait: 0 s",
         })
         self.assertEqual(sleeps, [])
         self.assertEqual(self.stub().CALLS, [])
@@ -3996,7 +3996,7 @@ class Boundary(Fixture):
 
     def test_scene_path_accepts_a_native_windows_unc_path_inside_the_checkout(self) -> None:
         """An absolute UNC scene path on native Windows passes through resolution, type and identity checks."""
-        unc = "\\\\server\\share\\fae\\maps\\map.i3d"
+        unc = "\\\\server\\share\\bullshift\\maps\\map.i3d"
         scene = self.root / "scenes" / "map.i3d"
         scene.write_bytes(b"<normal/>")
         stack, seen = self._native_windows_unc({unc: scene})
@@ -4035,7 +4035,7 @@ class Boundary(Fixture):
 
     def test_moddesc_inside_root_passes(self) -> None:
         """A mod folder whose real modDesc.xml lies inside the root reaches the tool."""
-        mod = self.root / "mods" / "fae"
+        mod = self.root / "mods" / "bullshift"
         (mod / "modDesc.xml").write_bytes(b"<modDesc/>")
         tools, _ = self.load()
         guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root, home_re=self.home_re)
@@ -4111,7 +4111,7 @@ class Boundary(Fixture):
             wrapped = RuntimeError("planted")
             wrapped.__cause__ = current
             current = wrapped
-        expected = "fae launcher tool get_events: RuntimeError"
+        expected = "bullshift launcher tool get_events: RuntimeError"
         self.assertEqual(Negative._call_masked_server(self.home_re, current), expected)
         cycle = RuntimeError("planted context")
         cycle.__context__ = cycle
@@ -4315,7 +4315,7 @@ class PinnedFastMCP(Fixture):
         plain.tool(name="get_events")(get_events)
         home_re = launch.home_pattern(self.home)
         server = launch.masking_server(FastMCP, home_re)("ge-mcp")
-        want_err = "fae launcher tool get_events: ToolError"
+        want_err = "bullshift launcher tool get_events: ToolError"
         bad_sinces = (
             f"{self.home}/secret/{FAKE_STEAM_ID}",
             f"{self.home}/x/{FAKE_STEAM_ID}/" + "y" * 30,
@@ -4383,10 +4383,10 @@ class PinnedFastMCP(Fixture):
             self.assertEqual(seen_events, [(int, 0), (int, 3)])
             for name in sorted(RECURSIVE):
                 with self.subTest(tool=name):
-                    self.assertEqual(call(name, {}), (True, "fae launcher: unknown tool"))
+                    self.assertEqual(call(name, {}), (True, "bullshift launcher: unknown tool"))
             for step in (0.25, 0.5, 2):
                 self.assertEqual(call("terrain_stats", {"spline": "road1", "step": step}),
-                                 (True, "fae launcher: unknown tool"))
+                                 (True, "bullshift launcher: unknown tool"))
 
 
 class RealPin(unittest.TestCase):

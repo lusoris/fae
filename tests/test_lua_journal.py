@@ -8,7 +8,7 @@ import unittest
 
 import lua_spec
 
-JOURNAL = lua_spec.ROOT / "lua" / "fae" / "Journal.lua"
+JOURNAL = lua_spec.ROOT / "lua" / "bullshift" / "Journal.lua"
 
 # Each mutant plants one defect in Journal.lua the spec must catch: (name, original text, replacement).
 JOURNAL_MUTANTS = (

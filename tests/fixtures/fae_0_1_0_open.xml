@@ -1,0 +1,6 @@
+﻿<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<faeJobBoard jobCount="1" retiredCount="0" checksum="747760957" formatVersion="1">
+    <jobs>
+        <job id="job-1" source="alkwjdkwd#+" destination="awjdbkjwd" cargo="asdljflkadf" quantity="5000" state="open" claimEpoch="0" loaded="0" delivered="0" custodyEpoch="0"/>
+    </jobs>
+</faeJobBoard>

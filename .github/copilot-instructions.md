@@ -3,7 +3,7 @@
 
 <!-- markdownlint-capture -->
 <!-- markdownlint-disable MD013 -->
-# lusoris/fae Agent Operating Harness
+# lusoris/bullshift Agent Operating Harness
 
 Before concluding any turn:
 

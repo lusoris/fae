@@ -3,8 +3,8 @@
 """Install the ge-mcp editor scripts and run GIANTS Editor as a systemd user unit.
 
 ``install`` captures the upstream poller (``lua/ge_mcp_poller.lua``) from the
-git-ignored checkout, verifies its bytes against ``pin.json``, and copies it and the fae wrapper
-``tools/ge_mcp/editor/fae_ge_mcp_autoload.lua`` into the editor's
+git-ignored checkout, verifies its bytes against ``pin.json``, and copies it and the bullshift wrapper
+``tools/ge_mcp/editor/bullshift_ge_mcp_autoload.lua`` into the editor's
 ``scripts`` folder. The wrapper is marked ``AlwaysLoaded``, so the editor
 runs it at every start. It arms nothing while it loads; it registers one
 scene-open listener, which sources the poller each time a scene opens, so
@@ -12,7 +12,7 @@ the Scripts > GE-MCP Bridge click is gone.
 
 ``scene --new NAME`` writes an empty i3D 1.6 scene skeleton (Asset, Files,
 Materials, Shapes, Scene; no Export element) to
-``.cache/fae-scenes/NAME.i3d`` in this checkout, the git-ignored folder
+``.cache/bullshift-scenes/NAME.i3d`` in this checkout, the git-ignored folder
 ``start`` opens scenes from, so a fresh checkout needs no hand-saved scene.
 NAME is 1 to 64 ASCII letters, digits, ``_`` and ``-``, starting with a
 letter or digit, with an optional ``.i3d``; a Windows device name is refused.
@@ -38,15 +38,15 @@ code, code reached through passed-in objects and main()'s home lookup
 before cmd_scene.
 
 ``start --scene PATH`` (Linux host, Proton through umu-run) starts the
-editor in the systemd user unit ``fae-giants-editor`` with one ``.i3d``
+editor in the systemd user unit ``bullshift-giants-editor`` with one ``.i3d``
 scene inside this checkout, then waits for a fresh ``[GE-MCP] bridge
 armed`` line with the update loop playing. Before the unit starts, the
-previous ``editor_log.txt`` moves to ``editor_log.fae-prev.txt``, so every
+previous ``editor_log.txt`` moves to ``editor_log.bullshift-prev.txt``, so every
 armed line read after that comes from this start. A failed, interrupted or
 terminated start stops the unit again, and a SIGTERM during that cleanup
 waits until the stop request was sent. ``stop`` stops the unit; ``status``
 reports the unit, the installed scripts and the last armed line. ``install``, ``start`` and
-``stop`` take one lifecycle lock per user (``fae-giants-editor.lock`` in
+``stop`` take one lifecycle lock per user (``bullshift-giants-editor.lock`` in
 ``/run/user/<uid>``) and refuse while another holds it or without that
 folder.
 
@@ -56,8 +56,8 @@ user, so a hash check inside it would be no barrier. This tool checks the
 installed scripts against the pin before each start and again once the
 poller armed (a mismatch stops the unit), and ``status`` reports them.
 
-Settings: ``FAE_GE_APPDATA`` (as for the launcher), optional
-``FAE_GE_PROTONPATH`` or ``FAE_GE_PROTON`` (a Proton folder name looked up
+Settings: ``BULLSHIFT_GE_APPDATA`` (as for the launcher), optional
+``BULLSHIFT_GE_PROTONPATH`` or ``BULLSHIFT_GE_PROTON`` (a Proton folder name looked up
 in the Steam libraries, default ``Proton 10.0``). A systemd user service
 inherits the user manager's environment, so the unit runs ``env -i``
 first: only WINEPREFIX, PROTONPATH and the variables in ``PASS_ENV``
@@ -98,9 +98,9 @@ from typing import BinaryIO
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
-UNIT = "fae-giants-editor"
+UNIT = "bullshift-giants-editor"
 POLLER_REL = "lua/ge_mcp_poller.lua"
-WRAPPER = HERE / "editor" / "fae_ge_mcp_autoload.lua"
+WRAPPER = HERE / "editor" / "bullshift_ge_mcp_autoload.lua"
 ARMED = "[GE-MCP] bridge armed"
 PLAYING = "loop playing=true"
 ARMED_RECORD = re.compile(
@@ -114,7 +114,7 @@ PASS_ENV = (
     "VK_DRIVER_FILES", "DXVK_FILTER_DEVICE_NAME", "VKD3D_FILTER_DEVICE_NAME", "PROTON_LOG", "PROTON_LOG_DIR",
 )
 DEFAULT_PROTON = "Proton 10.0"
-PROTON_NOT_FOUND = "FAE_GE_PROTON was not found in the Steam libraries; install it or set FAE_GE_PROTONPATH"
+PROTON_NOT_FOUND = "BULLSHIFT_GE_PROTON was not found in the Steam libraries; install it or set BULLSHIFT_GE_PROTONPATH"
 DEFAULT_WAIT = 240
 MAX_WAIT = 3600
 POLL_S = 2
@@ -131,9 +131,9 @@ CHUNK = 1024 * 1024
 MAX_CHUNKS = 64
 MAX_LINE = 64 * 1024
 LOG_NAME = "editor_log.txt"
-PREV_LOG_NAME = "editor_log.fae-prev.txt"
+PREV_LOG_NAME = "editor_log.bullshift-prev.txt"
 VDF_NAME = "libraryfolders.vdf"
-LOCK_NAME = "fae-giants-editor.lock"
+LOCK_NAME = "bullshift-giants-editor.lock"
 USER_RUNTIME_BASE = Path("/run/user")
 INSTALLED = {"poller": "ok", "wrapper": "ok"}
 # systemctl is-active prints one state word; an unknown or collected unit
@@ -142,7 +142,7 @@ ACTIVE_STATES = frozenset({"active", "reloading", "activating", "deactivating", 
 # Running unit states that count as ready; activating and deactivating are transitions.
 READY_STATES = frozenset({"active", "reloading", "refreshing"})
 INACTIVE_STATES = frozenset({"inactive", "failed"})
-SCENE_DIR = (".cache", "fae-scenes")
+SCENE_DIR = (".cache", "bullshift-scenes")
 SCENE_STEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 WINDOWS_DEVICES = frozenset({"CON", "PRN", "AUX", "NUL", *(f"{dev}{n}" for dev in ("COM", "LPT") for n in range(10))})
 SCENE_PARTS = ("Asset", "Files", "Materials", "Shapes", "Scene")
@@ -150,18 +150,18 @@ DIR_OPEN = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC"
 NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 SCENE_STAT = os.stat
 SCENE_FD_CALLS = frozenset({os.open, os.stat, os.mkdir, os.link})
-MOVED_FOLDER = "the checkout path .cache/fae-scenes no longer leads to the folder scene --new opened"
+MOVED_FOLDER = "the checkout path .cache/bullshift-scenes no longer leads to the folder scene --new opened"
 MOVED_AFTER_LINK = f"{MOVED_FOLDER}; the scene was linked in the opened folder and left there"
 NO_TMPFILE = (
-    "scene --new needs O_TMPFILE in .cache/fae-scenes, which this platform or filesystem does not support; "
+    "scene --new needs O_TMPFILE in .cache/bullshift-scenes, which this platform or filesystem does not support; "
     "no scene was created"
 )
 CLOSE_AFTER_LINK = "the scene was linked, but closing its file failed; check its contents"
 UNCHECKED_BEFORE = (
-    "could not check that the scene folder .cache/fae-scenes is still in the checkout; no scene was created"
+    "could not check that the scene folder .cache/bullshift-scenes is still in the checkout; no scene was created"
 )
 UNCHECKED_AFTER = (
-    "the scene was linked, but whether the scene folder .cache/fae-scenes is still in the checkout could not be checked"
+    "the scene was linked, but whether the scene folder .cache/bullshift-scenes is still in the checkout could not be checked"
 )
 I3D_VERSION = "1.6"
 I3D_SCHEMA = "http://i3d.giants.ch/schema/i3d-1.6.xsd"
@@ -196,10 +196,10 @@ class EditorError(pinlib.DiagnosticError):
 
 
 def appdata_from_env(environ: Mapping[str, str]) -> Path:
-    """Return the editor AppData folder from FAE_GE_APPDATA, as the launcher reads it.
+    """Return the editor AppData folder from BULLSHIFT_GE_APPDATA, as the launcher reads it.
 
-    Only FAE_GE_APPDATA is read: the editor commands never use the game
-    folder, so a stale FAE_GE_GAME_DIR does not block them.
+    Only BULLSHIFT_GE_APPDATA is read: the editor commands never use the game
+    folder, so a stale BULLSHIFT_GE_GAME_DIR does not block them.
     """
     try:
         return launch.require_appdata(environ)
@@ -211,7 +211,7 @@ def editor_exe(prefix: Path, appdata: Path) -> Path:
     """Return editor.exe of the version the AppData folder name carries."""
     match = APPDATA_NAME.fullmatch(appdata.name)
     if match is None:
-        raise EditorError("FAE_GE_APPDATA folder name carries no editor version")
+        raise EditorError("BULLSHIFT_GE_APPDATA folder name carries no editor version")
     exe = prefix / "drive_c" / "Program Files" / "GIANTS Software" / f"GIANTS_Editor_{match.group(1)}" / "editor.exe"
     if not exe.is_file():
         raise EditorError("no editor.exe for the AppData version in the Wine prefix")
@@ -222,7 +222,7 @@ def wine_prefix(appdata: Path) -> Path:
     """Return the Wine prefix that holds the AppData folder."""
     prefix = launch.find_prefix(appdata)
     if prefix is None:
-        raise EditorError("FAE_GE_APPDATA is not inside a Wine prefix (drive_c next to dosdevices)")
+        raise EditorError("BULLSHIFT_GE_APPDATA is not inside a Wine prefix (drive_c next to dosdevices)")
     return prefix
 
 
@@ -235,8 +235,8 @@ def windows_path(path: Path, prefix: Path) -> str:
     return "Z:" + str(path).replace("/", "\\")
 
 
-def fae_scene(raw: str, root: Path) -> Path:
-    """Return the resolved scene path when it is an existing .i3d file inside the fae checkout."""
+def bullshift_scene(raw: str, root: Path) -> Path:
+    """Return the resolved scene path when it is an existing .i3d file inside the bullshift checkout."""
     try:
         resolved = Path(raw).expanduser().absolute().resolve(strict=False)
         exists = resolved.is_file()
@@ -247,7 +247,7 @@ def fae_scene(raw: str, root: Path) -> Path:
     if not exists:
         raise EditorError("the scene file does not exist")
     if not launch.inside(resolved, root):
-        raise EditorError("the scene lies outside the fae checkout; only fae-owned scenes are opened")
+        raise EditorError("the scene lies outside the bullshift checkout; only bullshift-owned scenes are opened")
     return resolved
 
 
@@ -270,7 +270,7 @@ def _close_after_error(fd: int) -> None:
 
 
 def scene_folder(root: Path) -> int:
-    """Open and return the descriptor for .cache/fae-scenes in the checkout.
+    """Open and return the descriptor for .cache/bullshift-scenes in the checkout.
 
     Require SCENE_FD_CALLS in os.supports_dir_fd and os.stat in os.supports_follow_symlinks before
     opening root (following symlinks to root, refusing on open failure). Use the parent descriptor
@@ -284,7 +284,7 @@ def scene_folder(root: Path) -> int:
     try:
         fd = os.open(root, DIR_OPEN)
     except OSError as exc:
-        raise EditorError(f"cannot open the fae checkout: {pinlib.error_kind(exc)}") from exc
+        raise EditorError(f"cannot open the bullshift checkout: {pinlib.error_kind(exc)}") from exc
     try:
         # Bound: SCENE_DIR holds the two fixed scene folder components.
         for depth, part in enumerate(SCENE_DIR, 1):
@@ -413,7 +413,7 @@ def _open_scene_folder_part(path: Path | str, flags: int, parent_fd: int | None 
 
 
 def scene_folder_identity(root: Path) -> tuple[int, int] | None:
-    """Return the (st_dev, st_ino) pair of .cache/fae-scenes as the checkout path reaches it now.
+    """Return the (st_dev, st_ino) pair of .cache/bullshift-scenes as the checkout path reaches it now.
 
     Follow symlinks to the checkout root as scene_folder does. Open each SCENE_DIR part relative to its
     parent with O_NOFOLLOW. An open error of ENOENT, ENOTDIR, ELOOP or EMLINK gives None. Other open
@@ -457,7 +457,7 @@ def folder_in_place(folder_fd: int, root: Path) -> bool:
 
 
 def cmd_scene(name: str, root: Path) -> dict:
-    """Write a new empty scene into .cache/fae-scenes and return its checkout-relative path and size.
+    """Write a new empty scene into .cache/bullshift-scenes and return its checkout-relative path and size.
 
     The CLI resolves the home folder before calling this function and refuses if resolution fails.
     Invalid names and failures opening or creating the scene folder refuse before writing, though folder
@@ -500,17 +500,17 @@ def steam_libraries(vdf: Path) -> list[Path]:
 
 
 def proton_path(environ: Mapping[str, str], home: Path) -> Path:
-    """Return the Proton folder: FAE_GE_PROTONPATH as an absolute path, else FAE_GE_PROTON in the Steam libraries."""
-    raw = environ.get("FAE_GE_PROTONPATH", "")
+    """Return the Proton folder: BULLSHIFT_GE_PROTONPATH as an absolute path, else BULLSHIFT_GE_PROTON in the Steam libraries."""
+    raw = environ.get("BULLSHIFT_GE_PROTONPATH", "")
     if raw:
         try:
             path = Path(raw).expanduser().absolute()
         except RuntimeError as exc:
-            raise EditorError("FAE_GE_PROTONPATH could not expand its home folder") from exc
+            raise EditorError("BULLSHIFT_GE_PROTONPATH could not expand its home folder") from exc
         if not (path / "proton").is_file():
-            raise EditorError("FAE_GE_PROTONPATH holds no proton script")
+            raise EditorError("BULLSHIFT_GE_PROTONPATH holds no proton script")
         return path
-    name = environ.get("FAE_GE_PROTON", "") or DEFAULT_PROTON
+    name = environ.get("BULLSHIFT_GE_PROTON", "") or DEFAULT_PROTON
     ignored = 0
     for library in steam_libraries(home / ".steam" / "root" / "steamapps" / "libraryfolders.vdf"):
         if not library.is_absolute():
@@ -551,7 +551,7 @@ def installed_state(appdata: Path, pin: dict) -> dict[str, str]:
 
 def _copy(data: bytes, target: Path) -> None:
     """Flush the captured bytes to a temporary file before replacing target."""
-    handle, raw = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".", suffix=".fae-tmp")
+    handle, raw = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".", suffix=".bullshift-tmp")
     temporary = Path(raw)
     try:
         try:
@@ -591,7 +591,7 @@ def _scripts_dir(appdata: Path) -> Path:
 
 
 def cmd_install(appdata: Path, checkout: Path, pin: dict) -> dict:
-    """Verify and capture the pinned poller, then install it and the fae wrapper.
+    """Verify and capture the pinned poller, then install it and the bullshift wrapper.
 
     A failed copy reports how many scripts were already copied.
     """
@@ -894,7 +894,7 @@ def start_plan(environ: Mapping[str, str], root: Path, scene_raw: str, home: Pat
     """Resolve every path the unit needs; refuse before anything starts."""
     appdata = appdata_from_env(environ)
     prefix = wine_prefix(appdata)
-    scene = fae_scene(scene_raw, root)
+    scene = bullshift_scene(scene_raw, root)
     umu, env = shutil.which("umu-run"), shutil.which("env")
     if umu is None:
         raise EditorError("umu-run is not on PATH")
@@ -1090,10 +1090,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     """Parse the scene, install, start, stop and status commands; exit 2 on a usage error."""
     parser = _ValueFreeArgumentParser(prog="editor.py", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    scene = sub.add_parser("scene", help="write an empty scene skeleton into .cache/fae-scenes/")
+    scene = sub.add_parser("scene", help="write an empty scene skeleton into .cache/bullshift-scenes/")
     scene.add_argument("--new", required=True, metavar="NAME", help="1-64 of A-Z a-z 0-9 _ -, optional .i3d")
     sub.add_parser("install", help="copy the pinned poller and the autoload wrapper into AppData/scripts")
-    start = sub.add_parser("start", help="start the editor unit with a fae-owned scene")
+    start = sub.add_parser("start", help="start the editor unit with a bullshift-owned scene")
     start.add_argument("--scene", required=True, help=".i3d file inside this checkout")
     start.add_argument("--restart", action="store_true", help="stop a running editor unit first")
     start.add_argument("--wait", type=_wait_seconds, default=DEFAULT_WAIT, help="seconds to wait for the armed poller")

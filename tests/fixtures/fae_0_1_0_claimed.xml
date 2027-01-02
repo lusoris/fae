@@ -1,0 +1,8 @@
+﻿<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<faeJobBoard jobCount="3" retiredCount="0" checksum="727859671" formatVersion="1">
+    <jobs>
+        <job id="job-1" source="Farm silo" destination="Bakery" cargo="Wheat" quantity="18000" state="finished" claimant="player" claimEpoch="1" loaded="0" delivered="0" custodyEpoch="0"/>
+        <job id="job-2" source="Farm silo" destination="Mill" cargo="Barley" quantity="50005" state="active" claimant="player" claimEpoch="1" loaded="0" delivered="0" custodyEpoch="0"/>
+        <job id="job-3" source="Barn" destination="Bakery" cargo="Oat" quantity="900" state="open" claimEpoch="0" loaded="0" delivered="0" custodyEpoch="0"/>
+    </jobs>
+</faeJobBoard>

@@ -92,8 +92,8 @@
           "name": "Run tests",
           "if": "github.event.pull_request.draft != true",
           "env": {
-            "FAE_LUA_REQUIRED": "1",
-            "FAE_SCOPE_BASE": "${{ github.base_ref || github.event.merge_group.base_ref }}"
+            "BULLSHIFT_LUA_REQUIRED": "1",
+            "BULLSHIFT_SCOPE_BASE": "${{ github.base_ref || github.event.merge_group.base_ref }}"
           },
           "run": "make test"
         }

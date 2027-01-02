@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Specification of lua/fae/JobLifecycle.lua, run outside the game.
+--- Specification of lua/bullshift/JobLifecycle.lua, run outside the game.
 -- usage: lua5.1 job_lifecycle_spec.lua <path to JobLifecycle.lua>
 -- Uses tests/lua/spec_harness.lua beside it: one FAIL line per failed case, then "ok <n>" or
 -- "failed <k> of <n>"; exit 1 on any failure.
@@ -787,7 +787,7 @@ case("recordCustody refuses two maximum integers without changing the job", func
 end)
 
 case("loading defines the global the game's source() relies on", function()
-    expectEqual(FaeJobLifecycle, Jobs, "global")
+    expectEqual(BullShiftJobLifecycle, Jobs, "global")
 end)
 
 Spec.run()

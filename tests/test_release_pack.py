@@ -14,8 +14,8 @@ sibling staging directory cleanup and retry after an injected hashing failure,
 dirty-tree refusals (including status.showUntrackedFiles=no with an untracked file),
 non-empty or non-directory --out refusals, 64/65-character and bare-'v' tag boundaries,
 enforced Git config isolation barriers, and MAX_ARGV bounds with syntactically valid
-arguments. The fixture carries a minimal mod/ and lua/fae tree with modDesc version 1.2.3.0
-for FS25_FAE.zip, so tag runs that also pass mod_desc.py use 1.2.3 with an optional suffix. pack.py
+arguments. The fixture carries a minimal mod/ and lua/bullshift tree with modDesc version 1.2.3.0
+for FS25_BullShift.zip, so tag runs that also pass mod_desc.py use 1.2.3 with an optional suffix. pack.py
 packs other valid tag names too; mod_desc.py refuses those zips by its version comparison, and
 their VERSION is checked through resolve_version.
 """
@@ -62,9 +62,9 @@ GIT_COMMIT_IDENTITY = (
 MOD_FIXTURE = {
     "mod/modDesc.xml": (
         b'<modDesc><version>1.2.3.0</version><extraSourceFiles>'
-        b'<sourceFile filename="lua/fae/Main.lua"/></extraSourceFiles></modDesc>\n'
+        b'<sourceFile filename="lua/bullshift/Main.lua"/></extraSourceFiles></modDesc>\n'
     ),
-    "lua/fae/Main.lua": b"return {}\n",
+    "lua/bullshift/Main.lua": b"return {}\n",
     "LICENSES/EUPL-1.2.txt": b"licence text\n",
 }
 SAMPLE_MANIFEST = b'{\n  "files": [\n    {"path": "README.md", "bytes": 12}\n  ]\n}\n'
@@ -159,7 +159,7 @@ class ReleasePackTests(unittest.TestCase):
         self.repo = self.base / "repo"
         self.repo.mkdir()
         run_git(self.repo, "init", "-q", "--template=")
-        (self.repo / "README.md").write_text("fae fixture\n", encoding="utf-8", newline="\n")
+        (self.repo / "README.md").write_text("bullshift fixture\n", encoding="utf-8", newline="\n")
         (self.repo / "lua").mkdir()
         (self.repo / "lua" / "init.lua").write_text("return {}\n", encoding="utf-8", newline="\n")
         for rel, data in MOD_FIXTURE.items():  # bound: three fixture files
@@ -197,7 +197,7 @@ class ReleasePackTests(unittest.TestCase):
         packed = self.run_pack_cli(out_dir, ref_name=ref_name)
         self.assertEqual(packed.returncode, 0, packed.stderr)
         result = subprocess.run(
-            [sys.executable, "-I", str(PACK_SCRIPT.parent / "mod_desc.py"), str(out_dir / "FS25_FAE.zip")],
+            [sys.executable, "-I", str(PACK_SCRIPT.parent / "mod_desc.py"), str(out_dir / "FS25_BullShift.zip")],
             env={**FIXTURE_ENV, "GITHUB_REF_NAME": ref_name},
             capture_output=True,
             text=True,
@@ -224,8 +224,8 @@ class ReleasePackTests(unittest.TestCase):
         self.assertFalse(out_dir.exists(), f"refused run created {out_dir}")
 
     def verify_archive_members(self, tarball_path: Path, expected_version: str) -> None:
-        """Verify every archive member sits under fae-<expected_version>/ and matches committed bytes."""
-        prefix_root = f"fae-{expected_version}"
+        """Verify every archive member sits under bullshift-<expected_version>/ and matches committed bytes."""
+        prefix_root = f"bullshift-{expected_version}"
         prefix_slash = f"{prefix_root}/"
         with tarfile.open(tarball_path, mode="r:gz") as archive:
             members = archive.getmembers()
@@ -249,7 +249,7 @@ class ReleasePackTests(unittest.TestCase):
         self.assertEqual(
             seen_files,
             {
-                "README.md": b"fae fixture\n",
+                "README.md": b"bullshift fixture\n",
                 "lua/init.lua": b"return {}\n",
                 "handoff/MANIFEST.json": SAMPLE_MANIFEST,
                 **MOD_FIXTURE,
@@ -258,8 +258,8 @@ class ReleasePackTests(unittest.TestCase):
 
     def verify_packed_dir(self, out_dir: Path, expected_version: str) -> tuple[bytes, bytes]:
         """Verify SHA256SUMS, handoff-MANIFEST.json, gzip mtime=0, and archive member prefixes."""
-        tarball_name = f"fae-{expected_version}.tar.gz"
-        expected_files = sorted(("SHA256SUMS", tarball_name, "handoff-MANIFEST.json", "FS25_FAE.zip"))
+        tarball_name = f"bullshift-{expected_version}.tar.gz"
+        expected_files = sorted(("SHA256SUMS", tarball_name, "handoff-MANIFEST.json", "FS25_BullShift.zip"))
         actual_files = sorted(entry.name for entry in out_dir.iterdir())
         self.assertEqual(actual_files, expected_files)
 
@@ -287,7 +287,7 @@ class ReleasePackTests(unittest.TestCase):
             listed_names.append(filename)
             actual_digest = hashlib.sha256((out_dir / filename).read_bytes()).hexdigest()
             self.assertEqual(digest, actual_digest, filename)
-        self.assertEqual(listed_names, sorted((tarball_name, "handoff-MANIFEST.json", "FS25_FAE.zip")))
+        self.assertEqual(listed_names, sorted((tarball_name, "handoff-MANIFEST.json", "FS25_BullShift.zip")))
         self.verify_archive_members(out_dir / tarball_name, expected_version)
         return tarball_bytes, checksums_raw
 

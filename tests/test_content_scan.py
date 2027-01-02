@@ -620,12 +620,13 @@ class NegativeTests(unittest.TestCase):
     def test_error_message_is_masked(self) -> None:
         """An exit-2 message naming a path prints the matches in that path masked, never in full."""
         name = "bob" + "@" + "exa" + "mple.org"
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(prefix="mple-") as tmp:
             code, stdout, stderr = run_main(["--tree", str(pathlib.Path(tmp, name))])
         self.assertEqual(code, 2)
         self.assertIn("content_scan:", stderr)
         self.assertIn("bob…(len 15)", stderr)
-        self.assertNotIn("mple", stdout + stderr)
+        # The temporary parent may itself contain a substring of the masked name.
+        self.assertNotIn("mple", (stdout + stderr).replace(tmp, ""))
 
     @unittest.skipUnless(hasattr(signal, "setitimer"), "--extra needs POSIX setitimer")
     def test_error_naming_a_quoted_name_is_masked(self) -> None:

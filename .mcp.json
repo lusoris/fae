@@ -16,8 +16,8 @@
         "tools/ge_mcp/launch.py"
       ],
       "env": {
-        "FAE_GE_APPDATA": "${FAE_GE_APPDATA:-}",
-        "FAE_GE_GAME_DIR": "${FAE_GE_GAME_DIR:-}"
+        "BULLSHIFT_GE_APPDATA": "${BULLSHIFT_GE_APPDATA:-}",
+        "BULLSHIFT_GE_GAME_DIR": "${BULLSHIFT_GE_GAME_DIR:-}"
       }
     }
   }

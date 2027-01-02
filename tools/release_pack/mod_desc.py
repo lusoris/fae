@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Check modDesc.xml inside a packed mod zip: ``python3 -I tools/release_pack/mod_desc.py <FS25_FAE.zip>``.
+"""Check modDesc.xml inside a packed mod zip: ``python3 -I tools/release_pack/mod_desc.py <FS25_BullShift.zip>``.
 
 This is apart from mod_zip.py so that the XML dependency stays out of the job that signs the release:
 .github/workflows/release-build.yml runs it in a job that holds contents: read only.
@@ -11,7 +11,7 @@ that exceeds 1 MiB, is not well-formed UTF-8 XML, or contains a DOCTYPE or ENTIT
 text scan and again by the parser); a ``version`` that is not four numeric parts, or, when ``GITHUB_REF_NAME``
 is set, whose first three parts differ from the tag version pack.py resolves from it (cut before its first
 ``-`` or ``+``, so pre-release and build suffixes are ignored); a ``sourceFile`` or ``iconFilename`` name the
-zip does not hold; a ``lua/fae/`` ``.lua`` entry that no ``sourceFile`` names.
+zip does not hold; a ``lua/bullshift/`` ``.lua`` entry that no ``sourceFile`` names.
 
 Exit 0 with one line on success; exit 2 with one ``release-pack: <reason>`` line on stderr on refusal.
 ``modDesc.xml`` is parsed by defusedxml (pinned in .config/release/requirements.txt); without it the import of
@@ -110,7 +110,7 @@ def _check_version(root: _Element, tag_version: str | None) -> None:
 
 
 def _check_references(root: _Element, names: frozenset[str]) -> None:
-    """Require every named file to be a zip entry and every lua/fae .lua entry to be a sourceFile."""
+    """Require every named file to be a zip entry and every lua/bullshift .lua entry to be a sourceFile."""
     sources = [node.get("filename", "") for node in root.findall("extraSourceFiles/sourceFile")]
     icons = [node.text or "" for node in root.findall("iconFilename")]
     for name in [*sources, *icons]:  # bound: elements of a document of at most MAX_XML_BYTES

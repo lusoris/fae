@@ -5,11 +5,11 @@
 Validates the working-tree `.config/scope-owners.txt` against `git ls-files -z`, `.gitattributes`
 LF rules and the required `.config/scope-owners.txt` self row with `scopes` among its scopes,
 parses Conventional Commit subjects `type(scope[,scope...])[!]: text` with `fullmatch`, resolves
-the target branch ref (`refs/remotes/origin/<branch>` from `FAE_SCOPE_BASE`, stripping one leading
+the target branch ref (`refs/remotes/origin/<branch>` from `BULLSHIFT_SCOPE_BASE`, stripping one leading
 `refs/heads/` and raising `ValueError` on malformed names, or `refs/remotes/origin/main` when unset
 or empty) and `HEAD` once and peels those OIDs to commits (skipping the live check when
-`FAE_SCOPE_BASE` is unset or empty and a ref is absent, raising `MissingRefError` without skipping
-when `FAE_SCOPE_BASE` names a branch and a ref is absent, and raising `CalledProcessError` when a
+`BULLSHIFT_SCOPE_BASE` is unset or empty and a ref is absent, raising `MissingRefError` without skipping
+when `BULLSHIFT_SCOPE_BASE` names a branch and a ref is absent, and raising `CalledProcessError` when a
 present or dangling symbolic ref, including an unborn `HEAD`, fails to peel to a commit), collects
 first-parent non-merge UTF-8 subjects (`git log --first-parent --no-merges --no-notes`
 `--encoding=UTF-8 --format=%s`), `os.fsdecode` `--no-renames` diff paths and
@@ -59,7 +59,7 @@ SELF_OWNER_SCOPE = "scopes"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "scope_owners"
 OWNERS_SNAPSHOT_PATH = FIXTURES_DIR / "owners-snapshot.txt"
 DEFAULT_BASE_REF = "refs/remotes/origin/main"
-SCOPE_BASE_ENV = "FAE_SCOPE_BASE"
+SCOPE_BASE_ENV = "BULLSHIFT_SCOPE_BASE"
 HEADS_REF_PREFIX = "refs/heads/"
 ORIGIN_REF_PREFIX = "refs/remotes/origin/"
 
@@ -916,11 +916,11 @@ def live_scope_faults(
 
 
 def target_base_ref(value: str | None) -> str:
-    """Resolve `FAE_SCOPE_BASE` `value` into `refs/remotes/origin/<branch>`, returning a Git ref string.
+    """Resolve `BULLSHIFT_SCOPE_BASE` `value` into `refs/remotes/origin/<branch>`, returning a Git ref string.
 
     Returns `DEFAULT_BASE_REF` when `value` is `None` or `""`. Otherwise removes one leading
     `refs/heads/` prefix if present and returns `refs/remotes/origin/<name>`. Raises `ValueError`
-    naming `FAE_SCOPE_BASE` and `value` when `<name>` does not fullmatch
+    naming `BULLSHIFT_SCOPE_BASE` and `value` when `<name>` does not fullmatch
     `[A-Za-z0-9][A-Za-z0-9._/-]*`, contains `..`, `//`, `/.` or `.lock/`, or ends with `/`, `.`
     or `.lock`.
     """
@@ -944,7 +944,7 @@ def configured_scope_faults(
     cwd: pathlib.Path,
     value: str | None,
 ) -> list[str]:
-    """Return scope faults for `cwd` against `FAE_SCOPE_BASE` `value`, or default `live_scope_faults` when unset.
+    """Return scope faults for `cwd` against `BULLSHIFT_SCOPE_BASE` `value`, or default `live_scope_faults` when unset.
 
     Calls `live_scope_faults(case, cwd)` (skipping `case` when `DEFAULT_BASE_REF` or `HEAD` is
     absent) when `value` is `None` or `""`. Otherwise calls `branch_scope_faults` with
@@ -1581,7 +1581,7 @@ class SubjectAndPureCheckTests(unittest.TestCase):
 
 
 class TempRepositoryTests(unittest.TestCase):
-    """Hermetic temporary Git repository tests for `collect_branch`, `live_scope_faults` and `FAE_SCOPE_BASE`."""
+    """Hermetic temporary Git repository tests for `collect_branch`, `live_scope_faults` and `BULLSHIFT_SCOPE_BASE`."""
 
     def setUp(self) -> None:
         """Seed an isolated Git repository with `seed_owner_map_text()` and owned files under `READ_DEADLINE_S`."""
@@ -2116,7 +2116,7 @@ class TempRepositoryTests(unittest.TestCase):
         self.assertEqual(configured_scope_faults(self, self.repo, "refs/heads/lts-1"), expected_head_fault)
 
     def test_configured_scope_base_missing_target_raises_without_skipping(self) -> None:
-        """Return None after checking absent `FAE_SCOPE_BASE` raises `MissingRefError`; raises AssertionError."""
+        """Return None after checking absent `BULLSHIFT_SCOPE_BASE` raises `MissingRefError`; raises AssertionError."""
         # bound: two missing target branch spellings.
         for missing_value in ("lts-1", "refs/heads/lts-1"):
             with self.subTest(value=missing_value):

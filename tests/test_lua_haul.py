@@ -6,7 +6,7 @@ import unittest
 
 import lua_spec
 
-SOURCE = lua_spec.ROOT / "lua" / "fae"
+SOURCE = lua_spec.ROOT / "lua" / "bullshift"
 HAUL = SOURCE / "Haul.lua"
 
 # Defect, unique source text, replacement, case that must fail.
@@ -78,9 +78,9 @@ DEFECTS = (
      "turning immediately returns cargo to the source"),
     ("dispute accepted", 'entry.state == "mismatch"', "false",
      "stock disagreement stays disputed"),
-    ("refusal silent", 'haul.notice = "fae_haul_refused"', "haul.notice = nil",
+    ("refusal silent", 'haul.notice = "bullshift_haul_refused"', "haul.notice = nil",
      "refused unload logs once and rebases"),
-    ("board refusal silent", 'pcall(haul.log, "FAE: board refused "', 'pcall(print, "FAE: board refused "',
+    ("board refusal silent", 'pcall(haul.log, "BullShift: board refused "', 'pcall(print, "BullShift: board refused "',
      "board refusal retains the ledger and logs the reason"),
     ("finish missing", "return Board.finish(board, job.id, entry.claimant, entry.epoch)", "return true",
      "two trips accumulate deliveries"),

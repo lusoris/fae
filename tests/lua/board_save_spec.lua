@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Specification of lua/fae/BoardSave.lua, run outside the game.
+--- Specification of lua/bullshift/BoardSave.lua, run outside the game.
 -- usage: lua5.1 board_save_spec.lua <JobLifecycle.lua> <JobBoard.lua> <Receipts.lua> <BoardSave.lua>
 -- Output and exit status come from tests/lua/spec_harness.lua.
 
@@ -12,19 +12,19 @@ local Save = dofile(arg[4])
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
 local case, expectEqual, expectRefused = Spec.case, Spec.expectEqual, Spec.expectRefused
 
-local VERSION = "faeJobBoard#formatVersion"
-local JOB_COUNT = "faeJobBoard#jobCount"
-local RETIRED_COUNT = "faeJobBoard#retiredCount"
-local CHECKSUM = "faeJobBoard#checksum"
-local REJECTED = "faeJobBoard#rejected"
+local VERSION = "bullshiftJobBoard#formatVersion"
+local JOB_COUNT = "bullshiftJobBoard#jobCount"
+local RETIRED_COUNT = "bullshiftJobBoard#retiredCount"
+local CHECKSUM = "bullshiftJobBoard#checksum"
+local REJECTED = "bullshiftJobBoard#rejected"
 local DIFFERS = "the checksum of the save differs"
 --- The checksum of one open job from spec("job-1"); a change of the algorithm or of its input changes it.
-local LEGACY_PINNED, PINNED = 1185093805, 91344316
-local RECEIPT_COUNT = "faeJobBoard#receiptCount"
-local SCOPE = "faeJobBoard#receiptScope"
-local FIRST = "faeJobBoard.receipts.receipt(0)#"
-local SECOND = "faeJobBoard.receipts.receipt(1)#"
-local EMPTY = assert(Receipts.new("fae"))
+local LEGACY_PINNED, FAE_PINNED, PINNED = 1185093805, 91344316, 11925673
+local RECEIPT_COUNT = "bullshiftJobBoard#receiptCount"
+local SCOPE = "bullshiftJobBoard#receiptScope"
+local FIRST = "bullshiftJobBoard.receipts.receipt(0)#"
+local SECOND = "bullshiftJobBoard.receipts.receipt(1)#"
+local EMPTY = assert(Receipts.new("bullshift"))
 
 --- Return an in-memory adapter that keeps strings and integers apart and logs every write and read path.
 local function memory()
@@ -125,9 +125,9 @@ local function expectDamaged(fragment, change)
 end
 
 case("the constants name the root and version 2", function()
-    expectEqual(Save.ROOT, "faeJobBoard", "root")
+    expectEqual(Save.ROOT, "bullshiftJobBoard", "root")
     expectEqual(Save.FORMAT_VERSION, 2, "version")
-    expectEqual(FaeBoardSave, Save, "global")
+    expectEqual(BullShiftBoardSave, Save, "global")
 end)
 
 case("an empty board writes and reads back as an empty board", function()
@@ -142,11 +142,11 @@ end)
 
 case("the layout indexes jobs and retired ids from 0 and leaves nil fields out", function()
     local xml = saved(mixedBoard())
-    expectEqual(xml.strings["faeJobBoard.jobs.job(0)#id"], "open", "first job")
-    expectEqual(xml.strings["faeJobBoard.jobs.job(5)#id"], "finished", "last job")
-    expectEqual(xml.strings["faeJobBoard.jobs.job(6)#id"], nil, "past the last job")
-    expectEqual(xml.strings["faeJobBoard.jobs.job(0)#claimant"], nil, "nil field")
-    expectEqual(xml.strings["faeJobBoard.retired.id(0)#value"], "gone", "retired id")
+    expectEqual(xml.strings["bullshiftJobBoard.jobs.job(0)#id"], "open", "first job")
+    expectEqual(xml.strings["bullshiftJobBoard.jobs.job(5)#id"], "finished", "last job")
+    expectEqual(xml.strings["bullshiftJobBoard.jobs.job(6)#id"], nil, "past the last job")
+    expectEqual(xml.strings["bullshiftJobBoard.jobs.job(0)#claimant"], nil, "nil field")
+    expectEqual(xml.strings["bullshiftJobBoard.retired.id(0)#value"], "gone", "retired id")
 end)
 
 case("a job in every state and the retired ids survive the round trip", function()
@@ -167,7 +167,7 @@ case("custody amounts and numbers keep every digit", function()
     expectEqual(custody.delivered, 1 / 3, "delivered")
     expectEqual(assert(Board.get(restored, "third")).quantity, 2 / 3, "quantity")
     local xml = saved(board)
-    expectEqual(xml.strings["faeJobBoard.jobs.job(4)#loaded"], "0.10000000000000001", "number text")
+    expectEqual(xml.strings["bullshiftJobBoard.jobs.job(4)#loaded"], "0.10000000000000001", "number text")
 end)
 
 case("text with quotes, markup characters and non-ASCII letters passes through unchanged", function()
@@ -175,7 +175,7 @@ case("text with quotes, markup characters and non-ASCII letters passes through u
     local board = boardWith({ id })
     assert(Board.claim(board, id, id))
     local xml = saved(board)
-    expectEqual(xml.strings["faeJobBoard.jobs.job(0)#claimant"], id, "written text")
+    expectEqual(xml.strings["bullshiftJobBoard.jobs.job(0)#claimant"], id, "written text")
     expectEqual(assert(Board.get(assert(Save.read(xml)), id)).claimant, id, "read text")
 end)
 
@@ -268,11 +268,11 @@ end)
 case("read refuses a number text that is no finite number and names job and field", function()
     for _, text in ipairs({ "", "abc", "1,5", "inf", "-inf", "nan", "1e999" }) do -- bound: seven texts
         expectDamaged("job 1 field quantity is no finite number", function(xml)
-            xml.strings["faeJobBoard.jobs.job(0)#quantity"] = text
+            xml.strings["bullshiftJobBoard.jobs.job(0)#quantity"] = text
         end)
     end
     expectDamaged("job 1 field custodyEpoch is no finite number", function(xml)
-        xml.strings["faeJobBoard.jobs.job(0)#custodyEpoch"] = "x"
+        xml.strings["bullshiftJobBoard.jobs.job(0)#custodyEpoch"] = "x"
     end)
 end)
 
@@ -281,22 +281,22 @@ case("read refuses a missing retired id", function()
 end)
 
 case("read passes on what JobBoard.fromRecords refuses", function()
-    expectDamaged("record 1: job field id", function(xml) xml.strings["faeJobBoard.jobs.job(0)#id"] = nil end)
+    expectDamaged("record 1: job field id", function(xml) xml.strings["bullshiftJobBoard.jobs.job(0)#id"] = nil end)
     expectDamaged("record 2: job field id", function(xml) xml.ints[JOB_COUNT] = 2 end)
     expectDamaged("record 1: job state lost is unknown", function(xml)
-        xml.strings["faeJobBoard.jobs.job(0)#state"] = "lost"
+        xml.strings["bullshiftJobBoard.jobs.job(0)#state"] = "lost"
     end)
     expectDamaged("record 1: job job-1 was removed", function(xml)
         xml.ints[RETIRED_COUNT] = 1
-        xml.strings["faeJobBoard.retired.id(0)#value"] = "job-1"
+        xml.strings["bullshiftJobBoard.retired.id(0)#value"] = "job-1"
     end)
     expectDamaged("retired id old repeats", function(xml)
         xml.ints[RETIRED_COUNT] = 2
-        xml.strings["faeJobBoard.retired.id(0)#value"] = "old"
-        xml.strings["faeJobBoard.retired.id(1)#value"] = "old"
+        xml.strings["bullshiftJobBoard.retired.id(0)#value"] = "old"
+        xml.strings["bullshiftJobBoard.retired.id(1)#value"] = "old"
     end)
     local xml = saved(boardWith({ "job-1", "job-2" }))
-    xml.strings["faeJobBoard.jobs.job(1)#id"] = "job-1"
+    xml.strings["bullshiftJobBoard.jobs.job(1)#id"] = "job-1"
     expectRefused("record 2 repeats job id job-1", Save.read(xml))
 end)
 
@@ -337,17 +337,17 @@ end)
 
 --- Changes of a saved mixed board that JobBoard still accepts: name and change.
 local CHANGED = {
-    { "string field", function(xml) xml.strings["faeJobBoard.jobs.job(0)#cargo"] = "BARLEY" end },
-    { "number field", function(xml) xml.strings["faeJobBoard.jobs.job(0)#quantity"] = "18000.000000000004" end },
-    { "carrier", function(xml) xml.strings["faeJobBoard.jobs.job(4)#carrier"] = "trailer-9" end },
+    { "string field", function(xml) xml.strings["bullshiftJobBoard.jobs.job(0)#cargo"] = "BARLEY" end },
+    { "number field", function(xml) xml.strings["bullshiftJobBoard.jobs.job(0)#quantity"] = "18000.000000000004" end },
+    { "carrier", function(xml) xml.strings["bullshiftJobBoard.jobs.job(4)#carrier"] = "trailer-9" end },
     { "dropped optional field", function(xml)
-        xml.strings["faeJobBoard.jobs.job(2)#releaseReason"] = nil
-        xml.strings["faeJobBoard.jobs.job(2)#claimEpoch"] = "0"
+        xml.strings["bullshiftJobBoard.jobs.job(2)#releaseReason"] = nil
+        xml.strings["bullshiftJobBoard.jobs.job(2)#claimEpoch"] = "0"
     end },
     { "one job less", function(xml) xml.ints[JOB_COUNT] = 5 end },
     { "no jobs", function(xml) xml.ints[JOB_COUNT] = 0 end },
     { "one retired id less", function(xml) xml.ints[RETIRED_COUNT] = 0 end },
-    { "changed retired id", function(xml) xml.strings["faeJobBoard.retired.id(0)#value"] = "went" end },
+    { "changed retired id", function(xml) xml.strings["bullshiftJobBoard.retired.id(0)#value"] = "went" end },
 }
 
 case("read refuses a saved board with a changed or a dropped value", function()
@@ -362,14 +362,14 @@ end)
 
 case("read refuses a save that lost one optional field", function()
     local xml = saved(mixedBoard())
-    xml.strings["faeJobBoard.jobs.job(4)#carrier"] = nil
+    xml.strings["bullshiftJobBoard.jobs.job(4)#carrier"] = nil
     expectRefused("record 5: job carrier must be a non-empty string", Save.read(xml))
 end)
 
 case("read refuses a character moved between neighbouring fields", function()
     expectDamaged(DIFFERS, function(xml)
-        xml.strings["faeJobBoard.jobs.job(0)#source"] = "silo-nort"
-        xml.strings["faeJobBoard.jobs.job(0)#destination"] = "hmill-east"
+        xml.strings["bullshiftJobBoard.jobs.job(0)#source"] = "silo-nort"
+        xml.strings["bullshiftJobBoard.jobs.job(0)#destination"] = "hmill-east"
     end)
 end)
 
@@ -533,6 +533,80 @@ local function mixedLedger(scope, claimant)
     return ledger
 end
 
+--- Move the paths of a complete document to another root without recomputing the checksum.
+local function underRoot(xml, root)
+    local other = memory()
+    for path, value in pairs(xml.ints) do -- bound: integer attributes of one board
+        other.ints[root .. path:sub(#Save.ROOT + 1)] = value
+    end
+    for path, value in pairs(xml.strings) do -- bound: string attributes of one board
+        other.strings[root .. path:sub(#Save.ROOT + 1)] = value
+    end
+    return other
+end
+
+--- Only the named root may supply attributes, even when the document holds a valid board elsewhere.
+case("read accepts only the two board roots and defaults to BullShift", function()
+    local xml = saved(mixedBoard())
+    local old = underRoot(xml, "faeJobBoard")
+    assert(Save.read(old, "faeJobBoard"))
+    assert(Save.read(xml, "bullshiftJobBoard"))
+    expectRefused("no format version", Save.read(old))
+    expectRefused("no format version", Save.read(xml, "faeJobBoard"))
+    for _, root in ipairs({ "otherBoard", "", false, 1, {} }) do -- bound: five invalid roots
+        local wrong = underRoot(xml, tostring(root))
+        expectRefused("root", Save.read(wrong, root))
+        expectEqual(#wrong.reads, 0, "unknown root lookups")
+    end
+    old.ints["faeJobBoard#formatVersion"] = 3
+    expectEqual(Save.otherFormat(old, "faeJobBoard"), true, "old format 3")
+    expectEqual(Save.otherFormat(old), false, "absent new version")
+    expectRefused("format version 3", Save.read(old, "faeJobBoard"))
+end)
+
+--- Replay the original receipts and compare both the old checksum and the independently saved new scope.
+case("old scope upgrades only after validating the original board and receipts", function()
+    local board, ledger = mixedBoard(), mixedLedger("fae")
+    local original = saved(board, ledger)
+    original.ints[REJECTED] = 0
+    local xml = underRoot(original, "faeJobBoard")
+    local restored, imported, checksum, rejected = Save.read(xml, "faeJobBoard")
+    assert(restored, imported)
+    expectEqual(checksum, original.ints[CHECKSUM], "original checksum")
+    expectEqual(rejected, 0, "old mark")
+    local current = mixedLedger("bullshift")
+    assert(Save.matches(board, restored, current, imported))
+    local written = saved(restored, imported)
+    expectEqual(written.strings[SCOPE], "bullshift", "new scope")
+    expectEqual(written.ints[CHECKSUM], saved(board, current).ints[CHECKSUM], "new checksum")
+    local again, replay = Save.read(written)
+    assert(Save.matches(board, again, current, replay))
+    local same, unchanged = Save.read(original)
+    assert(Save.matches(board, same, ledger, unchanged))
+    local farm, other = Save.read(underRoot(saved(board, mixedLedger()), "faeJobBoard"), "faeJobBoard")
+    assert(Save.matches(board, farm, mixedLedger(), other))
+    xml.strings["faeJobBoard#receiptScope"] = "bullshift"
+    expectRefused(DIFFERS, Save.read(xml, "faeJobBoard"))
+    xml.strings["faeJobBoard#receiptScope"] = "fae"
+    xml.strings["faeJobBoard.receipts.receipt(0)#quantity"] = "1"
+    expectRefused("disagrees", Save.read(xml, "faeJobBoard"))
+end)
+
+--- Force just the second replay to fail so an unavailable migrated ledger cannot look like success.
+case("a failed scope change refuses the whole import", function()
+    local old = underRoot(saved(mixedBoard(), mixedLedger("fae")), "faeJobBoard")
+    local replay = Receipts.fromRecords
+    --- Allow the original ledger to validate, then refuse the new scope.
+    Receipts.fromRecords = function(records, scope)
+        if scope == "bullshift" then return nil, "new ledger refused" end
+        return replay(records, scope)
+    end
+    local ok, board, reason = pcall(Save.read, old, "faeJobBoard")
+    Receipts.fromRecords = replay
+    assert(ok, board)
+    expectRefused("new ledger refused", board, reason)
+end)
+
 case("version 2 preserves ordered receipt measurements and derived fields", function()
     local ledger = mixedLedger()
     local xml = saved(Board.new(), ledger)
@@ -544,7 +618,7 @@ case("version 2 preserves ordered receipt measurements and derived fields", func
     expectEqual(xml.strings[FIRST .. "state"], "verified", "load")
     expectEqual(xml.strings[SECOND .. "state"], "observed", "unload")
     expectEqual(xml.strings[SECOND .. "placeBefore"], nil, "optional reading")
-    expectEqual(xml.strings["faeJobBoard.receipts.receipt(2)#state"], "mismatch", "giveBack")
+    expectEqual(xml.strings["bullshiftJobBoard.receipts.receipt(2)#state"], "mismatch", "giveBack")
     local board, restored = Save.read(xml)
     assert(board, restored)
     expectEqual(assert(Receipts.toRecords(restored)).scope, "farm", "read scope")
@@ -576,7 +650,7 @@ case("write refuses an oversized receipt list before touching the document", fun
         for i = 1, 10001 do -- bound: one above the receipt limit
             entries[i] = {}
         end
-        return { scope = "fae", entries = entries }
+        return { scope = "bullshift", entries = entries }
     end
     local xml = memory()
     local result, reason = Save.write(Board.new(), xml, EMPTY)
@@ -630,6 +704,16 @@ case("checksum covers a changed receipt digit, scope and count", function()
     expectRefused(DIFFERS, Save.read(xml))
     xml.strings[SCOPE], xml.ints[RECEIPT_COUNT] = "farm", 2
     expectRefused(DIFFERS, Save.read(xml))
+end)
+
+case("each receipt scope retains its own version 2 checksum", function()
+    local board = boardWith({ "job-1" })
+    local old = saved(board, assert(Receipts.new("fae")))
+    expectEqual(old.ints[CHECKSUM], FAE_PINNED, "original FAE receipt scope")
+    local current = saved(board)
+    expectEqual(current.ints[CHECKSUM], PINNED, "BullShift receipt scope")
+    current.strings[SCOPE] = "fae"
+    expectRefused(DIFFERS, Save.read(current))
 end)
 
 case("version 1 checks its original checksum and supplies an empty ledger", function()

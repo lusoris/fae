@@ -6,7 +6,7 @@ import unittest
 
 import lua_spec
 
-SOURCE = lua_spec.ROOT / "lua" / "fae"
+SOURCE = lua_spec.ROOT / "lua" / "bullshift"
 HANDOVER = SOURCE / "Handover.lua"
 
 # Defect, unique source text, replacement, case that must fail.

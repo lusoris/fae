@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Specification of lua/fae/BoardView.lua, run outside the game.
+--- Specification of lua/bullshift/BoardView.lua, run outside the game.
 -- usage: lua5.1 board_view_spec.lua <JobLifecycle.lua> <JobBoard.lua> <Receipts.lua> <BoardSave.lua>
 --        <SharedBoard.lua> <BoardView.lua>
 -- Output and exit status come from tests/lua/spec_harness.lua.
@@ -70,9 +70,9 @@ case("the selection stays inside the job count", function()
     local empty = viewWith(0)
     expectEqual(View.move(empty, 1), 1, "no jobs, down")
     expectEqual(View.move(empty, -1), 1, "no jobs, up")
-    expectRefused("fae_reason_no_job", View.act(empty))
-    expectRefused("fae_reason_no_job", View.release(empty))
-    expectRefused("fae_reason_step", View.move(view, 0.5))
+    expectRefused("bullshift_reason_no_job", View.act(empty))
+    expectRefused("bullshift_reason_no_job", View.release(empty))
+    expectRefused("bullshift_reason_step", View.move(view, 0.5))
 end)
 
 case("act takes a job one step per call and refuses a finished one", function()
@@ -83,7 +83,7 @@ case("act takes a job one step per call and refuses a finished one", function()
         expectEqual(job.state, state, "state after act")
     end
     expectEqual(job.claimant, "player", "claimant")
-    expectRefused("fae_reason_finished", View.act(view))
+    expectRefused("bullshift_reason_finished", View.act(view))
 end)
 
 case("act uses the current claim epoch of a job claimed before", function()
@@ -98,15 +98,15 @@ end)
 case("act shows the board's refusal for a job another claimant holds", function()
     local view = viewWith(1)
     assert(Board.claim(view.board, "job-1", "other"))
-    expectRefused("fae_shared_taken", View.act(view))
-    expectRefused("fae_shared_taken", View.release(view))
+    expectRefused("bullshift_shared_taken", View.act(view))
+    expectRefused("bullshift_shared_taken", View.release(view))
     expectEqual(Board.get(view.board, "job-1").state, Jobs.CLAIMED, "state unchanged")
 end)
 
 case("release hands back a claimed or active job and refuses the rest", function()
     local view = viewWith(1)
     local job = Board.get(view.board, "job-1")
-    expectRefused("fae_reason_not_held", View.release(view))
+    expectRefused("bullshift_reason_not_held", View.release(view))
     for steps = 1, 2 do -- bound: claimed, active
         for _ = 1, steps do -- bound: two steps
             assert(View.act(view))
@@ -117,7 +117,7 @@ case("release hands back a claimed or active job and refuses the rest", function
     for _ = 1, 3 do -- bound: three steps to finished
         assert(View.act(view))
     end
-    expectRefused("fae_reason_not_held", View.release(view))
+    expectRefused("bullshift_reason_not_held", View.release(view))
 end)
 
 case("clear removes finished jobs and corrects the selection", function()
@@ -145,7 +145,7 @@ case("the add form asks four fields in order and adds the job", function()
     expectEqual(job.quantity, 12.5, "quantity")
     expectEqual(job.source, "North", "source")
     expectEqual(job.destination, "South", "destination")
-    expectRefused("fae_reason_not_adding", View.field(view))
+    expectRefused("bullshift_reason_not_adding", View.field(view))
     expectEqual(fill(view, "Oat", "7.25"), "added", "decimal point")
     expectEqual(Board.get(view.board, "job-2").quantity, 7.25, "point quantity")
 end)
@@ -153,14 +153,14 @@ end)
 case("a bad quantity or a blank text is refused and the field asked again", function()
     local view = viewWith(0)
     assert(View.startAdd(view))
-    expectRefused("fae_reason_blank", View.answer(view, "   "))
-    expectRefused("fae_reason_blank", View.answer(view, nil))
+    expectRefused("bullshift_reason_blank", View.answer(view, "   "))
+    expectRefused("bullshift_reason_blank", View.answer(view, nil))
     expectEqual(View.field(view), "cargo", "cargo again")
     assert(View.answer(view, "Wheat"))
     local huge = string.rep("9", 400)
     local bad = { "0", "-5", "abc", "1,2,3", "inf", "nan", "1e3", "0x10", huge, ".", "0,0" }
     for _, text in ipairs(bad) do -- bound: texts above
-        expectRefused("fae_reason_quantity", View.answer(view, text))
+        expectRefused("bullshift_reason_quantity", View.answer(view, text))
         expectEqual(View.field(view), "quantity", "quantity again after " .. text)
     end
 end)
@@ -174,7 +174,7 @@ case("ambiguous three-decimal groups are refused while unambiguous decimals pass
         "1000,000", "05,000", "0005.000", "5000,125", "5000.125",
     }
     for _, text in ipairs(ambiguous) do -- bound: thirteen ambiguous texts
-        expectRefused("fae_reason_quantity", View.answer(view, text))
+        expectRefused("bullshift_reason_quantity", View.answer(view, text))
         expectEqual(View.field(view), "quantity", "quantity again after " .. text)
     end
     assert(View.cancelAdd(view))
@@ -194,10 +194,10 @@ end)
 
 case("cancel drops the form", function()
     local view = viewWith(0)
-    expectRefused("fae_reason_not_adding", View.cancelAdd(view))
+    expectRefused("bullshift_reason_not_adding", View.cancelAdd(view))
     assert(View.startAdd(view))
     assert(View.cancelAdd(view))
-    expectRefused("fae_reason_not_adding", View.answer(view, "x"))
+    expectRefused("bullshift_reason_not_adding", View.answer(view, "x"))
 end)
 
 case("a new job id is one above the highest of jobs and retired ids", function()
@@ -231,7 +231,7 @@ case("the largest number is the last job id", function()
     local view = assert(View.new(board))
     expectEqual(fill(view, "a", "1"), "added", "the last number")
     assert(Board.get(board, "job-9007199254740991"), "the largest number")
-    expectRefused("fae_reason_ids_used_up", fill(view, "b", "1"))
+    expectRefused("bullshift_reason_ids_used_up", fill(view, "b", "1"))
 end)
 
 case("a refusal of the board ends the form", function()
@@ -241,8 +241,8 @@ case("a refusal of the board ends the form", function()
     assert(View.answer(view, "1"))
     assert(View.answer(view, "silo"))
     assert(Board.add(view.board, { id = "other", cargo = "a", quantity = 1, source = "b", destination = "c" }))
-    expectRefused("fae_reason_full", View.answer(view, "mill"))
-    expectRefused("fae_reason_not_adding", View.field(view))
+    expectRefused("bullshift_reason_full", View.answer(view, "mill"))
+    expectRefused("bullshift_reason_not_adding", View.field(view))
     expectEqual(#assert(Board.list(view.board)), Board.MAX_JOBS, "jobs")
 end)
 
@@ -250,8 +250,8 @@ case("a full board is refused before the first field is asked", function()
     local room = viewWith(Board.MAX_JOBS - 1)
     expectEqual(fill(room, "a", "1"), "added", "the last free place")
     local full = viewWith(Board.MAX_JOBS)
-    expectRefused("fae_reason_full", View.startAdd(full))
-    expectRefused("fae_reason_not_adding", View.field(full))
+    expectRefused("bullshift_reason_full", View.startAdd(full))
+    expectRefused("bullshift_reason_not_adding", View.field(full))
 end)
 
 --- Return a view of a board with `retired` cleared ids and `finished` finished jobs.
@@ -315,8 +315,8 @@ case("lines show a title, at most twelve jobs around the selection and a hint", 
     local view = viewWith(30)
     local lines = assert(View.lines(view, tr))
     expectEqual(#lines, 14, "title, twelve jobs, hint")
-    expectEqual(lines[1].text, "<fae_title> - 30 <fae_jobs>", "title")
-    expectEqual(lines[14].text, "<fae_hint>", "hint")
+    expectEqual(lines[1].text, "<bullshift_title> - 30 <bullshift_jobs>", "title")
+    expectEqual(lines[14].text, "<bullshift_hint>", "hint")
     expectEqual(lines[2].selected, true, "first selected")
     View.move(view, 19)
     lines = assert(View.lines(view, tr))
@@ -332,9 +332,9 @@ end)
 
 case("title uses singular for one job and plural for zero and two", function()
     local expected = {
-        { 0, "<fae_jobs>" },
-        { 1, "<fae_job>" },
-        { 2, "<fae_jobs>" },
+        { 0, "<bullshift_jobs>" },
+        { 1, "<bullshift_job>" },
+        { 2, "<bullshift_jobs>" },
     }
     for _, row in ipairs(expected) do -- bound: three job counts
         local view = viewWith(row[1])
@@ -342,19 +342,19 @@ case("title uses singular for one job and plural for zero and two", function()
         expectEqual(count, row[1], "count for " .. row[1])
         expectEqual(word, row[2], "word for " .. row[1])
         local title = assert(View.lines(view, tr))[1].text
-        expectEqual(title, "<fae_title> - " .. row[1] .. " " .. row[2], "title for " .. row[1])
+        expectEqual(title, "<bullshift_title> - " .. row[1] .. " " .. row[2], "title for " .. row[1])
     end
-    expectRefused("fae_reason_translate", View.jobCount(viewWith(1), nil))
-    expectRefused("fae_reason_view", View.jobCount({}, tr))
+    expectRefused("bullshift_reason_translate", View.jobCount(viewWith(1), nil))
+    expectRefused("bullshift_reason_view", View.jobCount({}, tr))
 end)
 
 case("a job line shows cargo, quantity, places, state and claimant", function()
     local view = viewWith(1)
     local line = assert(View.lines(view, tr))[2].text
-    expectEqual(line, "> WHEAT1 | 100 | silo -> mill | <fae_state_open> | -", "open line")
+    expectEqual(line, "> WHEAT1 | 100 | silo -> mill | <bullshift_state_open> | -", "open line")
     assert(View.act(view))
     line = assert(View.lines(view, tr))[2].text
-    expectEqual(line, "> WHEAT1 | 100 | silo -> mill | <fae_state_claimed> | <fae_claimant_player>", "claimed line")
+    expectEqual(line, "> WHEAT1 | 100 | silo -> mill | <bullshift_state_claimed> | <bullshift_claimant_player>", "claimed line")
 end)
 
 case("board row and text line translate a helper claimant prefix only", function()
@@ -364,15 +364,15 @@ case("board row and text line translate a helper claimant prefix only", function
     assert(Board.claim(view.board, "job-3", "helper"))
     assert(Board.claim(view.board, "job-4", "player:helper:native"))
     local rows = assert(View.rows(view, tr))
-    expectEqual(rows[1].claimant, "<fae_claimant_helper>", "native helper row")
-    expectEqual(rows[2].claimant, "<fae_claimant_helper>", "other helper row")
+    expectEqual(rows[1].claimant, "<bullshift_claimant_helper>", "native helper row")
+    expectEqual(rows[2].claimant, "<bullshift_claimant_helper>", "other helper row")
     expectEqual(rows[3].claimant, "helper", "bare helper row")
     expectEqual(rows[4].claimant, "player:helper:native", "embedded helper row")
     local lines = assert(View.lines(view, tr))
-    expectEqual(lines[2].text, "> WHEAT1 | 100 | silo -> mill | <fae_state_claimed> | <fae_claimant_helper>",
+    expectEqual(lines[2].text, "> WHEAT1 | 100 | silo -> mill | <bullshift_state_claimed> | <bullshift_claimant_helper>",
         "native helper line")
-    expectEqual(lines[4].text, "  WHEAT3 | 100 | silo -> mill | <fae_state_claimed> | helper", "bare helper line")
-    expectEqual(lines[5].text, "  WHEAT4 | 100 | silo -> mill | <fae_state_claimed> | player:helper:native",
+    expectEqual(lines[4].text, "  WHEAT3 | 100 | silo -> mill | <bullshift_state_claimed> | helper", "bare helper line")
+    expectEqual(lines[5].text, "  WHEAT4 | 100 | silo -> mill | <bullshift_state_claimed> | player:helper:native",
         "embedded helper line")
 end)
 
@@ -381,12 +381,12 @@ case("host claim and own claim in a client view", function()
     assert(Board.claim(view.board, "job-1", "player"))
     assert(Board.claim(view.board, "job-2", "player:1"))
     assert(Board.claim(view.board, "job-3", "helper:native"))
-    expectEqual(assert(View.rows(view, tr))[1].claimant, "<fae_claimant_player>", "local view labels its own claim")
+    expectEqual(assert(View.rows(view, tr))[1].claimant, "<bullshift_claimant_player>", "local view labels its own claim")
     view.send = function() return true end
     local rows = assert(View.rows(view, tr))
     expectEqual(rows[1].claimant, "player", "host claim shown raw on a client")
     expectEqual(rows[2].claimant, "player:1", "own claim shown raw on a client")
-    expectEqual(rows[3].claimant, "<fae_claimant_helper>", "helper still translated on a client")
+    expectEqual(rows[3].claimant, "<bullshift_claimant_helper>", "helper still translated on a client")
 end)
 
 case("rows return all jobs in board order with six string fields", function()
@@ -397,12 +397,12 @@ case("rows return all jobs in board order with six string fields", function()
     expectEqual(first.quantity, "100", "quantity")
     expectEqual(first.source, "silo", "source")
     expectEqual(first.destination, "mill", "destination")
-    expectEqual(first.state, "<fae_state_open>", "open state")
+    expectEqual(first.state, "<bullshift_state_open>", "open state")
     expectEqual(first.claimant, "-", "open claimant")
     assert(View.act(one))
     first = assert(View.rows(one, tr))[1]
-    expectEqual(first.state, "<fae_state_claimed>", "claimed state")
-    expectEqual(first.claimant, "<fae_claimant_player>", "player claimant")
+    expectEqual(first.state, "<bullshift_state_claimed>", "claimed state")
+    expectEqual(first.claimant, "<bullshift_claimant_player>", "player claimant")
     local other = viewWith(1)
     assert(Board.claim(other.board, "job-1", "helper"))
     expectEqual(assert(View.rows(other, tr))[1].claimant, "helper", "other claimant")
@@ -410,7 +410,7 @@ case("rows return all jobs in board order with six string fields", function()
     expectEqual(#forty, 40, "forty rows")
     expectEqual(forty[1].cargo, "WHEAT1", "first of forty")
     expectEqual(forty[40].cargo, "WHEAT40", "last of forty")
-    expectRefused("fae_reason_translate", View.rows(one, nil))
+    expectRefused("bullshift_reason_translate", View.rows(one, nil))
 end)
 
 case("select sets the selection inside the job count and refuses values outside", function()
@@ -422,38 +422,38 @@ case("select sets the selection inside the job count and refuses values outside"
     expectEqual(View.select(view, 2), 2, "back to second")
     local bad = { 0, 4, -1, 1.5, 0 / 0, math.huge, -math.huge, "2", false }
     for _, value in ipairs(bad) do -- bound: nine invalid indices
-        expectRefused("fae_reason_step", View.select(view, value))
+        expectRefused("bullshift_reason_step", View.select(view, value))
         expectEqual(view.selected, 2, "unchanged after " .. tostring(value))
     end
-    expectRefused("fae_reason_step", View.select(view, nil))
+    expectRefused("bullshift_reason_step", View.select(view, nil))
     expectEqual(view.selected, 2, "unchanged after nil")
     local empty = viewWith(0)
-    expectRefused("fae_reason_no_job", View.select(empty, 1))
-    expectRefused("fae_reason_step", View.select(empty, "1"))
+    expectRefused("bullshift_reason_no_job", View.select(empty, 1))
+    expectRefused("bullshift_reason_step", View.select(empty, "1"))
 end)
 
 case("nextStep names the next transition or falls back to next step", function()
-    expectEqual(View.nextStep(viewWith(0), 1), "fae_button_act", "empty")
+    expectEqual(View.nextStep(viewWith(0), 1), "bullshift_button_act", "empty")
     local view = viewWith(2)
-    expectEqual(View.nextStep(view, 1), "fae_button_claim", "open")
-    expectEqual(View.nextStep(view), "fae_button_claim", "selected open")
+    expectEqual(View.nextStep(view, 1), "bullshift_button_claim", "open")
+    expectEqual(View.nextStep(view), "bullshift_button_claim", "selected open")
     assert(View.select(view, 2))
     assert(View.act(view))
-    expectEqual(View.nextStep(view, 2), "fae_button_start", "claimed")
+    expectEqual(View.nextStep(view, 2), "bullshift_button_start", "claimed")
     assert(View.act(view))
-    expectEqual(View.nextStep(view, 2), "fae_button_finish", "active")
+    expectEqual(View.nextStep(view, 2), "bullshift_button_finish", "active")
     assert(View.act(view))
-    expectEqual(View.nextStep(view, 2), "fae_button_act", "finished")
-    expectEqual(View.nextStep(view), "fae_button_act", "selected finished")
-    expectEqual(View.nextStep(view, 0), "fae_button_act", "zero")
-    expectEqual(View.nextStep(view, 9), "fae_button_act", "above count")
-    expectEqual(View.nextStep(view, "bad"), "fae_button_act", "non-numeric index")
+    expectEqual(View.nextStep(view, 2), "bullshift_button_act", "finished")
+    expectEqual(View.nextStep(view), "bullshift_button_act", "selected finished")
+    expectEqual(View.nextStep(view, 0), "bullshift_button_act", "zero")
+    expectEqual(View.nextStep(view, 9), "bullshift_button_act", "above count")
+    expectEqual(View.nextStep(view, "bad"), "bullshift_button_act", "non-numeric index")
 end)
 
 case("the message line translates a key and keeps a refusal text", function()
     local view = viewWith(1)
-    assert(View.say(view, "fae_reason_finished"))
-    expectEqual(string.find(textOf(view), "\n<fae_reason_finished>\n", 1, true) ~= nil, true, "key")
+    assert(View.say(view, "bullshift_reason_finished"))
+    expectEqual(string.find(textOf(view), "\n<bullshift_reason_finished>\n", 1, true) ~= nil, true, "key")
     assert(View.say(view, "job job-1 is held by other"))
     expectEqual(string.find(textOf(view), "\njob job-1 is held by other\n", 1, true) ~= nil, true, "text")
     assert(View.say(view, nil))
@@ -471,9 +471,9 @@ case("every function refuses a wrong value without raising", function()
         end
     end
     local view = viewWith(1)
-    expectRefused("fae_reason_translate", View.lines(view, nil))
+    expectRefused("bullshift_reason_translate", View.lines(view, nil))
     local lines = assert(View.lines(view, function() error("no") end))
-    expectEqual(lines[#lines].text, "fae_hint", "failed translate leaves the key")
+    expectEqual(lines[#lines].text, "bullshift_hint", "failed translate leaves the key")
 end)
 
 case("client actions send one request each and leave the mirror unchanged", function()
@@ -484,7 +484,7 @@ case("client actions send one request each and leave the mirror unchanged", func
         assert(View.act(view))
     end
     local before = assert(Board.fromRecords(Board.toRecords(view.board)))
-    local revision, sent, empty = view.shared.revision, {}, assert(Receipts.new("fae"))
+    local revision, sent, empty = view.shared.revision, {}, assert(Receipts.new("bullshift"))
     view.send = function(request)
         sent[#sent + 1] = table.concat(request, "|")
         return true
@@ -518,7 +518,7 @@ case("a failed send returns its reason and a bad request never leaves the view",
     expectRefused("offline", View.release(view))
     expectRefused("offline", View.clear(view))
     expectRefused("offline", fill(view, "Oat", "2"))
-    expectRefused("fae_shared_bad", fill(view, string.rep("a", 257), "2"))
+    expectRefused("bullshift_shared_bad", fill(view, string.rep("a", 257), "2"))
     expectEqual(calls, 4, "valid submissions")
     expectEqual(view.form, nil, "form closed")
 end)

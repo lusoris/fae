@@ -1,11 +1,11 @@
-# Use the FAE job board
+# Use the BullShift job board
 
 The board is a list of transport jobs you keep by hand in single player. For a
-claimed job, FAE displays route guidance and measures what you load and unload.
+claimed job, BullShift displays route guidance and measures what you load and unload.
 You can also press a key to hand a guided job to the game's own helper.
-FAE never steers your vehicle in guidance, and the board does not pay you.
+BullShift never steers your vehicle in guidance, and the board does not pay you.
 
-See the [roadmap](roadmap.md) for earlier test notes. Checked in FS25 1.26 on
+See the [roadmap](roadmap.md) for earlier test notes. The previous FAE build was checked in FS25 1.26 on
 2026-12-29 in a single-player career: opening the dialog on foot and in a
 vehicle (`Esc` closes), the empty-board line, adding and cancelling an add,
 claiming, starting, finishing, handing back and removing finished jobs, a new
@@ -16,7 +16,7 @@ Xbox pad (simulated) worked all five buttons and the list selection inside the
 dialog. Opening the board with a pad button, a steering wheel, multiplayer, and
 a save the game cannot write have not been checked.
 
-In single-player run 5 on a normal map (FS25 1.26.0.0, 2026-12-30), the turn
+In FAE single-player run 5 on a normal map (FS25 1.26.0.0, 2026-12-30), the turn
 instructions followed the drive. The game's helper unloaded once and stopped
 with looping off. The job was delivered and the vehicle was free again.
 Multiplayer has not been tried yet.
@@ -43,7 +43,7 @@ work but have not been tried in the game:
 | **Back** (`Esc`, menu back) | Close the board dialog |
 | `Left Ctrl + K` (`Helper: hand over or take back the job`) | Give the job to the game's helper or take it back |
 
-If the list changes, FAE tries to keep your job highlighted. If the job
+If the list changes, BullShift tries to keep your job highlighted. If the job
 disappears or the list cannot follow it to its new row, **Claim**, **Start**,
 **Finish**, **Next step** and **Hand back** show `There is no job` and leave the other
 jobs alone. Select a row again or reopen the board to continue. If you use
@@ -57,7 +57,7 @@ hand back, X to add, the left stick button to remove finished jobs and B to go
 back. Opening the board with a bound pad button and using a steering wheel have
 not been tried in the game yet.
 
-If the menu dialog cannot load or open in a game version, FAE logs the fallback
+If the menu dialog cannot load or open in a game version, BullShift logs the fallback
 in `log.txt` and uses the on-screen text board instead: there `Left Ctrl + J`
 toggles the text board open and closed (hiding any yellow on-screen notice and
 clearing any refusal message), with `Left Ctrl + Up / Down` to select,
@@ -120,10 +120,10 @@ fallback text board). Its state changes from `open` to `claimed`, the claimant
 column shows `you`, and the action button caption changes to **Start**.
 
 Close the board with **Back** (or `Left Ctrl + J` on the fallback text board).
-While the board is closed, FAE guides your first `claimed` or `active` job,
+While the board is closed, BullShift guides your first `claimed` or `active` job,
 without ever steering your vehicle:
 
-- When both stations and the cargo match on the map, FAE requests an exclamation
+- When both stations and the cargo match on the map, BullShift requests an exclamation
   mark at the source station and draws two lines on the left of the screen, right of
   the game's key help. The first line shows
   `Pick up at Silo · <distance> · 5000 l left to load`.
@@ -137,27 +137,27 @@ without ever steering your vehicle:
   the bend and skip the `Turn around` warning.
   Turning back on the same two-way road leaves the route unchanged.
   If you drive past the start of the route onto another road segment or
-  take a separate opposite lane, FAE looks for a new route after three
-  seconds off route. If you already face the other way when FAE first
+  take a separate opposite lane, BullShift looks for a new route after three
+  seconds off route. If you already face the other way when BullShift first
   plans on a two-way road, the route starts in the direction you face
   and may turn back later. The warning was seen in the game on 2026-12-30.
-  FAE can skip a short yard road
+  BullShift can skip a short yard road
   and guide you to a nearby main road. It tries up to eight road networks
   near both you and the station, starting with the shortest combined access
-  distance. If no route starts within 25 m, FAE looks up to 250 m away.
+  distance. If no route starts within 25 m, BullShift looks up to 250 m away.
   `Direct` then points to where you can join the road. The map marker stays
-  on the station. FAE checks every 5 seconds and starts road directions
+  on the station. BullShift checks every 5 seconds and starts road directions
   once you are within 25 m of a usable road.
   `Direct` points to the station instead if no route works or if going
   straight there takes no more driving than the two off-road stretches alone.
-  A third line, `No route`, means FAE found roads but could not connect them.
-  FAE uses the largest reported width and the largest reported height of
+  A third line, `No route`, means BullShift found roads but could not connect them.
+  BullShift uses the largest reported width and the largest reported height of
   your vehicle and its attached tools. A trailer can set the width while
   another sets the height. A tool mounted off-centre or folded out can
   reach beyond that single width. This combined size has not been tried
   in the game yet. If no road fits, the `Direct` pointer leads you to the station.
   Drive the last stretch from the road to the station yourself.
-- When a station name or cargo does not match, FAE shows the station name you
+- When a station name or cargo does not match, BullShift shows the station name you
   typed and the reason, such as `Silo: Station not found`,
   `Silo: Several stations match`, or
   `Grain Barge Terminal 02: Wrong cargo for this station` (the source first
@@ -165,24 +165,24 @@ without ever steering your vehicle:
   every 5 seconds. Everything on the board
   still works by hand: you can drive the load yourself and use **Start**,
   **Finish** and **Hand back** on the board.
-- While a guided job is held, FAE checks the map's road splines every 10
+- While a guided job is held, BullShift checks the map's road splines every 10
   seconds, and also checks before planning when you pick up a job again after
-  being idle (`lua/fae/DriveShell.lua`, `lua/fae/RoadImport.lua`; no road reads
+  being idle (`lua/bullshift/DriveShell.lua`, `lua/bullshift/RoadImport.lua`; no road reads
   run while no job is guided). The check includes width and height limits,
   even when the road stays in place. It samples the start, middle and end,
-  so it can miss edits between those points. If FAE detects that a road on
+  so it can miss edits between those points. If BullShift detects that a road on
   your remaining route was removed, moved, closed, split by a new junction
-  or made too narrow or too low for the route, FAE
+  or made too narrow or too low for the route, BullShift
   replans at once on the updated roads (or falls back to `Direct · <degrees>°`
   or `No route` until a passable road returns, without changing your job, phase
-  or counted litres, `lua/fae/JobDrive.lua`). Edits to roads off your remaining
+  or counted litres, `lua/bullshift/JobDrive.lua`). Edits to roads off your remaining
   route leave your current line and remaining distance steady and take effect
   on the next leg or off-route replan; a failed road refresh logs the reason
   once and keeps the current road network. The game exposes no confirmed report
   for dynamic obstacles on a road: driving around one onto another road for 3
-  seconds replans on the newest road network (`lua/fae/Guidance.lua`,
-  `lua/fae/JobDrive.lua`), and a blocked hired helper returns the job to `open`
-  (`lua/fae/AutoShell.lua`). In a game run on 2026-12-30 a road on the route was
+  seconds replans on the newest road network (`lua/bullshift/Guidance.lua`,
+  `lua/bullshift/JobDrive.lua`), and a blocked hired helper returns the job to `open`
+  (`lua/bullshift/AutoShell.lua`). In a game run on 2026-12-30 a road on the route was
   hidden and guidance went on over another road. Driving around an obstacle has
   not been tried in the game yet.
 
@@ -195,9 +195,9 @@ action button caption changes to **Finish**.
 Within 40 metres of the matched source station, the guidance line changes to
 `Load at Silo · <distance> · 5000 l left to load` with
 `Direct · <degrees>°` below it. While you sit in your vehicle within 60 metres
-of the source station, FAE reads the cargo in your vehicle and coupled trailers
+of the source station, BullShift reads the cargo in your vehicle and coupled trailers
 twice a second. When you load more than 1 litre and the reading stays steady
-for 2 seconds (or you drive past 60 metres), FAE records a load receipt. If the
+for 2 seconds (or you drive past 60 metres), BullShift records a load receipt. If the
 job was still `claimed`, that counted load (or a counted unload, after you
 claimed the job again with cargo still aboard) moves it to `active` by itself.
 
@@ -205,12 +205,12 @@ If that happens while the menu still shows **Start**, clicking **Start**
 refreshes the row and shows **Finish**. Only a separate click on **Finish**
 finishes the job manually. This has not been tried in the game yet.
 
-If more than 1.5 seconds pass between readings, FAE starts counting a load,
+If more than 1.5 seconds pass between readings, BullShift starts counting a load,
 return or delivery only if the earlier baseline already showed the same
 station at the same end of the job. Otherwise it starts fresh from the new
 reading and logs changes over 1 litre without changing your on-screen
 notice. A transfer can continue at the same station. If a reading closes
-one transfer and could start another, FAE checks the gap before counting
+one transfer and could start another, BullShift checks the gap before counting
 the new one. This rule has not been tried in the game.
 
 Once your load fills the trailer, covers what the job needs, or leaves 60
@@ -228,7 +228,7 @@ keeps any receipts already recorded so you can claim the job again later.
 When you press **Start** again, you take over the recorded load, carrier and
 delivered amount without counting any litres twice.
 If a load or unload is still settling when you hand back or press the current step,
-FAE first records it as a receipt at the litres aboard at that moment, so
+BullShift first records it as a receipt at the litres aboard at that moment, so
 cargo that went on or off in those last seconds still counts. When that receipt
 already starts or finishes the job, the button takes no further step.
 
@@ -237,7 +237,7 @@ already starts or finishes the job, the button takes no further step.
 Within 40 metres of the matched destination station, the guidance line changes
 to `Unload at Grain Barge Terminal 02 · <distance> · <amount> l aboard`.
 The amount falls as you unload.
-FAE remembers which trailers gained cargo for the job. You can uncouple
+BullShift remembers which trailers gained cargo for the job. You can uncouple
 a trailer and bring it back with another tractor, hand back the job and
 claim it again, or let a helper take over. Unloading the same crop from
 a replacement trailer that was loaded elsewhere does not count.
@@ -245,7 +245,7 @@ Cargo you move from one of your trailers to another does not count either:
 the credit stays with the trailer that was loaded for the job.
 
 The save keeps receipts but loses the link to individual vehicles.
-After loading a save, FAE waits for the first reading with that crop
+After loading a save, BullShift waits for the first reading with that crop
 aboard. It assigns the recorded balance once, in vehicle ID order,
 up to the litres each holds. A replacement trailer can inherit credit
 at that point. Bring the original trailers first. If another vehicle with
@@ -254,7 +254,7 @@ unload shows `Transfer not counted`. This tracking has not been tried in
 the game yet.
 
 When you unload more than 1 litre within 60 metres of the destination and the
-reading settles for 2 seconds (or you leave 60 metres), FAE records an unload
+reading settles for 2 seconds (or you leave 60 metres), BullShift records an unload
 receipt:
 
 - If the job takes more than one trailer load, emptying the trailer switches
@@ -263,13 +263,13 @@ receipt:
   `active` job, the job moves to `finished` by itself, guidance clears, and the
   map marker disappears. If a guided job already has 0.5 litres or less left to
   deliver before finishing, the line shows `Delivery complete`.
-- If you tip cargo on the ground instead of into the station, FAE shows
+- If you tip cargo on the ground instead of into the station, BullShift shows
   `Tipped on the ground: not counted`. If the station storage change and your
-  trailer change disagree by more than 1 litre, FAE shows
+  trailer change disagree by more than 1 litre, BullShift shows
   `Amounts disagree: not counted`. If a transfer is refused, such as unloading
-  cargo that was not loaded under the job, FAE shows `Transfer not counted`.
+  cargo that was not loaded under the job, BullShift shows `Transfer not counted`.
 
-When the station and trailer changes agree to within 1 litre, FAE credits
+When the station and trailer changes agree to within 1 litre, BullShift credits
 the smaller change. It remembers the full gain in your trailer on each
 counted load, so small differences across several loads still allow you
 to unload the full amount. This has not been tried in the game.
@@ -285,7 +285,7 @@ shows `This job is already finished` on the dialog's message line.
 ### 6. Save and clear
 
 Close the board dialog with `Esc` (**Back**) before opening the game's pause
-menu to save. When you save the game, FAE writes the current board to your savegame
+menu to save. When you save the game, BullShift writes the current board to your savegame
 folder automatically. Return briefly from the pause menu after saving so you
 can see if any yellow warning notice appeared on screen (or in the dialog's
 message line the next time you open the board); details are in
@@ -301,55 +301,55 @@ in the order they were added.
 Press `Left Ctrl + K` (**Helper: hand over or take back the job**) while no
 game menu is open. Close the job board dialog first.
 
-FAE hands the guided job to the game's own load-and-deliver helper.
-AutoDrive and Courseplay can stay installed, and FAE does not hand jobs to them.
-If the game's road spline interface is missing, FAE logs the missing name
+BullShift hands the guided job to the game's own load-and-deliver helper.
+AutoDrive and Courseplay can stay installed, and BullShift does not hand jobs to them.
+If the game's road spline interface is missing, BullShift logs the missing name
 and switches off guidance for every vehicle. You can still use the board
-by hand. If the helper fails to start after taking the job, FAE shows the
+by hand. If the helper fails to start after taking the job, BullShift shows the
 failure and leaves the next attempt to you.
 
 If the game rejects the load-and-deliver job during validation, for example
-because the source is empty, FAE checks whether you already carry recorded
-cargo for this job. FAE tries one direct delivery only if it finds at least
+because the source is empty, BullShift checks whether you already carry recorded
+cargo for this job. BullShift tries one direct delivery only if it finds at least
 one unloadable compartment and every such compartment contains the job crop.
 An empty compartment, another crop or an incomplete reading rules it out.
-Even the same crop can rule out direct delivery. FAE keeps the loading
+Even the same crop can rule out direct delivery. BullShift keeps the loading
 refusal if the trailers together carry more than one litre beyond their recorded
 shares of the job. That refusal has not been tried in the game yet.
 Tractor fuel tanks without a discharge node do not count.
 If delivery is unavailable or fails validation, you see the original refusal.
 Drive that trip by hand then.
 A successful start writes
-`FAE: native helper delivers the cargo aboard, loading was refused: <message>`
+`BullShift: native helper delivers the cargo aboard, loading was refused: <message>`
 to the log. This worked in game runs on 2026-12-30 and 2026-12-31 with an
 empty silo.
 
 Check these four conditions before handing over the job.
 
 1. You hold the currently guided `claimed` or `active` job (`you` in
-   `Claimant`); otherwise FAE shows `Claim a job on the board first`.
+   `Claimant`); otherwise BullShift shows `Claim a job on the board first`.
 2. You are sitting inside the vehicle you want the helper to drive; otherwise
-   FAE shows `Get into the vehicle first`.
+   BullShift shows `Get into the vehicle first`.
 3. Guidance has matched both the source and destination stations with placeable
    IDs and sampled positive capacity for the job's cargo on your vehicle or
-   trailer (checked twice a second); otherwise FAE shows
+   trailer (checked twice a second); otherwise BullShift shows
    `Helper cannot take this vehicle or route`.
 4. The vehicle is idle. The game's own helper also needs a free AI slot
-   and a route the game accepts. If the helper cannot take the job, FAE shows
+   and a route the game accepts. If the helper cannot take the job, BullShift shows
    `Helper cannot take this vehicle or route`. If the game supplies a validation
    message, up to 80 characters follow on the same line. A failed start shows
    `Helper could not start, try again on a clear road`.
 
-Before handover, FAE closes any open transfer and checks your claim and
+Before handover, BullShift closes any open transfer and checks your claim and
 vehicle capacity again. If that reading fails, you keep the job and
-see `Helper cannot take this vehicle or route`. FAE uses the fresh
+see `Helper cannot take this vehicle or route`. BullShift uses the fresh
 reading to work out how many trips remain.
 
 If you hand the job directly to a helper or take it back during loading or
 unloading, the next driver's receipt starts where the previous one ended.
-FAE needs a fresh reading at handover and another within 1.5 seconds, with
+BullShift needs a fresh reading at handover and another within 1.5 seconds, with
 the same tractor and attached vehicles in reach of the same station at the
-same end of the job. Otherwise FAE starts measuring again at the next
+same end of the job. Otherwise BullShift starts measuring again at the next
 reading. Cargo moved while the job is open does not count.
 
 In a game run on 2026-12-31, the player took a 4000 l job back while the
@@ -360,49 +360,59 @@ player to a helper while cargo is moving, has not been tried in the game yet.
 The game's helper fills the whole trailer if the source has enough, even when
 the job needs less. For another job, over 6000 l with 1019.5 l still to
 deliver, it loaded 8000 l and unloaded all of it at the destination
-([issue 273](https://github.com/lusoris/fae/issues/273)).
+([issue 273](https://github.com/lusoris/bullshift/issues/273)).
 
 Once the helper starts, the `Claimant` column on the board shows `helper`, and
 the line below guidance reads `Helper is driving the job` while the board is closed.
 Guidance, cargo measuring and the map marker follow the helper's vehicle even
-if you step out. If the helper unloads the full job quantity, FAE waits up to
+if you step out. If the helper unloads the full job quantity, BullShift waits up to
 3 seconds for the final reading to settle and marks the job `finished` with
 `helper` as its claimant.
 
-In run 5, stopping the game's helper with `H` reopened the unfinished job.
+In FAE run 5, stopping the game's helper with `H` reopened the unfinished job.
 To take the job back at any time, press `Left Ctrl + K` again while no menu is
-open. You do not need to be inside the helper's vehicle. FAE returns the board
+open. You do not need to be inside the helper's vehicle. BullShift returns the board
 claim to `you`, asks the helper to stop and shows `You have the job again`
 for 10 seconds. While `helper` holds a job, **Start**, **Finish** and
 **Hand back** on that row in the board dialog refuse with
 `Another player has this job now`.
 
 If the helper stops early or gets blocked before the full quantity is
-delivered, FAE returns the job to `open` (`-` in `Claimant`) and shows a
+delivered, BullShift returns the job to `open` (`-` in `Claimant`) and shows a
 10-second line such as `Helper stopped early, claim the job again` or
 `Helper is blocked, clear the way and claim the job again`. Clear the road and
 claim the job again on the board to continue.
 
-FAE never restarts a helper on load. When you load a savegame,
+BullShift never restarts a helper on load. When you load a savegame,
 every `claimed` or `active` job that was held by `helper` returns to `open`
 with its recorded loads and deliveries intact so you can claim it again.
 
 ## What is saved
 
-When you save your career, FAE writes the job board, retired job numbers and
+When you save your career, BullShift writes the job board, retired job numbers and
 all delivery receipts together under one checksum (format version 2). Removing
-`finished` jobs from the board keeps their receipts in the save. Version 1
-board files from release 0.1.0 still load with an empty receipt list and are
-written as version 2 on the next save.
+`finished` jobs from the board keeps their receipts in the save.
 
-FAE keeps two files in your savegame folder:
+Moving from FAE 0.1.0? Back up the career and remove `FS25_FAE.zip` from
+`mods` before opening it. Your keys return to the defaults, so set any custom
+bindings again. Leave the old board files in the savegame folder.
+If neither BullShift file exists, BullShift loads your jobs and retired job
+numbers from `faeJobBoard.xml` with an empty receipt list. A missing, damaged
+or rejected main file lets BullShift try `faeJobBoardPrevious.xml`. An unsupported
+main file version stops recovery. Check the job count in `log.txt` before saving.
+The next save writes the imported board as the previous board and your current
+jobs as the latest board. See [Moving a career](install.md#moving-an-existing-career).
+If the board opens empty, quit without saving. Do not rename the old files:
+BullShift finds them by their original names.
 
-- `faeJobBoard.xml` stores the board and receipts from your latest save.
-- `faeJobBoardPrevious.xml` stores the board and receipts from the save before,
-  with its own matching delivery totals, so FAE can recover the earlier state
+BullShift keeps two files in your savegame folder:
+
+- `bullshiftJobBoard.xml` stores the board and receipts from your latest save.
+- `bullshiftJobBoardPrevious.xml` stores the board and receipts from the save before,
+  with its own matching delivery totals, so BullShift can recover the earlier state
   if the main file is missing or damaged.
 
-If you save in the middle of a delivery, FAE first closes any load or unload
+If you save in the middle of a delivery, BullShift first closes any load or unload
 transfer already in progress using the latest cargo reading. Completed trips
 and the amounts recorded as loaded and delivered stay on the job across reload.
 Your own `claimed` or `active` job stays claimed by `you` and resumes guidance

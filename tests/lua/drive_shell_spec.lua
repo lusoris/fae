@@ -6,15 +6,15 @@ for i = 1, 10 do -- bound: ten prerequisite modules in test_lua_drive_shell.py
     dofile(arg[i])
 end
 local Shell = dofile(arg[11])
-local Board = FaeJobBoard
+local Board = BullShiftJobBoard
 local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
 local case, equal = Spec.case, Spec.expectEqual
 
 local function translate(key)
-    if key == "fae_drive_to_source" or key == "fae_drive_to_destination" then
+    if key == "bullshift_drive_to_source" or key == "bullshift_drive_to_destination" then
         return key .. " %s %s %s"
     end
-    return key == "fae_drive_direct" and "direct %d" or key
+    return key == "bullshift_drive_direct" and "direct %d" or key
 end
 
 local function station(name, z)
@@ -98,7 +98,7 @@ end
 
 --- Give the guidance fixtures a recorded load so they can isolate timing and read failures.
 local function priorLoad(w, amount)
-    assert(FaeReceipts.record(Shell.ledger(w.shell), {
+    assert(BullShiftReceipts.record(Shell.ledger(w.shell), {
         id = "a/1", job = "a", epoch = w.epoch, claimant = "player", cargo = "WHEAT", unit = "l",
         carrier = "tractor", kind = "load", place = "Farm", tolerance = 1, carrierBefore = 0, carrierAfter = amount,
     }))
@@ -152,9 +152,9 @@ case("a thousand ticks reuse roads and leave both board records untouched", func
     equal(w.builds, 2, "initial import plus one ten second fingerprint check")
     equal(w.scans, 2, "station scans")
     equal(w.reads, 32, "cargo samples")
-    equal(w.logs[1], "FAE: roads 2, nodes 3, edges 4, components 1, skipped 1, gaps 0", "road counts")
+    equal(w.logs[1], "BullShift: roads 2, nodes 3, edges 4, components 1, skipped 1, gaps 0", "road counts")
     equal(#w.logs, 2, "one phase line")
-    equal(lines(w)[2], "fae_drive_straight", "road guidance")
+    equal(lines(w)[2], "bullshift_drive_straight", "road guidance")
     local after, ids = Board.toRecords(w.board)
     unchanged(records, after)
     equal(#ids, #retired, "retired ids")
@@ -206,7 +206,7 @@ case("half second samples move the target and walking preserves cargo", function
     equal(mill.z, -400, "destination")
     w.vehicle = nil
     equal(tick(w, 1), mill, "on foot")
-    equal(lines(w)[1], "fae_drive_to_destination Mill 380 m 80", "cargo retained")
+    equal(lines(w)[1], "bullshift_drive_to_destination Mill 380 m 80", "cargo retained")
     equal(w.reads, 2, "no read on foot")
     assert(Board.cancel(w.board, "a", "player", w.epoch))
     assert(Board.claim(w.board, "a", "player"))
@@ -233,7 +233,7 @@ case("delivered follows custody without waiting for another sample", function()
     tick(w)
     assert(Board.recordCustody(w.board, "a", "player", w.epoch, { loaded = 0, delivered = 100 }))
     tick(w, 0.1)
-    equal(lines(w)[1], "fae_drive_done", "done")
+    equal(lines(w)[1], "bullshift_drive_done", "done")
     equal(#lines(w), 1, "completion only")
 end)
 
@@ -252,14 +252,14 @@ case("unknown station retries every five seconds with ten second scans", functio
     local w = fixture()
     local farm = w.farm
     w.farm = station("Other", -200)
-    local attempts, place = 0, FaeJobDrive.place
-    FaeJobDrive.place = function(list, name, cargo)
+    local attempts, place = 0, BullShiftJobDrive.place
+    BullShiftJobDrive.place = function(list, name, cargo)
         if name == "Farm" then attempts = attempts + 1 end
         return place(list, name, cargo)
     end
     local ok, problem = pcall(function()
         equal(tick(w), nil, "unknown")
-        equal(lines(w)[1], "Farm: fae_drive_no_place", "reason")
+        equal(lines(w)[1], "Farm: bullshift_drive_no_place", "reason")
         equal(#lines(w), 1, "only reason")
         w.farm = farm
         tick(w, 4.99)
@@ -270,7 +270,7 @@ case("unknown station retries every five seconds with ten second scans", functio
         equal(tick(w, 5).name, "Farm", "fresh station")
         equal(w.scans, 2, "scans")
     end)
-    FaeJobDrive.place = place
+    BullShiftJobDrive.place = place
     assert(ok, problem)
 end)
 
@@ -282,7 +282,7 @@ case("station refresh moves the same named place and rejects wrong cargo", funct
     equal(tick(w, 0.01).z, -150, "updated position")
     w.farm.supportedFillTypes = {}
     equal(tick(w, 10), nil, "lost cargo support")
-    equal(lines(w)[1], "Farm: fae_drive_wrong_cargo", "reason")
+    equal(lines(w)[1], "Farm: bullshift_drive_wrong_cargo", "reason")
 end)
 
 case("frame rounding never postpones a due station retry", function()
@@ -304,19 +304,19 @@ case("missing raising and nil engine callbacks never escape", function()
         w.engine.log, w.engine.splines, w.engine.vehicle = fn or nil, fn or nil, fn or nil
         w.engine.place = fn or nil
         equal(tick(w), nil, "no position")
-        equal(lines(w)[1], "fae_drive_no_position", "position reason")
+        equal(lines(w)[1], "bullshift_drive_no_position", "position reason")
         w.engine.place = function() return w.position end
         equal(tick(w, 5).name, "Farm", "position restored")
         w.engine.cargo = fn or nil
         equal(tick(w, 5), nil, "no stations")
-        equal(lines(w)[1], "Farm: fae_drive_no_place", "station reason")
+        equal(lines(w)[1], "Farm: bullshift_drive_no_place", "station reason")
     end
 end)
 
 case("vehicle dimensions select a passable route", function()
     local w = fixture({ vehicle = { width = 7, height = 4 } })
     tick(w)
-    equal(lines(w)[3], "fae_drive_no_route", "too wide")
+    equal(lines(w)[3], "bullshift_drive_no_route", "too wide")
 end)
 
 local function stocked(item, amount)
@@ -388,7 +388,7 @@ local function logCount(w, line)
 end
 
 case("sixty frame ticks finish one job against live station stock", function()
-    local ledger = assert(FaeReceipts.new("test"))
+    local ledger = assert(BullShiftReceipts.new("test"))
     local w = fixture({ ledger = ledger })
     equal(Shell.ledger(w.shell), ledger, "supplied ledger")
     local mill = stocked(station("Mill", -400), 13)
@@ -414,7 +414,7 @@ case("sixty frame ticks finish one job against live station stock", function()
     equal(Board.get(w.board, "a").state, "finished", "finished this tick")
     equal(Shell.target(w.shell), nil, "marker gone")
     equal(#lines(w), 0, "guidance gone")
-    local rows = assert(FaeReceipts.list(ledger))
+    local rows = assert(BullShiftReceipts.list(ledger))
     equal(#rows, 2, "receipts")
     equal(rows[1].placeBefore, 325, "source before")
     equal(rows[1].placeAfter, w.farm.stock, "source after")
@@ -422,9 +422,9 @@ case("sixty frame ticks finish one job against live station stock", function()
     equal(rows[2].placeAfter, mill.stock, "destination after")
     equal(Board.custody(w.board, "a").delivered, mill.stock - 13, "delivery")
     frames(w, 30)
-    equal(logCount(w, "FAE: receipt a/1 load 100 l at Farm, verified"), 1, "load log")
-    equal(logCount(w, "FAE: receipt a/2 unload 100 l at Mill, verified"), 1, "unload log")
-    equal(logCount(w, "FAE: job a delivered, 100 l"), 1, "finish log")
+    equal(logCount(w, "BullShift: receipt a/1 load 100 l at Farm, verified"), 1, "load log")
+    equal(logCount(w, "BullShift: receipt a/2 unload 100 l at Mill, verified"), 1, "unload log")
+    equal(logCount(w, "BullShift: job a delivered, 100 l"), 1, "finish log")
 end)
 
 case("preclaim cargo stays at source and a failed sample never closes a load", function()
@@ -437,7 +437,7 @@ case("preclaim cargo stays at source and a failed sample never closes a load", f
     tick(w, 0.5)
     w.failed = true
     tick(w, 3)
-    equal(#FaeReceipts.list(Shell.ledger(w.shell)), 0, "no synthetic observation")
+    equal(#BullShiftReceipts.list(Shell.ledger(w.shell)), 0, "no synthetic observation")
     Shell.flush(w.shell, w.board)
     equal(Board.custody(w.board, "a").loaded, 50, "flush only the change")
     w.failed, w.litres = false, 100
@@ -486,7 +486,7 @@ case("save during a flowing load closes at the fresh litres", function()
     local w = fixture()
     flowing(w)
     Shell.flush(w.shell, w.board)
-    local rows = FaeReceipts.list(Shell.ledger(w.shell))
+    local rows = BullShiftReceipts.list(Shell.ledger(w.shell))
     equal(#rows, 1, "closed")
     equal(rows[1].carrierAfter, 70, "fresh reading")
     equal(Board.custody(w.board, "a").loaded, 70, "custody")
@@ -512,7 +512,7 @@ case("a flowing load and unload span direct handovers", function()
     tick(w, 0.1)
     w.litres = 0
     Shell.flush(w.shell, w.board)
-    local rows = FaeReceipts.list(Shell.ledger(w.shell))
+    local rows = BullShiftReceipts.list(Shell.ledger(w.shell))
     equal(#rows, 4, "two loads and two unloads")
     equal(rows[2].carrierBefore, rows[1].carrierAfter, "load boundary")
     equal(rows[4].carrierBefore, rows[3].carrierAfter, "unload boundary")
@@ -533,7 +533,7 @@ case("handover measures the entire gap through a failed first sample", function(
     Shell.tick(w.shell, w.board, helper, 0.5)
     w.litres = 90
     Shell.flush(w.shell, w.board)
-    equal(FaeReceipts.list(Shell.ledger(w.shell))[2].quantity, 10, "skip the gap at the same station")
+    equal(BullShiftReceipts.list(Shell.ledger(w.shell))[2].quantity, 10, "skip the gap at the same station")
 end)
 
 --- Neither an open tick nor a missing fresh closing sample can bridge two claims.
@@ -559,7 +559,7 @@ case("only a fresh uninterrupted handover carries a sample", function()
         Shell.tick(w.shell, w.board, helper, 0.1)
         w.litres = 90
         Shell.flush(w.shell, w.board)
-        local rows = FaeReceipts.list(Shell.ledger(w.shell))
+        local rows = BullShiftReceipts.list(Shell.ledger(w.shell))
         equal(rows[#rows].carrierBefore, 80, stop)
         equal(rows[#rows].quantity, 10, stop)
     end
@@ -570,7 +570,7 @@ case("read fails at save: old reading, no raise", function()
     flowing(w)
     w.failed = true
     Shell.flush(w.shell, w.board)
-    equal(FaeReceipts.list(Shell.ledger(w.shell))[1].carrierAfter, 40, "last reading")
+    equal(BullShiftReceipts.list(Shell.ledger(w.shell))[1].carrierAfter, 40, "last reading")
     equal(Board.custody(w.board, "a").loaded, 40, "custody")
 end)
 
@@ -578,14 +578,14 @@ case("reload then unload is counted", function()
     local w = fixture()
     flowing(w)
     Shell.flush(w.shell, w.board)
-    local records = assert(FaeReceipts.toRecords(Shell.ledger(w.shell)))
-    w.shell = Shell.new(w.engine, { ledger = assert(FaeReceipts.fromRecords(records, "fae")) })
+    local records = assert(BullShiftReceipts.toRecords(Shell.ledger(w.shell)))
+    w.shell = Shell.new(w.engine, { ledger = assert(BullShiftReceipts.fromRecords(records, "bullshift")) })
     w.position.z = -400
     tick(w)
     w.litres = 0
     tick(w, 0.5)
     tick(w, 2)
-    local rows = FaeReceipts.list(Shell.ledger(w.shell))
+    local rows = BullShiftReceipts.list(Shell.ledger(w.shell))
     equal(#rows, 2, "unload counted")
     equal(rows[2].kind, "unload", "kind")
     equal(Board.custody(w.board, "a").delivered, 70, "delivered")
@@ -601,12 +601,12 @@ case("a ground notice follows all three guidance lines", function()
     Shell.flush(w.shell, w.board)
     local result = Shell.lines(w.shell, translate)
     equal(#result, 4, "four lines")
-    equal(result[3], "fae_drive_no_route", "route reason")
-    equal(result[4], "fae_haul_ground", "last line")
+    equal(result[3], "bullshift_drive_no_route", "route reason")
+    equal(result[4], "bullshift_haul_ground", "last line")
     Shell.clear(w.shell)
     tick(w)
     equal(#lines(w), 3, "new trip")
-    equal(#FaeReceipts.list(Shell.ledger(w.shell)), 0, "no receipt")
+    equal(#BullShiftReceipts.list(Shell.ledger(w.shell)), 0, "no receipt")
 end)
 
 case("outside reach never counts and flush retires a delivered job", function()
@@ -616,7 +616,7 @@ case("outside reach never counts and flush retires a delivered job", function()
     w.litres = 100
     tick(w, 0.5)
     Shell.flush(w.shell, w.board)
-    equal(#FaeReceipts.list(Shell.ledger(w.shell)), 0, "beyond reach")
+    equal(#BullShiftReceipts.list(Shell.ledger(w.shell)), 0, "beyond reach")
     w.litres, w.position.z = 0, -100
     tick(w, 0.5)
     w.position.z = -200
@@ -630,7 +630,7 @@ case("outside reach never counts and flush retires a delivered job", function()
     Shell.flush(w.shell, w.board)
     Shell.flush(w.shell, w.board)
     equal(Shell.target(w.shell), nil, "retired")
-    equal(logCount(w, "FAE: job a delivered, 100 l"), 1, "once")
+    equal(logCount(w, "BullShift: job a delivered, 100 l"), 1, "once")
 end)
 
 --- Replace the fixture's claimed job (Farm to Mill, 100 l of WHEAT) by one with `fields` changed.
@@ -670,7 +670,7 @@ case("a job typed Wheat runs from claim to delivered on the engine name", functi
     w.litres, mill.stock = 0, 113
     frames(w, 150)
     equal(Board.get(w.board, "a").state, "finished", "delivered")
-    local rows = assert(FaeReceipts.list(Shell.ledger(w.shell)))
+    local rows = assert(BullShiftReceipts.list(Shell.ledger(w.shell)))
     equal(#rows, 2, "receipts")
     equal(rows[1].cargo, "WHEAT", "load receipt cargo")
     equal(rows[2].cargo, "WHEAT", "unload receipt cargo")
@@ -682,22 +682,22 @@ case("reload of a half done job counts an older receipt with the typed or engine
         local w = fixture()
         listWheat(w)
         replaceJob(w, { cargo = "Wheat" })
-        local ledger = assert(FaeReceipts.new("fae"))
-        assert(FaeReceipts.record(ledger, {
+        local ledger = assert(BullShiftReceipts.new("bullshift"))
+        assert(BullShiftReceipts.record(ledger, {
             id = "a/1", job = "a", epoch = w.epoch, claimant = "player", cargo = old, unit = "l", carrier = "tractor",
             kind = "load", place = "Farm", tolerance = 1, carrierBefore = 0, carrierAfter = 100,
         }))
         assert(Board.recordCustody(w.board, "a", "player", w.epoch,
             { loaded = 100, delivered = 0, carrier = "tractor" }))
         assert(Board.start(w.board, "a", "player", w.epoch))
-        local records = assert(FaeReceipts.toRecords(ledger))
-        w.shell = Shell.new(w.engine, { ledger = assert(FaeReceipts.fromRecords(records, "fae")) })
+        local records = assert(BullShiftReceipts.toRecords(ledger))
+        w.shell = Shell.new(w.engine, { ledger = assert(BullShiftReceipts.fromRecords(records, "bullshift")) })
         w.litres, w.position.z = 100, -400
         equal(tick(w).name, "Mill", old .. ": older load counts")
         w.litres = 0
         tick(w, 0.5)
         tick(w, 2)
-        local rows = FaeReceipts.list(Shell.ledger(w.shell))
+        local rows = BullShiftReceipts.list(Shell.ledger(w.shell))
         equal(#rows, 2, old .. ": unload counted")
         equal(rows[2].cargo, old, old .. ": one cargo name per job")
         equal(Board.get(w.board, "a").state, "finished", old .. ": delivered")
@@ -708,7 +708,7 @@ case("a refusal names the typed source station", function()
     local w = fixture()
     w.farm = station("Other", -200)
     equal(tick(w), nil, "unknown source")
-    equal(lines(w)[1], "Farm: fae_drive_no_place", "source named")
+    equal(lines(w)[1], "Farm: bullshift_drive_no_place", "source named")
     equal(#lines(w), 1, "only the reason")
 end)
 
@@ -718,10 +718,10 @@ case("a refusal names the typed destination station", function()
     mill.supportedFillTypes = {}
     w.game.storageSystem.getUnloadingStations = function() return { mill } end
     equal(tick(w), nil, "wrong cargo")
-    equal(lines(w)[1], "Mill: fae_drive_wrong_cargo", "destination named")
+    equal(lines(w)[1], "Mill: bullshift_drive_wrong_cargo", "destination named")
     w.game.storageSystem.getUnloadingStations = function() return { station("Mill", -400), station("Mill", -300) } end
     equal(tick(w, 10), nil, "two stations")
-    equal(lines(w)[1], "Mill: fae_drive_place_twice", "destination named twice")
+    equal(lines(w)[1], "Mill: bullshift_drive_place_twice", "destination named twice")
 end)
 
 case("a refusal for both stations names the source first", function()
@@ -729,7 +729,7 @@ case("a refusal for both stations names the source first", function()
     w.farm = station("Other", -200)
     w.game.storageSystem.getUnloadingStations = function() return { station("Other", -400) } end
     equal(tick(w), nil, "both unknown")
-    equal(lines(w)[1], "Farm: fae_drive_no_place", "source first")
+    equal(lines(w)[1], "Farm: bullshift_drive_no_place", "source first")
 end)
 
 case("a long typed station name stays whole as on the board", function()
@@ -737,7 +737,7 @@ case("a long typed station name stays whole as on the board", function()
     local long = string.rep("Long farm name ", 7) .. "end"
     replaceJob(w, { source = long })
     equal(tick(w), nil, "unknown")
-    equal(lines(w)[1], long .. ": fae_drive_no_place", "whole name")
+    equal(lines(w)[1], long .. ": bullshift_drive_no_place", "whole name")
 end)
 
 --- Build an editable spline engine fixture over `{ [id] = { from, to, closed, width, height } }`.
@@ -801,17 +801,17 @@ case("live clearance takes the wider detour only above the road limit", function
     tall.vehicle = rig(tall, 3, 4.01)
     tick(tall)
     equal(tall.shell.trip.report.metres, 540, "low bridge avoided")
-    local scaled = assert(FaeGameCargo.vehicleSize(wide.vehicle, 2))
+    local scaled = assert(BullShiftGameCargo.vehicleSize(wide.vehicle, 2))
     equal(scaled.width, 8.02, "width in map metres")
     equal(scaled.height, 7.8, "height in map metres")
 end)
 
 case("a trailer changes the plan once and the road edit uses its size", function()
-    local w, calls, original = fork(4), 0, FaeGuidance.start
+    local w, calls, original = fork(4), 0, BullShiftGuidance.start
     assert(Board.recordCustody(w.board, "a", "player", w.epoch, { loaded = 0, delivered = 20 }))
     tick(w)
     local drive = w.shell.trip.drive
-    FaeGuidance.start = function(...)
+    BullShiftGuidance.start = function(...)
         calls = calls + 1
         return original(...)
     end
@@ -836,7 +836,7 @@ case("a trailer changes the plan once and the road edit uses its size", function
         equal(w.sizeReads, 4, "only scheduled samples")
         w.order = { 1, 2, 3 }
         tick(w, 8.5)
-        equal(lines(w)[3], "fae_drive_no_route", "edited road still too narrow")
+        equal(lines(w)[3], "bullshift_drive_no_route", "edited road still too narrow")
         equal(drive.leg.replans, 1, "failed search after the road edit does not count")
         w.vehicle.trailer = nil
         tick(w, 0.5)
@@ -846,11 +846,11 @@ case("a trailer changes the plan once and the road edit uses its size", function
         tick(w, 0.5)
         equal(drive.leg.replans, 2, "no repeat after detaching")
     end)
-    FaeGuidance.start = original
+    BullShiftGuidance.start = original
     assert(ok, err)
 end)
 
-local fallbackLine = "FAE: vehicle size unavailable, using 3 m wide and 4 m high"
+local fallbackLine = "BullShift: vehicle size unavailable, using 3 m wide and 4 m high"
 
 case("a failed reading keeps the last size and route until the vehicle changes", function()
     local w = fork(5)
@@ -864,7 +864,7 @@ case("a failed reading keeps the last size and route until the vehicle changes",
     equal(drive.vehicle.height, 3.9, "last height retained")
     equal(drive.guidance.route, route, "same route")
     equal(drive.leg.replans, 0, "no replan")
-    equal(logCount(w, "FAE: vehicle size unavailable, keeping the last size"), 1, "one warning")
+    equal(logCount(w, "BullShift: vehicle size unavailable, keeping the last size"), 1, "one warning")
     equal(logCount(w, fallbackLine), 0, "no fallback")
     Shell.clear(w.shell)
     tick(w)
@@ -907,8 +907,8 @@ case("a gap preserves clearance and no route logs once per size and trip", funct
     local vehicle = rig(w, 6.36, 3.9)
     w.vehicle = vehicle
     tick(w)
-    local line = "FAE: no road route found (vehicle 6.4 m wide and 3.9 m high)"
-    equal(lines(w)[3], "fae_drive_no_route", "too wide")
+    local line = "BullShift: no road route found (vehicle 6.4 m wide and 3.9 m high)"
+    equal(lines(w)[3], "bullshift_drive_no_route", "too wide")
     equal(lines(w)[2], "direct 0", "bearing retained")
     equal(w.shell.trip.report.metres, 180, "distance retained")
     w.vehicle = nil
@@ -919,10 +919,10 @@ case("a gap preserves clearance and no route logs once per size and trip", funct
     vehicle.getAIAgentSize = function() return nil, nil, nil, nil, nil end
     tick(w, 5)
     equal(logCount(w, fallbackLine), 0, "gap after valid read")
-    equal(lines(w)[3], "fae_drive_no_route", "last size retained")
+    equal(lines(w)[3], "bullshift_drive_no_route", "last size retained")
     vehicle.getAIAgentSize, vehicle.size, size.width = read, size, 6.6
     tick(w, 0.5)
-    equal(logCount(w, "FAE: no road route found (vehicle 6.6 m wide and 3.9 m high)"), 1, "new size")
+    equal(logCount(w, "BullShift: no road route found (vehicle 6.6 m wide and 3.9 m high)"), 1, "new size")
     size.width = 6.36
     tick(w, 0.5)
     equal(logCount(w, line), 1, "same size suppressed")
@@ -936,7 +936,7 @@ case("a gap preserves clearance and no route logs once per size and trip", funct
     w.vehicle.size = nil
     w.vehicle.getAIAgentSize = nil
     tick(w, 0.5)
-    equal(lines(w)[2], "fae_drive_straight", "new vehicle uses fallback")
+    equal(lines(w)[2], "bullshift_drive_straight", "new vehicle uses fallback")
 end)
 
 case("the helper claimant logs one arrival with both distances", function()
@@ -947,7 +947,7 @@ case("the helper claimant logs one arrival with both distances", function()
         w.position.z = z
         Shell.tick(w.shell, w.board, helper, 0.5)
     end
-    equal(logCount(w, "FAE: leg to Farm: planned 180 m, driven 140 m"), 1, "helper arrival")
+    equal(logCount(w, "BullShift: leg to Farm: planned 180 m, driven 140 m"), 1, "helper arrival")
 end)
 
 case("no spline reads run while idle or before ten seconds and resuming checks before planning", function()
@@ -955,8 +955,8 @@ case("no spline reads run while idle or before ten seconds and resuming checks b
         [1] = { from = { x = 10, z = 0 }, to = { x = 10, z = -200 } },
         [2] = { from = { x = 10, z = -200 }, to = { x = 10, z = -400 } },
     })
-    local graphBuilds, realBuild = 0, FaeRoadImport.build
-    FaeRoadImport.build = function(...)
+    local graphBuilds, realBuild = 0, BullShiftRoadImport.build
+    BullShiftRoadImport.build = function(...)
         graphBuilds = graphBuilds + 1
         return realBuild(...)
     end
@@ -982,7 +982,7 @@ case("no spline reads run while idle or before ten seconds and resuming checks b
         equal(graphBuilds, 2, "idle resume checked before planning")
         equal(lines(w)[2], "direct 0", "planned against updated empty roads")
     end)
-    FaeRoadImport.build = realBuild
+    BullShiftRoadImport.build = realBuild
     assert(ok, err)
 end)
 
@@ -1014,7 +1014,7 @@ case("road removal on the route replans on the check tick while off-route edits 
     tick(w, 0.5)
     w.litres, w.farm.stock = 100, 225
     for _ = 1, 5 do tick(w, 0.5) end -- bound: one change and two seconds to settle
-    equal(lines(w)[2], "fae_drive_straight", "next leg uses newest straight shortcut")
+    equal(lines(w)[2], "bullshift_drive_straight", "next leg uses newest straight shortcut")
     beforeRoute = nil
     collectgarbage("collect")
     collectgarbage("collect")
@@ -1025,10 +1025,10 @@ case("road removal on the route replans on the check tick while off-route edits 
     local activeRoute = w.shell.trip.drive.guidance.route
     w.catalog[8], w.order = nil, { 1, 2, 3, 4, 5, 6 }
     tick(w, 10)
-    local ok, reason = FaeRoadGraph.checkRoute(activeGraph, activeRoute)
+    local ok, reason = BullShiftRoadGraph.checkRoute(activeGraph, activeRoute)
     equal(ok, nil, "old route invalidated")
     assert(reason:find(activeRoute.edges[1], 1, true))
-    assert(lines(w)[2] ~= "fae_drive_straight", "replanned over turning detour on check tick")
+    assert(lines(w)[2] ~= "bullshift_drive_straight", "replanned over turning detour on check tick")
 end)
 
 case("moved closed narrowed and split route roads trigger replans and roadless trips recover", function()
@@ -1041,14 +1041,14 @@ case("moved closed narrowed and split route roads trigger replans and roadless t
     -- Move by 1 m.
     w.catalog[1] = { from = { x = 11, z = 0 }, to = { x = 11, z = -200 } }
     tick(w, 10)
-    equal(FaeRoadGraph.checkRoute(g1, r1), nil, "1 m move invalidates old route")
-    equal(lines(w)[2], "fae_drive_straight", "replanned on moved road")
+    equal(BullShiftRoadGraph.checkRoute(g1, r1), nil, "1 m move invalidates old route")
+    equal(lines(w)[2], "bullshift_drive_straight", "replanned on moved road")
     -- New road joins in the middle of the route edge (T split at z = -100).
     local g2, r2 = w.shell.world.graph, w.shell.trip.drive.guidance.route
     w.catalog[3], w.order = { from = { x = 60, z = -100 }, to = { x = 11.5, z = -100 } }, { 1, 2, 3 }
     tick(w, 10)
-    equal(FaeRoadGraph.checkRoute(g2, r2), nil, "mid-edge split invalidates unsplit edge")
-    equal(lines(w)[2], "fae_drive_straight", "replanned across split edge")
+    equal(BullShiftRoadGraph.checkRoute(g2, r2), nil, "mid-edge split invalidates unsplit edge")
+    equal(lines(w)[2], "bullshift_drive_straight", "replanned across split edge")
     -- Closed flag set on loop spline.
     local g3, r3 = w.shell.world.graph, w.shell.trip.drive.guidance.route
     w.catalog[3], w.order = nil, { 1, 2 }
@@ -1057,12 +1057,12 @@ case("moved closed narrowed and split route roads trigger replans and roadless t
         return 10 + 20 * math.sin(angle), 0, -100 + 100 * math.cos(angle)
     end }
     tick(w, 10)
-    equal(FaeRoadGraph.checkRoute(g3, r3), nil, "closed attribute invalidates old route")
+    equal(BullShiftRoadGraph.checkRoute(g3, r3), nil, "closed attribute invalidates old route")
     -- Width reduced under vehicle (2 m < 3 m) via replaced spline id.
     w.catalog[1], w.catalog[9] = nil, { from = { x = 10, z = 0 }, to = { x = 10, z = -200 }, maxWidth = 2 }
     w.order = { 2, 9 }
     tick(w, 10)
-    equal(lines(w)[3], "fae_drive_no_route", "narrowed under vehicle width")
+    equal(lines(w)[3], "bullshift_drive_no_route", "narrowed under vehicle width")
     -- Only road removed -> direct, job & phase kept; road comes back -> planned again.
     w.catalog, w.order = {}, {}
     tick(w, 10)
@@ -1071,7 +1071,7 @@ case("moved closed narrowed and split route roads trigger replans and roadless t
     w.catalog = { [10] = { from = { x = 10, z = 0 }, to = { x = 10, z = -200 } } }
     w.order = { 10 }
     tick(w, 10)
-    equal(lines(w)[2], "fae_drive_straight", "road restored plans again")
+    equal(lines(w)[2], "bullshift_drive_straight", "road restored plans again")
 end)
 
 case("edits off road and during loading or unloading preserve state and use the new network", function()
@@ -1089,7 +1089,7 @@ case("edits off road and during loading or unloading preserve state and use the 
     tick(w, 10)
     w.position.x = 19
     tick(w, 5)
-    equal(lines(w)[2], "fae_drive_straight", "recovered onto edited road")
+    equal(lines(w)[2], "bullshift_drive_straight", "recovered onto edited road")
 
     -- Loading edit: enter loading at Farm, load 50 l, add straight Farm->Mill road during loading.
     w.position = { x = 10, z = -180, dirX = 0, dirZ = -1 }
@@ -1106,7 +1106,7 @@ case("edits off road and during loading or unloading preserve state and use the 
     w.position.z = -270
     tick(w, 0.5)
     equal(w.shell.trip.phase, "to_destination", "left loading")
-    equal(lines(w)[2], "fae_drive_straight", "delivery uses new straight road")
+    equal(lines(w)[2], "bullshift_drive_straight", "delivery uses new straight road")
 
     -- Unloading edit: arrive at Mill with 50 l of 100 l, unload while replacing return road.
     w.position.z = -380
@@ -1121,7 +1121,7 @@ case("edits off road and during loading or unloading preserve state and use the 
     tick(w, 2.5)
     equal(Board.custody(w.board, "a").delivered, 50, "delivered litres kept")
     equal(w.shell.trip.phase, "to_source", "return leg started")
-    equal(lines(w)[2], "fae_drive_straight", "return leg uses new network")
+    equal(lines(w)[2], "bullshift_drive_straight", "return leg uses new network")
 end)
 
 case("failed road refreshes keep the network log once per reason and recover next interval", function()
@@ -1135,26 +1135,26 @@ case("failed road refreshes keep the network log once per reason and recover nex
     tick(w, 9.99)
     equal(lines(w)[2], "direct 0", "still direct before 10 s")
     tick(w, 0.01)
-    equal(lines(w)[2], "fae_drive_straight", "route appears once import succeeds")
+    equal(lines(w)[2], "bullshift_drive_straight", "route appears once import succeeds")
 
     local beforeLogs = #w.logs
     w.customSplines = "unreadable"
     tick(w, 10)
-    equal(lines(w)[2], "fae_drive_straight", "unreadable list keeps network")
+    equal(lines(w)[2], "bullshift_drive_straight", "unreadable list keeps network")
     equal(#w.logs, beforeLogs + 1, "logged unreadable list once")
     tick(w, 10)
     equal(#w.logs, beforeLogs + 1, "duplicate reason suppressed")
 
     w.customSplines, w.badGetter = nil, "getter fault"
     tick(w, 10)
-    equal(lines(w)[2], "fae_drive_straight", "getter error keeps network")
+    equal(lines(w)[2], "bullshift_drive_straight", "getter error keeps network")
     equal(#w.logs, beforeLogs + 2, "distinct getter reason logged once")
 
     w.badGetter = nil
     w.catalog[2] = { length = 30000, at = function(t) return 10 + 0.2 * t, 0, 50 end }
     w.order = { 1, 2 }
     tick(w, 10)
-    equal(lines(w)[2], "fae_drive_straight", "import error keeps network")
+    equal(lines(w)[2], "bullshift_drive_straight", "import error keeps network")
     equal(#w.logs, beforeLogs + 3, "distinct import error logged once")
 
     w.catalog, w.order = {}, {}
@@ -1164,12 +1164,12 @@ end)
 
 case("import failure with an unchanged fingerprint reads once, with a changed fingerprint again", function()
     local w = editableFixture({ [1] = { from = { x = 10, z = 0 }, to = { x = 10, z = -200 } } })
-    local reads, realRead, realBuild = 0, FaeRoadImport.read, FaeRoadImport.build
-    FaeRoadImport.read = function(...)
+    local reads, realRead, realBuild = 0, BullShiftRoadImport.read, BullShiftRoadImport.build
+    BullShiftRoadImport.read = function(...)
         reads = reads + 1
         return realRead(...)
     end
-    FaeRoadImport.build = function() return nil, "broken build" end
+    BullShiftRoadImport.build = function() return nil, "broken build" end
     local ok, err = pcall(function()
         tick(w)
         equal(reads, 1, "initial import read")
@@ -1181,15 +1181,15 @@ case("import failure with an unchanged fingerprint reads once, with a changed fi
         w.catalog[1] = { from = { x = 11, z = 0 }, to = { x = 11, z = -200 } }
         tick(w, 10)
         equal(reads, 2, "changed fingerprint read again")
-        FaeRoadImport.build = realBuild
+        BullShiftRoadImport.build = realBuild
         tick(w, 10)
         equal(reads, 2, "still the failed fingerprint")
         w.catalog[1] = { from = { x = 10, z = 0 }, to = { x = 10, z = -200 } }
         tick(w, 10)
         equal(reads, 3, "next change imports")
-        equal(lines(w)[2], "fae_drive_straight", "roads after the change")
+        equal(lines(w)[2], "bullshift_drive_straight", "roads after the change")
     end)
-    FaeRoadImport.read, FaeRoadImport.build = realRead, realBuild
+    BullShiftRoadImport.read, BullShiftRoadImport.build = realRead, realBuild
     assert(ok, err)
 end)
 

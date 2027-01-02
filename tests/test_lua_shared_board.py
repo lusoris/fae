@@ -4,7 +4,7 @@
 
 import lua_spec
 
-SOURCE = lua_spec.ROOT / "lua" / "fae"
+SOURCE = lua_spec.ROOT / "lua" / "bullshift"
 SHARED = SOURCE / "SharedBoard.lua"
 
 # Defect, unique source text, replacement, case that must fail.
@@ -51,7 +51,7 @@ DEFECTS = (
      "a missing part keeps the last board until a newer revision completes"),
     ("checksum ignored", "if not board then return nil, ledgerOrReason end", "if not board then return Board.new() end",
      "checksum damage preserves the last board and a later state repairs it"),
-    ("real ledger sent", 'xml, Receipts.new("fae")', 'xml, shared.ledger or Receipts.new("fae")',
+    ("real ledger sent", 'xml, Receipts.new("bullshift")', 'xml, shared.ledger or Receipts.new("bullshift")',
      "delivered cargo travels without server receipts"),
     ("release all", "name:sub(1, #prefix) == prefix", "true",
      "reopen releases only the loaded player prefix"),

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Pack release artefacts and per-build SHA256SUMS for lusoris/fae.
+"""Pack release artefacts and per-build SHA256SUMS for lusoris/bullshift.
 
 Rejects CLI argument lists longer than ``MAX_ARGV`` (64) and empty or whitespace-only
 ``--out`` values, then normalizes ``--out`` lexically via ``os.path.abspath`` (relative
@@ -22,13 +22,13 @@ first 12 characters of ``HEAD`` when ``GITHUB_REF_NAME`` is unset, requiring ``V
 to fullmatch ``[0-9A-Za-z][0-9A-Za-z.+-]{0,63}``.
 
 Reads ``handoff/MANIFEST.json`` via ``ge_mcp.pinlib.open_regular`` (up to 16 MiB),
-streams ``git -c tar.umask=0022 archive --format=tar --prefix=fae-<VERSION>/ HEAD``
+streams ``git -c tar.umask=0022 archive --format=tar --prefix=bullshift-<VERSION>/ HEAD``
 stdout through a pipe into an unlinked temporary file in bounded chunks (up to 1 MiB,
 120-second deadline, up to 4 KiB of stderr reported on non-zero exit) and immediately
 kills and reaps (5-second wait timeout) the process on timeout, error, or as soon as
 the byte count exceeds 512 MiB without writing more than 512 MiB to disk. Stages
-``fae-<VERSION>.tar.gz`` (compressed via ``gzip.GzipFile`` with empty filename and
-``mtime=0``), ``handoff-MANIFEST.json``, the installable mod zip ``FS25_FAE.zip`` and
+``bullshift-<VERSION>.tar.gz`` (compressed via ``gzip.GzipFile`` with empty filename and
+``mtime=0``), ``handoff-MANIFEST.json``, the installable mod zip ``FS25_BullShift.zip`` and
 ``SHA256SUMS`` (``<sha256>  <name>`` LF lines for those three files, sorted by file name,
 hashed via ``ge_mcp.pinlib.sha256_file``) inside a
 ``tempfile.mkdtemp`` directory in ``--out``'s parent, then renames it onto ``--out``
@@ -400,8 +400,8 @@ def pack_release(
     commit = require_clean_head(repo_root, git_env)
     version = resolve_version(commit, env)
     manifest_bytes = read_manifest_bytes(repo_root)
-    tarball_name = f"fae-{version}.tar.gz"
-    prefix = f"fae-{version}/"
+    tarball_name = f"bullshift-{version}.tar.gz"
+    prefix = f"bullshift-{version}/"
     try:
         with tempfile.TemporaryFile() as tar_tmp:
             tar_size = capture_git_tar(repo_root, git_env, prefix, tar_tmp)

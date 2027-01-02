@@ -1,4 +1,4 @@
-# Contributing to fae
+# Contributing to bullshift
 
 Thank you for contributing! This repository adheres strictly to the
 **High-Integrity Systems Standard (HISS)** and modernized **NASA JPL
@@ -15,8 +15,8 @@ make verify-all
 ### Test Dependencies
 
 `make test` and `make verify-all` require `lua5.1`, `luajit` and `lua5.4` on
-PATH by default. CI always requires all three. Only `FAE_LUA_REQUIRED=1`
-turns missing-runtime skips into failures. Use `make test FAE_LUA_REQUIRED=0`
+PATH by default. CI always requires all three. Only `BULLSHIFT_LUA_REQUIRED=1`
+turns missing-runtime skips into failures. Use `make test BULLSHIFT_LUA_REQUIRED=0`
 to run with the available runtimes and skip unavailable checks with a reason.
 Direct Python runs keep those skips when the variable is unset or has any
 value other than `1`.
@@ -110,11 +110,11 @@ fault, while adding one where the merge base lacks it is allowed), requires a
 (while added rows follow the self row's scopes), counts a rename as a change to
 the old path and requires a `HEAD` owner row for any destination Git's rename
 detection pairs with an owned merge-base path, reports owner-map and scope
-faults together, and skips the branch check when `FAE_SCOPE_BASE` is unset or
-empty and `refs/remotes/origin/main` or `HEAD` is absent. `FAE_SCOPE_BASE`
+faults together, and skips the branch check when `BULLSHIFT_SCOPE_BASE` is unset or
+empty and `refs/remotes/origin/main` or `HEAD` is absent. `BULLSHIFT_SCOPE_BASE`
 names the target branch (`<branch>` or `refs/heads/<branch>`, checked as
 `refs/remotes/origin/<branch>`), and the `Lua specs` job sets it for pull
-requests and merge groups; unset or empty means `main`. When `FAE_SCOPE_BASE`
+requests and merge groups; unset or empty means `main`. When `BULLSHIFT_SCOPE_BASE`
 names a branch, an absent target ref or `HEAD` is an error instead of a skip
 (and an invalid branch name raises `ValueError`). The check
 runs in `make verify-all` (the `test` target) and, for a ready pull request,
@@ -133,5 +133,5 @@ clone, run `git fetch origin +refs/heads/main:refs/remotes/origin/main`; when
 `git fetch <canonical-remote> +refs/heads/main:refs/remotes/origin/main`. That
 refspec writes `refs/remotes/origin/main` in single-branch clones and replaces
 a stale fork `refs/remotes/origin/main`. Without `refs/remotes/origin/main`
-(when `FAE_SCOPE_BASE` is unset or empty), the branch check is skipped and the
+(when `BULLSHIFT_SCOPE_BASE` is unset or empty), the branch check is skipped and the
 skip is reported.

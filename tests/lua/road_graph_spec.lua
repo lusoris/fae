@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Specification of lua/fae/RoadGraph.lua, run outside the game.
+--- Specification of lua/bullshift/RoadGraph.lua, run outside the game.
 -- usage: lua5.1 road_graph_spec.lua <path to Units.lua> <path to RoadGraph.lua>
 -- The graph needs the units module loaded first. Output and exit status come from tests/lua/spec_harness.lua.
 
@@ -515,7 +515,7 @@ case("no function raises when handed something that is not a graph", function()
 end)
 
 case("loading defines the global the game's source() relies on", function()
-    expectEqual(FaeRoadGraph, Roads, "global")
+    expectEqual(BullShiftRoadGraph, Roads, "global")
 end)
 
 --- Return two tables whose field reads, tostring and concatenation raise; the second also hides its metatable.

@@ -179,7 +179,7 @@ DIAGNOSTIC_VALUES = {
         "cmd_install": ("POLLER_REL", "exc.diagnostic", "copied", "pinlib.error_kind(exc)"),
         "cmd_start": ("args.wait", "UNIT", "rc", "LOG_NAME", "_failure_detail(exc)", "outcome"),  # Checked stop result.
         "dispatch": ("args.wait",),
-        "fae_scene": ("pinlib.error_kind(exc)",),
+        "bullshift_scene": ("pinlib.error_kind(exc)",),
         "last_armed_line": ("LOG_NAME", "pinlib.error_kind(exc)"),
         "main": ("_command_failure(exc, args.command)", "exc.diagnostic()"),  # Checked failure or SIGTERM outcome.
         "proton_path": ("PROTON_NOT_FOUND", "ignored"),
@@ -1017,7 +1017,7 @@ class ProbeSession(unittest.TestCase):
 
     def test_error_tag_in_text_is_not_ok(self) -> None:
         """Text that starts with an upstream error tag fails the call."""
-        for text in ("[ERR] fae launcher allows audit_ops actions: scene", "[ERROR]\nlua failed", "  [BLOCKED] off",
+        for text in ("[ERR] bullshift launcher allows audit_ops actions: scene", "[ERROR]\nlua failed", "  [BLOCKED] off",
                      "[OK]\n[ERR] auditScene: no scene open", "[OK]\r\n  [ERROR] helper failed", " [OK] \n[BLOCKED] x"):
             report = self.call_text(text)
             self.assertEqual((report["ok"], report["is_error"], report["result_failed"]), (False, False, True), text)
@@ -1025,7 +1025,7 @@ class ProbeSession(unittest.TestCase):
     def test_scene_file_refusals_are_not_ok(self) -> None:
         """The upstream scene-file sentences fail the call, the launcher's foreign-scene refusal included."""
         for text in ("Could not get the scene filename from the editor.\n" + probe.launch.OUTSIDE,
-                     "Scene file not found on disk: maps/fae-audit.i3d",
+                     "Scene file not found on disk: maps/bullshift-audit.i3d",
                      "Failed to parse map i3d: not well-formed (invalid token): line 1, column 0"):
             report = self.call_text(text)
             self.assertEqual((report["ok"], report["result_failed"]), (False, True), text)
@@ -1330,7 +1330,7 @@ class ProbeSession(unittest.TestCase):
     def test_main_masks_usage_errors(self) -> None:
         """Both argparse and semantic errors omit the supplied values."""
         name = "planted_76561190123456789"
-        cases = ((["--call", name], "requested tool is not on the fae allow-list"),
+        cases = ((["--call", name], "requested tool is not on the bullshift allow-list"),
                  (["--timeout", name], "invalid arguments; see --help"),
                  (["--" + name], "invalid arguments; see --help"))
         for argv, message in cases:
@@ -2170,7 +2170,7 @@ class Boundary(Fixture):
         self.assertEqual(server["type"], "stdio")
         self.assertEqual(server["command"], ".cache/ge-mcp/venv/bin/python")
         self.assertEqual(server["args"], ["-I", "tools/ge_mcp/launch.py"])
-        self.assertEqual(server["env"], {"FAE_GE_APPDATA": "${FAE_GE_APPDATA:-}", "FAE_GE_GAME_DIR": "${FAE_GE_GAME_DIR:-}"})
+        self.assertEqual(server["env"], {"BULLSHIFT_GE_APPDATA": "${BULLSHIFT_GE_APPDATA:-}", "BULLSHIFT_GE_GAME_DIR": "${BULLSHIFT_GE_GAME_DIR:-}"})
 
     def test_every_call_has_timeout(self) -> None:
         """Every git and uv call carries a deadline; uv calls carry UV_TIMEOUT."""
@@ -2183,7 +2183,7 @@ class Boundary(Fixture):
 
     def test_guarded_formats_whole_and_fractional_timeouts(self) -> None:
         """guarded formats integer and whole-float timeouts without .0 and preserves fractional seconds."""
-        argv = ["systemctl", "--user", "is-active", "fae-giants-editor.service"]
+        argv = ["systemctl", "--user", "is-active", "bullshift-giants-editor.service"]
 
         def hang(cmd: list[str], _cwd: pathlib.Path, timeout: float) -> tuple[int, str, str]:
             """Raise TimeoutExpired carrying the passed timeout."""
@@ -2556,7 +2556,7 @@ class LineEndings(unittest.TestCase):
         (self.upstream / self.binary_rel).write_bytes(self.binary)
         self.git(["init", "-q", "-b", "main"], self.upstream)
         self.git(["add", "-A"], self.upstream)
-        self.git(["-c", "user.name=fae-test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+        self.git(["-c", "user.name=bullshift-test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
                   "commit", "-q", "-m", "fixture"], self.upstream)
         self.root = base / "root"
         (self.root / "tools" / "ge_mcp").mkdir(parents=True)
@@ -2623,7 +2623,7 @@ class LineEndings(unittest.TestCase):
         start = self.git(["rev-parse", "HEAD"], self.upstream).strip()
         path.write_bytes(b"upstream")
         self.git(["add", "--", name], self.upstream)
-        self.git(["-c", "user.name=fae-test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+        self.git(["-c", "user.name=bullshift-test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
                   "commit", "-q", "-m", "incoming tracked file"], self.upstream)
         target = self.git(["rev-parse", "HEAD"], self.upstream).strip()
         pin = {"commit": target, "files": fetch.committed_blobs(self.upstream, target, self.runner)}
@@ -2751,7 +2751,7 @@ class LineEndings(unittest.TestCase):
         receipt_bytes, attributes_bytes = b"old receipt\n", b"LICENSE diff\n"
         receipt.write_bytes(receipt_bytes)
         attributes.write_bytes(attributes_bytes)
-        self.git(["-c", "user.name=fae-test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+        self.git(["-c", "user.name=bullshift-test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
                   "commit", "-q", "--allow-empty", "-m", "next fixture commit"], self.upstream)
         pin_path = self.root / "tools" / "ge_mcp" / "pin.json"
         pin = fetch.read_pin(self.root)
@@ -3158,7 +3158,7 @@ class LineEndings(unittest.TestCase):
                 raise
             self.skipTest(f"filesystem refuses a carriage-return filename: {exc}")
         self.git(["add", "--", name], checkout)
-        self.git(["-c", "user.name=fae-test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+        self.git(["-c", "user.name=bullshift-test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
                   "commit", "-q", "-m", "CR filename"], checkout)
         commit = self.git(["rev-parse", "HEAD"], checkout).strip()
         pin = fetch.read_pin(self.root)

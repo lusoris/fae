@@ -8,7 +8,7 @@ import unittest
 
 import lua_spec
 
-GAME_CARGO = lua_spec.ROOT / "lua" / "fae" / "GameCargo.lua"
+GAME_CARGO = lua_spec.ROOT / "lua" / "bullshift" / "GameCargo.lua"
 
 # Defect, unique source text, replacement, case that must fail.
 DEFECTS = (

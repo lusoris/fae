@@ -52,7 +52,7 @@ if sys.argv[1:-2] != EXPECTED:
     raise SystemExit(99)
 dest = pathlib.Path(sys.argv[-2])
 url = sys.argv[-1]
-prefix = os.environ["FAE_STUB_BASE_URL"] + "/"
+prefix = os.environ["BULLSHIFT_STUB_BASE_URL"] + "/"
 if not url.startswith(prefix):
     sys.stderr.write(f"unexpected url: {url!r}\\n")
     raise SystemExit(22)
@@ -60,11 +60,11 @@ name = url[len(prefix):]
 if not name or "/" in name or name in (".", ".."):
     sys.stderr.write(f"invalid asset name: {name!r}\\n")
     raise SystemExit(22)
-source = pathlib.Path(os.environ["FAE_STUB_DOWNLOADS"]) / name
+source = pathlib.Path(os.environ["BULLSHIFT_STUB_DOWNLOADS"]) / name
 if not source.is_file():
     sys.stderr.write(f"missing fixture asset: {name!r}\\n")
     raise SystemExit(22)
-with open(os.environ["FAE_STUB_CURL_LOG"], "a", encoding="utf-8") as log:
+with open(os.environ["BULLSHIFT_STUB_CURL_LOG"], "a", encoding="utf-8") as log:
     log.write(url + "\\n")
 shutil.copyfile(source, dest)
 """
@@ -122,9 +122,9 @@ class ReleaseInstallTests(unittest.TestCase):
             "PATH": f"{self.stub_dir}{os.pathsep}{os.environ.get('PATH', '')}",
             "RUNNER_TEMP": str(self.runner_temp),
             "GITHUB_PATH": str(self.github_path),
-            "FAE_STUB_DOWNLOADS": str(self.downloads),
-            "FAE_STUB_BASE_URL": BASE_URL,
-            "FAE_STUB_CURL_LOG": str(self.curl_log),
+            "BULLSHIFT_STUB_DOWNLOADS": str(self.downloads),
+            "BULLSHIFT_STUB_BASE_URL": BASE_URL,
+            "BULLSHIFT_STUB_CURL_LOG": str(self.curl_log),
             "LC_ALL": "C",
         }
         return subprocess.run(

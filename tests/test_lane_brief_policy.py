@@ -6,7 +6,7 @@ Replays the launcher's brief-stage contract in both pass and refuse directions a
 checked-in Markdown fixtures under `tests/fixtures/lane_brief/`, verifies the schema of
 `.config/lane-brief.yaml`, replays the `python3 -I` module-vs-discover behavior via
 `subprocess.run`, and optionally runs the external launcher checker when
-`FAE_LANE_BRIEF_CHECKER` is set.
+`BULLSHIFT_LANE_BRIEF_CHECKER` is set.
 """
 
 from __future__ import annotations
@@ -42,8 +42,8 @@ def _dotted_module_name(path: pathlib.PurePosixPath) -> str:
 
 MODULE_FORM_NAME = _dotted_module_name(MODULE_FORM_PATH)
 
-CHECKER_ENV = "FAE_LANE_BRIEF_CHECKER"
-CHECKER_SKIP_REASON = "launcher checker not configured: set FAE_LANE_BRIEF_CHECKER"
+CHECKER_ENV = "BULLSHIFT_LANE_BRIEF_CHECKER"
+CHECKER_SKIP_REASON = "launcher checker not configured: set BULLSHIFT_LANE_BRIEF_CHECKER"
 DISCOVER_SNIPPET = "-m unittest discover -s tests"
 DOC_OMITS_BEHAVIOUR = "doc-omits-behaviour"
 EXPECTED_REQUIRED_BY_STAGE = {
@@ -69,7 +69,7 @@ MAX_STAGE_ENTRIES = 64
 MAX_REQUIRED_STAGE_KEYS_READ = 66
 MAX_FIXTURES = 64
 # The launcher (praetor tools/lanes/brief_stage.py) recognizes these
-# `LANE_BRIEF_KEYS`. Fae requires `required_by_stage` and accepts the other two keys
+# `LANE_BRIEF_KEYS`. BullShift requires `required_by_stage` and accepts the other two keys
 # when present. For `credential_stub_tests` this check validates list shape and entry
 # lengths. The launcher's `credential_stub_modules` also validates module and path syntax.
 REQUIRED_TOP_KEYS = frozenset({"required_by_stage"})
@@ -440,7 +440,7 @@ def _stub_list_fault(entries: object) -> str | None:
 
 
 def _forbidden_policy_fault(stages: object) -> str | None:
-    """Return the first forbidden table fault for fae, or `None` when valid."""
+    """Return the first forbidden table fault for bullshift, or `None` when valid."""
     try:
         compiled = _compile_forbidden_by_stage(stages, frozenset({"impl", "fix"}))
     except ValueError as exc:
@@ -1005,7 +1005,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
         )
 
     def test_forbidden_shape_rejects_bad_tables(self) -> None:
-        """Report exact faults for a non-mapping, excess stages, or a stage fae does not forbid."""
+        """Report exact faults for a non-mapping, excess stages, or a stage bullshift does not forbid."""
         required = EXPECTED_REQUIRED_BY_STAGE
         # Check four invalid tables.
         for forbidden, expected in (
@@ -1454,7 +1454,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
         self.assertIsNone(configured_checker({}))
         with self.assertRaises(AssertionError) as raised:
             configured_checker({CHECKER_ENV: ""})
-        self.assertEqual(str(raised.exception), "FAE_LANE_BRIEF_CHECKER='' must name a regular file")
+        self.assertEqual(str(raised.exception), "BULLSHIFT_LANE_BRIEF_CHECKER='' must name a regular file")
         with tempfile.TemporaryDirectory() as directory:
             checker = pathlib.Path(directory) / "checker.py"
             checker.touch()

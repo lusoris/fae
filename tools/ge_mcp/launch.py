@@ -13,7 +13,7 @@ read-only boundary is the tool set this launcher registers:
   (``ACTIONS``), and a checkout-root guard on its one path argument;
 - ownership checks that verify scene files inside this checkout and bracket
   live scene reads with matching scene queries under one mailbox lock;
-- a cross-process lock (``mcp_mailbox.fae.lock`` in the editor AppData
+- a cross-process lock (``mcp_mailbox.bullshift.lock`` in the editor AppData
   folder) around every bridge call, so two launchers never overwrite each
   other's request in the one shared mailbox;
 - ``viewport_screenshot`` fixed to render mode (with its target path mapped to
@@ -82,8 +82,8 @@ DRIVE_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 SCENE_CODE = "return getSceneFilename()"
 HELPERS_REL = "lua/ge_mcp_helpers.lua"
 LIVE_SCENE_TOOLS = frozenset({"get_selection", "viewport_screenshot"})
-HELPER_MARKER = "__faePinnedSha256"
-SYNC_LOCK = "venv-sync.fae.lock"
+HELPER_MARKER = "__bullshiftPinnedSha256"
+SYNC_LOCK = "venv-sync.bullshift.lock"
 SYNC_WAIT_S = 2.0
 SYNC_RECEIPT = "requirements.sha256"
 MAX_REQUIREMENTS_BYTES = 1024 * 1024
@@ -108,17 +108,17 @@ HOME_WINE_SEPARATOR = re.compile(r"\\+")
 HOME_CONTINUATION = re.compile(r"[\w\u0300-\u036f]")
 HOME_ALLOWED_COMPONENT = re.compile(r"[A-Za-z0-9._ -]+\Z")
 HOME_RESOLVE_TIMEOUT = 5
-OUTSIDE = "fae launcher: the open scene is outside the fae checkout; only fae-owned scenes are served"
+OUTSIDE = "bullshift launcher: the open scene is outside the bullshift checkout; only bullshift-owned scenes are served"
 MOD_DESC_ACTIONS = ("desc", "validate")
-RENDER_NOTE = "\n\n(fae launcher: mode is always render; window capture is not served.)"
-EVENTS_NOTE = "\n\n(fae launcher: clear is always False; the editor event buffer is never wiped.)"
-LOG_NOTE = "\n\n(fae launcher: mode='new' runs under a process-local lock across worker threads.)"
+RENDER_NOTE = "\n\n(bullshift launcher: mode is always render; window capture is not served.)"
+EVENTS_NOTE = "\n\n(bullshift launcher: clear is always False; the editor event buffer is never wiped.)"
+LOG_NOTE = "\n\n(bullshift launcher: mode='new' runs under a process-local lock across worker threads.)"
 HISTORY_TIMEOUT = 6.0
 LOG_BUSY_S = 0.25
 HISTORY_LOG = "editor_log.txt"
 HISTORY_LOG_MAX = 8 * 1024 * 1024
 HISTORY_EVENT_WINDOW = 300
-SCENE_OPEN_RECORD = b"[fae] scene opened, arming the GE-MCP poller"
+SCENE_OPEN_RECORD = b"[bullshift] scene opened, arming the GE-MCP poller"
 LOG_ERRORS = re.compile(r"error|warning|exception|failed|callstack", re.IGNORECASE)
 # These objects are recreated by the pinned poller on each successful arm.
 HISTORY_CODE = (
@@ -136,27 +136,27 @@ HISTORY_CODE = (
 # still runs and a killed launcher's stale request, which the poller clears
 # at startup. The lock wait exceeds the upstream default deadline (120 s)
 # plus the consumption wait.
-MAILBOX_LOCK = "mcp_mailbox.fae.lock"
+MAILBOX_LOCK = "mcp_mailbox.bullshift.lock"
 MAILBOX_REQUEST = "mcp_request.xml"
 MAILBOX_TEMP = "mcp_request.tmp"
 MAILBOX_WAIT_S = 150.0
 MAILBOX_CONSUME_S = 10.0
 LOCK_POLL_S = 0.05
-MAILBOX_BUSY = "[ERR] fae launcher: editor mailbox busy: "
-MAILBOX_UNCONSUMED = "[ERR] fae launcher: previous editor request was not consumed within the wait: "
-MAILBOX_LOCK_ERR = "[ERR] fae launcher: cannot take the editor mailbox lock: "
-MAILBOX_ENTRY_ERR = "[ERR] fae launcher: editor mailbox entry is not a regular file or is unreadable: "
+MAILBOX_BUSY = "[ERR] bullshift launcher: editor mailbox busy: "
+MAILBOX_UNCONSUMED = "[ERR] bullshift launcher: previous editor request was not consumed within the wait: "
+MAILBOX_LOCK_ERR = "[ERR] bullshift launcher: cannot take the editor mailbox lock: "
+MAILBOX_ENTRY_ERR = "[ERR] bullshift launcher: editor mailbox entry is not a regular file or is unreadable: "
 
 # Upstream viewport_screenshot removes, requests and reads one fixed image
 # file; only the request goes through the mailbox lock. This second lock
 # spans the whole call. It is its own file because the call's editor request
 # takes the mailbox lock.
 SHOT_FILE = "mcp_shot.png"
-SHOT_LOCK = "mcp_screenshot.fae.lock"
-SHOT_LOCK_ERR = "[ERR] fae launcher: cannot take the screenshot lock: "
-SHOT_WINE_ERR = "[ERR] fae launcher: the screenshot target has no Wine drive path"
+SHOT_LOCK = "mcp_screenshot.bullshift.lock"
+SHOT_LOCK_ERR = "[ERR] bullshift launcher: cannot take the screenshot lock: "
+SHOT_WINE_ERR = "[ERR] bullshift launcher: the screenshot target has no Wine drive path"
 SHOT_PREFIX_ERR = (
-    "[ERR] fae launcher: no Wine prefix found above FAE_GE_APPDATA; "
+    "[ERR] bullshift launcher: no Wine prefix found above BULLSHIFT_GE_APPDATA; "
     "set it to the AppData path under the prefix's drive_c, not a link to it from outside"
 )
 # HISS-06 scalar upper bound on the worker pool running synchronous tools off the event loop.
@@ -327,25 +327,25 @@ class LockBusy(pinlib.DiagnosticError):
 
 
 def require_appdata(environ: Mapping[str, str]) -> Path:
-    """Return the editor AppData folder from FAE_GE_APPDATA; refuse an unset or missing folder."""
-    raw = environ.get("FAE_GE_APPDATA", "")
+    """Return the editor AppData folder from BULLSHIFT_GE_APPDATA; refuse an unset or missing folder."""
+    raw = environ.get("BULLSHIFT_GE_APPDATA", "")
     if not raw:
-        raise LaunchError("FAE_GE_APPDATA is unset or empty; set it to the editor's AppData folder")
+        raise LaunchError("BULLSHIFT_GE_APPDATA is unset or empty; set it to the editor's AppData folder")
     appdata = Path(raw)
     if not appdata.is_dir():
-        raise LaunchError("FAE_GE_APPDATA is not an existing folder")
+        raise LaunchError("BULLSHIFT_GE_APPDATA is not an existing folder")
     return appdata
 
 
 def require_env(environ: Mapping[str, str]) -> tuple[Path, Path | None]:
-    """Return (editor AppData folder, game folder or None) from FAE_GE_* variables."""
+    """Return (editor AppData folder, game folder or None) from BULLSHIFT_GE_* variables."""
     appdata = require_appdata(environ)
-    game_raw = environ.get("FAE_GE_GAME_DIR", "")
+    game_raw = environ.get("BULLSHIFT_GE_GAME_DIR", "")
     if not game_raw:
         return appdata, None
     game = Path(game_raw)
     if not game.is_dir():
-        raise LaunchError("FAE_GE_GAME_DIR is not an existing folder")
+        raise LaunchError("BULLSHIFT_GE_GAME_DIR is not an existing folder")
     return appdata, game
 
 
@@ -536,7 +536,7 @@ def patch_helpers(data: bytes, bridge: Callable) -> None:
             reply = bridge(inject, timeout=30.0)
             if not reply["ok"]:
                 return "[ERROR]\nhelper injection failed:\n" + reply["result"]
-        code = (f'if not ({guard}) then return "[ERR] fae helper table changed" end '
+        code = (f'if not ({guard}) then return "[ERR] bullshift helper table changed" end '
                 f"return __geMcpS.{fn}({lua_args(args)})")
         reply = bridge(code, timeout=timeout)
         return ("[OK]\n" if reply["ok"] else "[ERROR]\n") + reply["result"]
@@ -1912,7 +1912,7 @@ def _install_exception_hooks(home_re: HomePattern | None = None) -> None:
 
 
 def _set_editor_env(appdata: Path, game: Path | None) -> None:
-    """Set the upstream variables from the FAE_GE_* ones before any upstream import."""
+    """Set the upstream variables from the BULLSHIFT_GE_* ones before any upstream import."""
     os.environ["GE_APPDATA"] = str(appdata)
     if game is None:
         os.environ.pop("GE_GAME_DIR", None)

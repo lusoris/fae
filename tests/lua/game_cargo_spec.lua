@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Specification of lua/fae/GameCargo.lua against read-only game stand-ins.
+--- Specification of lua/bullshift/GameCargo.lua against read-only game stand-ins.
 -- Usage: lua5.1 game_cargo_spec.lua <path to GameCargo.lua>
 -- Output and exit status come from tests/lua/spec_harness.lua.
 
@@ -566,7 +566,7 @@ case("integer inputs give floating point outputs", function()
 end)
 
 case("source global and dofile result agree", function()
-    expectEqual(FaeGameCargo, Cargo, "global")
+    expectEqual(BullShiftGameCargo, Cargo, "global")
 end)
 
 Spec.run()
