@@ -929,7 +929,7 @@ client’s board message line (`lua/bullshift/BoardEvents.lua`, `lua/bullshift/B
 
 | File | Where it lives | Purpose |
 | --- | --- | --- |
-| `FS25_BullShift.zip` | Game `mods` folder (`Documents\My Games\FarmingSimulator2025\mods` on Windows; inside the Proton prefix on Linux) | Installable mod zip holding `modDesc.xml`, `icon_bullshift.dds`, `gui/BullShiftBoardDialog.xml`, `gui/BullShiftProfiles.xml`, `LICENSE.txt` (EUPL-1.2), `BRANDING.txt` (name and icon terms) and `lua/bullshift/*.lua`. Keep zipped and keep this exact file name. |
+| `FS25_BullShift.zip` | Game `mods` folder (`Documents\My Games\FarmingSimulator2025\mods` on Windows; inside the Proton prefix on Linux) | Installable mod zip holding `modDesc.xml`, `icon_bullshift.dds`, `gui/BullShiftBoardDialog.xml`, `gui/BullShiftProfiles.xml`, `LICENSE.txt` (EUPL-1.2), `BRANDING.txt` (artwork terms) and `lua/bullshift/*.lua`. Keep zipped and keep this exact file name. |
 | `bullshiftJobBoard.xml` | Savegame folder (`savegame1`, `savegame2`, ...) | Current board and receipts. |
 | `bullshiftJobBoardPrevious.xml` | Same savegame folder | Board and receipts from the previous save. |
 | `faeJobBoard.xml`, `faeJobBoardPrevious.xml` | Same savegame folder | Original FAE board and previous board. |
