@@ -4709,6 +4709,42 @@ case("failed import save reports the failure and never writes an old file", func
     expectEqual(sameTable(files[OLD_PREVIOUS], earlier), true, "old previous unchanged")
 end)
 
+--- A save that stops between its two files leaves the second one, and the next load takes that one alone.
+case("import save that stops after the second file loads it next time and imports nothing twice", function()
+    local main, rows = fixture("claimed")
+    local files = { [OLD] = main }
+    local world = newWorld(files)
+    start(world)
+    world.only, world.failSave = PATH, true
+    save(world)
+    expectEqual(files[PATH], nil, "no main file")
+    local again = newWorld(files)
+    start(again)
+    expectEqual(frame(again), FROM_PREVIOUS, "second file")
+    expectEqual(printed(again, "imported "), 0, "no second import")
+    local loaded = assert(Board.toRecords(again.mod.state.view.board))
+    expectEqual(#loaded, #rows, "every job once")
+    for index, row in ipairs(rows) do -- bound: fixture jobs
+        expectEqual(sameTable(loaded[index], row), true, "reloaded " .. row.id)
+    end
+end)
+
+--- The checksum is the one the released 0.1.0 writer gives a board without jobs and retired ids.
+case("an empty release board imports as an empty board that takes jobs", function()
+    local world = newWorld({ [OLD] = {
+        ["faeJobBoard#formatVersion"] = 1, ["faeJobBoard#jobCount"] = 0,
+        ["faeJobBoard#retiredCount"] = 0, ["faeJobBoard#checksum"] = 354320300,
+    } })
+    start(world)
+    expectImported(world, {}, "faeJobBoard.xml")
+    expectEqual(world.mod.state.notice, nil, "no notice")
+    addJob(world)
+    closeBoard(world)
+    save(world)
+    expectEqual(jobs(world.files, PATH), 1, "new job saved")
+    expectEqual(jobs(world.files, PREVIOUS), 0, "empty import kept as second file")
+end)
+
 --- Give a half delivery the test build's scope before computing its checksum, then move the XML paths.
 local function oldDelivery()
     local state = halfDelivered().mod.state
